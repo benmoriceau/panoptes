@@ -1,0 +1,6 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/header.rs
+expression: buffer_text(&buf)
+---
+ ⚡ PANOPTES  │ Total: 4  ◆ waiting for input: 1  ⚙ working: 1  ● idle: 1  ○ close: 1  │  Est: $22.12
+ Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s

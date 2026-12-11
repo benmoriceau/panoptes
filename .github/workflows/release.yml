@@ -1,0 +1,245 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-tag:
+    name: Verify tag matches Cargo.toml
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          CARGO_VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          if [ "$VERSION" != "$CARGO_VERSION" ]; then
+            echo "Tag ${TAG} does not match Cargo.toml workspace version ${CARGO_VERSION}" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: verify-tag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Install musl-tools
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build release binary
+        run: cargo build --release --locked -p panoptes-dash --target ${{ matrix.target }}
+      - name: Package tarball
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          STAGE="panoptes-${TAG}-${TARGET}"
+          mkdir -p "${STAGE}"
+          cp "target/${TARGET}/release/panoptes" "${STAGE}/panoptes"
+          cp LICENSE NOTICE README.md "${STAGE}/"
+          tar -czf "${STAGE}.tar.gz" "${STAGE}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: panoptes-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
+
+  release:
+    name: Publish GitHub Release
+    needs: [verify-tag, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    outputs:
+      sha_macos_arm64: ${{ steps.checksums.outputs.sha_macos_arm64 }}
+      sha_macos_x86_64: ${{ steps.checksums.outputs.sha_macos_x86_64 }}
+      sha_linux_x86_64: ${{ steps.checksums.outputs.sha_linux_x86_64 }}
+      sha_linux_arm64: ${{ steps.checksums.outputs.sha_linux_arm64 }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        id: checksums
+        working-directory: dist
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum *.tar.gz | sort > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha_of() { sha256sum "$1" | awk '{ print $1 }'; }
+          echo "sha_macos_arm64=$(sha_of "panoptes-${TAG}-aarch64-apple-darwin.tar.gz")" >> "$GITHUB_OUTPUT"
+          echo "sha_macos_x86_64=$(sha_of "panoptes-${TAG}-x86_64-apple-darwin.tar.gz")" >> "$GITHUB_OUTPUT"
+          echo "sha_linux_x86_64=$(sha_of "panoptes-${TAG}-x86_64-unknown-linux-gnu.tar.gz")" >> "$GITHUB_OUTPUT"
+          echo "sha_linux_arm64=$(sha_of "panoptes-${TAG}-aarch64-unknown-linux-gnu.tar.gz")" >> "$GITHUB_OUTPUT"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          FLAGS=(--generate-notes)
+          if [[ "$TAG" == *-* ]]; then
+            FLAGS+=(--prerelease)
+          fi
+          # This job has no checkout, so gh cannot infer the repository from git.
+          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS.txt "${FLAGS[@]}" --repo "$GITHUB_REPOSITORY"
+
+  homebrew:
+    name: Update Homebrew tap
+    needs: [verify-tag, release]
+    runs-on: ubuntu-latest
+    if: "!contains(github.ref_name, '-')"
+    steps:
+      - name: Check HOMEBREW_TAP_TOKEN
+        id: check
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "HOMEBREW_TAP_TOKEN is not set; skipping Homebrew tap update."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          repository: benmoriceau/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+      - name: Render Formula/panoptes.rb
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify-tag.outputs.version }}
+          SHA_MACOS_ARM64: ${{ needs.release.outputs.sha_macos_arm64 }}
+          SHA_MACOS_X86_64: ${{ needs.release.outputs.sha_macos_x86_64 }}
+          SHA_LINUX_X86_64: ${{ needs.release.outputs.sha_linux_x86_64 }}
+          SHA_LINUX_ARM64: ${{ needs.release.outputs.sha_linux_arm64 }}
+        run: |
+          mkdir -p homebrew-tap/Formula
+          cat > homebrew-tap/Formula/panoptes.rb <<EOF
+          class Panoptes < Formula
+            desc "Real-time multi-agent CLI session monitoring dashboard"
+            homepage "https://github.com/benmoriceau/panoptes"
+            version "${VERSION}"
+            license "Apache-2.0"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/benmoriceau/panoptes/releases/download/${TAG}/panoptes-${TAG}-aarch64-apple-darwin.tar.gz"
+                sha256 "${SHA_MACOS_ARM64}"
+              else
+                url "https://github.com/benmoriceau/panoptes/releases/download/${TAG}/panoptes-${TAG}-x86_64-apple-darwin.tar.gz"
+                sha256 "${SHA_MACOS_X86_64}"
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.arm?
+                url "https://github.com/benmoriceau/panoptes/releases/download/${TAG}/panoptes-${TAG}-aarch64-unknown-linux-gnu.tar.gz"
+                sha256 "${SHA_LINUX_ARM64}"
+              else
+                url "https://github.com/benmoriceau/panoptes/releases/download/${TAG}/panoptes-${TAG}-x86_64-unknown-linux-gnu.tar.gz"
+                sha256 "${SHA_LINUX_X86_64}"
+              end
+            end
+
+            def install
+              bin.install "panoptes"
+              doc.install "README.md"
+              prefix.install "LICENSE", "NOTICE"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/panoptes --version")
+            end
+          end
+          EOF
+      - name: Commit and push formula
+        if: steps.check.outputs.enabled == 'true'
+        working-directory: homebrew-tap
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/panoptes.rb
+          if git diff --cached --quiet; then
+            echo "Formula already up to date."
+          else
+            git commit -m "panoptes ${TAG}"
+            git push
+          fi
+
+  publish-crates:
+    name: Publish crates to crates.io
+    needs: [verify-tag, release]
+    runs-on: ubuntu-latest
+    if: "!contains(github.ref_name, '-')"
+    steps:
+      - name: Check CARGO_REGISTRY_TOKEN
+        id: check
+        env:
+          TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "CARGO_REGISTRY_TOKEN is not set; skipping crates.io publish."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.enabled == 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.check.outputs.enabled == 'true'
+      - name: Publish workspace crates in dependency order
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          for crate in panoptes-dash-protocol panoptes-dash-core panoptes-dash-providers panoptes-dash; do
+            cargo publish --locked -p "$crate"
+            if [ "$crate" != "panoptes-dash" ]; then
+              sleep 25
+            fi
+          done

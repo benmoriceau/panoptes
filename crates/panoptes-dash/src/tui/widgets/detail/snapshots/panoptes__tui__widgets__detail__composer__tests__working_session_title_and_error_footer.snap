@@ -1,0 +1,8 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/detail/composer.rs
+expression: "buffer_text(&render_widget(widget, 60, 4))"
+---
+╭ ✉ Send Instruction (queues into working session) ────────╮
+│Please also add tests                                     │
+│                                                          │
+╰ ⚠ message is empty ──────────────────────────────────────╯

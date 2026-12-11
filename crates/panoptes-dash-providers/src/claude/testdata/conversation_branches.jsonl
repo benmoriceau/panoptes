@@ -1,0 +1,8 @@
+{"type":"assistant","isSidechain":true,"message":{"id":"sc","role":"assistant","content":"sidechain hidden"}}
+{"type":"user","message":{"role":"assistant","content":"ignored wrong role"}}
+{"type":"user","message":{"role":"user","content":"<system-reminder>hidden</system-reminder>"}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<local-command-caveat>ignore</local-command-caveat>"},{"type":"text","text":"Real array prompt"}]}}
+{"type":"assistant","message":{"id":"m_merge","role":"assistant","content":"Part one."}}
+{"type":"assistant","message":{"id":"m_merge","role":"assistant","content":[{"type":"text","text":"Part two."},{"type":"tool_use","name":"SendMessage","input":{"to":"p1","summary":"Only summary"}},{"type":"tool_use","name":"SendMessage","input":{"to":"p2","message":"Only body"}},{"type":"tool_use","name":"SendMessage","input":{"to":"p3"}}]}}
+{"type":"system","subtype":"local_command","content":"<command-name>/run</command-name><command-args>--fast</command-args><local-command-stderr>warn line</local-command-stderr>"}
+{"type":"system","subtype":"compact_boundary"}

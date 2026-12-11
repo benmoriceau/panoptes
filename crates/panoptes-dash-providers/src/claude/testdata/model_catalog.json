@@ -1,0 +1,12 @@
+{
+  "catalog": {
+    "config": {
+      "models": [
+        { "id": "claude-next-9", "runtime": { "max_input_tokens": 750000 } }
+      ],
+      "provider_alias_targets": {
+        "next": { "default": "claude-next-9" }
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/empty_state.rs
+expression: buffer_text(&buf)
+---
+╭ Sessions · EmptyTab ─────────────────────────────────────────────────────────╮
+│No matching agent sessions in group 'EmptyTab' (filter: open, hide_closed:    │
+│true).                                                                        │
+│                                                                              │
+│Press S-Tab/Tab/[] or 1 to return to All, select a tile, and press g to assign│
+│it to 'EmptyTab'.                                                             │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

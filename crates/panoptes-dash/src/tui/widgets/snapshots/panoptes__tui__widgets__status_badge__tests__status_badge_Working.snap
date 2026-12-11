@@ -1,0 +1,5 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/status_badge.rs
+expression: buffer_text(&buf)
+---
+⠹ working

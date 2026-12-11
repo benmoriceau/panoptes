@@ -1,0 +1,945 @@
+//! Behaviour of [`App::handle_event`] and [`App::update`], without a terminal.
+
+use super::App;
+use super::events::RELOAD_AFTER_SEND;
+use crate::tab_groups::TabGroupStore;
+use crate::tui::action::{Action, AppEvent, Effect};
+use crate::tui::state::{
+    ActiveTab, ComposerState, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, Notice,
+};
+use crate::tui::test_support::{
+    AGENT_ID, CLOSED_ID, FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, act, app,
+    app_with_groups, conversation, ctrl, dashboard, endpoint, key, message, open_detail, press,
+    sample_dashboard, sample_sessions, select, selected_id, type_text,
+};
+use crossterm::event::KeyCode;
+use panoptes_dash_protocol::{
+    DashboardState, MessageRole, SessionConversation, SessionEndpoint, SessionStatus,
+};
+use std::time::Duration;
+
+fn handle(app: &mut App, event: AppEvent) -> Vec<Effect> {
+    app.handle_event(event, FIXED_NOW_MS)
+}
+
+fn notice_text(app: &App) -> &str {
+    app.notice.as_ref().map_or("", |n| n.text.as_str())
+}
+
+fn notice_is_error(app: &App) -> bool {
+    app.notice.as_ref().is_some_and(Notice::is_error)
+}
+
+fn state_with(sessions: Vec<panoptes_dash_protocol::SessionSnapshot>) -> DashboardState {
+    dashboard(sessions)
+}
+
+/// The conversation-load effect in `effects`, as `(target, ticket, delay)`.
+fn loads(effects: &[Effect]) -> Vec<(SessionEndpoint, LoadTicket, Duration)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::LoadConversation {
+                target,
+                ticket,
+                delay,
+            } => Some((target.clone(), *ticket, *delay)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn loaded(app: &mut App, target: &SessionEndpoint, ticket: LoadTicket, text: &str) -> Vec<Effect> {
+    let result = Ok(conversation(
+        &target.session_id,
+        vec![message(MessageRole::Assistant, text)],
+    ));
+    handle(
+        app,
+        AppEvent::ConversationLoaded {
+            target: target.clone(),
+            ticket,
+            result,
+        },
+    )
+}
+
+fn shown_messages(app: &App) -> Vec<String> {
+    app.modal
+        .detail()
+        .and_then(|d| d.conversation.as_ref())
+        .map(|c: &SessionConversation| c.messages.iter().map(|m| m.content.clone()).collect())
+        .unwrap_or_default()
+}
+
+// --- quit ---
+
+#[test]
+fn quit_returns_the_quit_effect() {
+    assert_eq!(act(&mut app(), Action::Quit), [Effect::Quit]);
+    assert_eq!(press(&mut app(), ctrl('c')), [Effect::Quit]);
+}
+
+// --- selection anchored to its session ---
+
+#[test]
+fn selection_stays_on_its_session_when_the_dashboard_reorders() {
+    let mut app = app();
+    select(&mut app, 2);
+    assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
+    let mut sessions = sample_sessions();
+    sessions.reverse();
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
+    assert_eq!(app.selection.index(), 1);
+}
+
+#[test]
+fn selection_stays_on_its_session_when_a_new_session_appears_before_it() {
+    let mut app = app();
+    select(&mut app, 1);
+    let mut sessions = sample_sessions();
+    sessions.insert(0, SessionBuilder::new("brand-new").build());
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    assert_eq!(selected_id(&app).as_deref(), Some(WORKING_ID));
+}
+
+#[test]
+fn selection_keeps_its_position_when_its_session_disappears() {
+    let mut app = app();
+    select(&mut app, 1);
+    let mut sessions = sample_sessions();
+    sessions.remove(1);
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
+}
+
+#[test]
+fn actions_apply_to_the_anchored_session_even_before_a_redraw() {
+    let mut app = app();
+    select(&mut app, 0);
+    let mut sessions = sample_sessions();
+    sessions.rotate_left(1);
+    // The new state arrives; no frame is drawn before the key.
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    let effects = act(&mut app, Action::SwitchToSelected);
+    assert!(matches!(
+        &effects[..],
+        [Effect::SwitchSession { session, .. }] if session.session_id == WAITING_ID
+    ));
+}
+
+#[test]
+fn moving_the_selection_follows_the_grid() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Right));
+    assert_eq!(selected_id(&app).as_deref(), Some(WORKING_ID));
+    press(&mut app, key(KeyCode::Down));
+    assert_eq!(app.selection.index(), 3);
+}
+
+#[test]
+fn moving_on_an_empty_tab_does_nothing() {
+    let mut app = app();
+    handle(&mut app, AppEvent::StateUpdated(DashboardState::default()));
+    press(&mut app, key(KeyCode::Right));
+    assert_eq!(app.selection.index(), 0);
+    assert_eq!(selected_id(&app), None);
+}
+
+#[test]
+fn deleted_active_tab_group_falls_back_to_all() {
+    let mut store = TabGroupStore::new_in_memory();
+    store.create_group("Ops").unwrap();
+    let mut app = app_with_groups(store);
+    app.set_active_tab(ActiveTab::TabGroup("Ops".into()));
+    app.tab_groups.delete_group("Ops").unwrap();
+    handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
+    assert_eq!(app.active_tab, ActiveTab::All);
+}
+
+// --- switch ---
+
+#[test]
+fn switch_targets_the_selected_session_and_reports_the_outcome() {
+    let mut app = app();
+    select(&mut app, 1);
+    let effects = press(&mut app, key(KeyCode::Char('s')));
+    let [Effect::SwitchSession { session, label }] = &effects[..] else {
+        panic!("unexpected {effects:?}");
+    };
+    assert_eq!(
+        (session.session_id.as_str(), label.as_str()),
+        (WORKING_ID, "snake-c9")
+    );
+    assert_eq!(notice_text(&app), "Switching to snake-c9…");
+
+    handle(
+        &mut app,
+        AppEvent::SwitchDone {
+            label: "snake-c9".into(),
+            result: Ok("iTerm2 /dev/ttys003".into()),
+        },
+    );
+    assert_eq!(
+        notice_text(&app),
+        "Switched to snake-c9 (iTerm2 /dev/ttys003)"
+    );
+    assert!(!notice_is_error(&app));
+
+    handle(
+        &mut app,
+        AppEvent::SwitchDone {
+            label: "snake-c9".into(),
+            result: Err("session is closed".into()),
+        },
+    );
+    assert_eq!(notice_text(&app), "Switch failed: session is closed");
+    assert!(notice_is_error(&app));
+}
+
+#[test]
+fn switch_from_the_detail_view_targets_its_session_not_the_selection() {
+    let mut app = app();
+    open_detail(&mut app, WORKING_ID);
+    select(&mut app, 2);
+    let effects = press(&mut app, key(KeyCode::Char('s')));
+    assert!(matches!(
+        &effects[..],
+        [Effect::SwitchSession { session, .. }] if session.session_id == WORKING_ID
+    ));
+}
+
+#[test]
+fn switch_from_the_detail_view_fails_once_its_session_is_gone() {
+    let mut app = app();
+    open_detail(&mut app, WORKING_ID);
+    let mut sessions = sample_sessions();
+    sessions.remove(1);
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    let effects = press(&mut app, key(KeyCode::Char('s')));
+    assert!(effects.is_empty());
+    assert_eq!(notice_text(&app), "Switch failed: session not found");
+}
+
+#[test]
+fn switch_without_sessions_does_nothing() {
+    let mut app = app();
+    handle(&mut app, AppEvent::StateUpdated(DashboardState::default()));
+    assert!(act(&mut app, Action::SwitchToSelected).is_empty());
+}
+
+// --- resume ---
+
+#[test]
+fn switch_on_a_closed_session_resumes_it_and_reports_the_outcome() {
+    let mut app = app();
+    select(&mut app, 3);
+    let effects = press(&mut app, key(KeyCode::Char('s')));
+    let [Effect::ResumeSession { target, label }] = &effects[..] else {
+        panic!("unexpected {effects:?}");
+    };
+    assert_eq!(target, &endpoint(CLOSED_ID));
+    let label = label.clone();
+    assert_eq!(notice_text(&app), format!("Resuming {label}…"));
+
+    handle(
+        &mut app,
+        AppEvent::SessionResumed {
+            label: label.clone(),
+            result: Ok(panoptes_dash_protocol::ResumeSessionResult {
+                ok: true,
+                launch: Some("iTerm2 tab".into()),
+            }),
+        },
+    );
+    assert_eq!(notice_text(&app), format!("Resumed {label} (iTerm2 tab)"));
+    assert!(!notice_is_error(&app));
+
+    handle(
+        &mut app,
+        AppEvent::SessionResumed {
+            label,
+            result: Err("session is still running".into()),
+        },
+    );
+    assert_eq!(notice_text(&app), "Resume failed: session is still running");
+    assert!(notice_is_error(&app));
+}
+
+#[test]
+fn switch_from_the_detail_view_of_a_closed_session_resumes_it() {
+    let mut app = app();
+    open_detail(&mut app, CLOSED_ID);
+    let effects = press(&mut app, key(KeyCode::Char('s')));
+    assert!(matches!(
+        &effects[..],
+        [Effect::ResumeSession { target, .. }] if *target == endpoint(CLOSED_ID)
+    ));
+}
+
+#[test]
+fn switch_on_a_closed_session_whose_provider_cannot_resume_is_refused() {
+    let mut app = app();
+    let beta_closed = SessionBuilder::new("beta-closed")
+        .agent("agent-beta", "Agent Beta")
+        .status(SessionStatus::Close)
+        .build();
+    handle(
+        &mut app,
+        AppEvent::StateUpdated(state_with(vec![beta_closed])),
+    );
+    let effects = act(&mut app, Action::SwitchToSelected);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(notice_text(&app).contains("closed and Agent Beta cannot resume sessions"));
+    assert!(notice_is_error(&app));
+}
+
+#[test]
+fn switch_on_a_closed_session_of_an_unknown_provider_is_refused() {
+    let mut app = app();
+    let orphan = SessionBuilder::new("orphan")
+        .agent("pushed-only", "Pushed")
+        .status(SessionStatus::Close)
+        .build();
+    handle(&mut app, AppEvent::StateUpdated(state_with(vec![orphan])));
+    assert!(act(&mut app, Action::SwitchToSelected).is_empty());
+    assert!(notice_is_error(&app));
+}
+
+// --- delete (dismiss) ---
+
+#[test]
+fn delete_asks_for_confirmation_and_cancel_keeps_the_session() {
+    let mut app = app();
+    select(&mut app, 2);
+    assert!(press(&mut app, key(KeyCode::Char('d'))).is_empty());
+    assert!(matches!(
+        &app.modal,
+        Modal::ConfirmDelete(confirm) if confirm.session.session_id == IDLE_ID
+    ));
+    assert!(press(&mut app, key(KeyCode::Char('n'))).is_empty());
+    assert!(matches!(app.modal, Modal::None));
+}
+
+#[test]
+fn confirming_delete_dismisses_the_session_it_was_asked_about() {
+    let mut app = app();
+    select(&mut app, 2);
+    press(&mut app, key(KeyCode::Char('d')));
+    // The grid changes under the dialog: the dialog's session is still the one removed.
+    let mut sessions = sample_sessions();
+    sessions.reverse();
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    let effects = press(&mut app, key(KeyCode::Char('y')));
+    assert_eq!(
+        effects,
+        [Effect::DismissSession {
+            endpoint: endpoint(IDLE_ID),
+            label: "sess-idl".into(),
+        }]
+    );
+    assert!(matches!(app.modal, Modal::None));
+}
+
+#[test]
+fn dismiss_result_is_reported() {
+    let mut app = app();
+    handle(
+        &mut app,
+        AppEvent::DismissDone {
+            label: "snake-c9".into(),
+            result: Ok(()),
+        },
+    );
+    assert_eq!(notice_text(&app), "Removed snake-c9 from dashboard");
+    handle(
+        &mut app,
+        AppEvent::DismissDone {
+            label: "snake-c9".into(),
+            result: Err("the dashboard engine stopped".into()),
+        },
+    );
+    assert_eq!(
+        notice_text(&app),
+        "Remove failed: the dashboard engine stopped"
+    );
+    assert!(notice_is_error(&app));
+}
+
+#[test]
+fn delete_without_sessions_opens_nothing() {
+    let mut app = app();
+    handle(&mut app, AppEvent::StateUpdated(DashboardState::default()));
+    act(&mut app, Action::RequestDelete);
+    assert!(matches!(app.modal, Modal::None));
+}
+
+// --- tab groups ---
+
+#[test]
+fn creating_a_tab_group_saves_and_reports_it() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('n')));
+    type_text(&mut app, "Ops");
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(&effects[..], [Effect::SaveTabGroups(store)] if store.groups() == ["Ops"]));
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(notice_text(&app), "Created group 'Ops'");
+}
+
+#[test]
+fn invalid_tab_group_names_keep_the_dialog_open_with_the_error() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('n')));
+    type_text(&mut app, "All");
+    assert!(press(&mut app, key(KeyCode::Enter)).is_empty());
+    let Modal::NewTabGroup(dialog) = &app.modal else {
+        panic!("dialog closed");
+    };
+    assert!(dialog.error.as_deref().unwrap().contains("reserved"));
+    assert!(press(&mut app, key(KeyCode::Esc)).is_empty());
+    assert!(matches!(app.modal, Modal::None));
+}
+
+#[test]
+fn assign_picker_creates_and_assigns_in_one_go() {
+    let mut app = app();
+    select(&mut app, 1);
+    press(&mut app, key(KeyCode::Char('g')));
+    press(&mut app, key(KeyCode::Char('n')));
+    assert!(matches!(
+        &app.modal,
+        Modal::NewTabGroup(dialog) if dialog.assign_on_create.as_ref().unwrap().session_id == WORKING_ID
+    ));
+    type_text(&mut app, "Games");
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(effects.len(), 1);
+    assert_eq!(
+        app.tab_groups.group_for(AGENT_ID, WORKING_ID),
+        Some("Games")
+    );
+    assert_eq!(
+        notice_text(&app),
+        "Created group 'Games' and assigned snake-c9"
+    );
+}
+
+#[test]
+fn assign_and_unassign_save_the_tab_groups() {
+    let mut store = TabGroupStore::new_in_memory();
+    store.create_group("Core").unwrap();
+    let mut app = app_with_groups(store);
+    select(&mut app, 1);
+    press(&mut app, key(KeyCode::Char('g')));
+    let effects = press(&mut app, key(KeyCode::Char('1')));
+    assert!(matches!(&effects[..], [Effect::SaveTabGroups(_)]));
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, WORKING_ID), Some("Core"));
+    assert_eq!(notice_text(&app), "Assigned snake-c9 to 'Core'");
+
+    press(&mut app, key(KeyCode::Char('g')));
+    let Modal::AssignTabGroup(picker) = &app.modal else {
+        panic!("picker closed");
+    };
+    assert_eq!(picker.selected_idx, 1, "current tab group highlighted");
+    press(&mut app, key(KeyCode::Char('u')));
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, WORKING_ID), None);
+    assert_eq!(notice_text(&app), "Removed snake-c9 from group");
+}
+
+#[test]
+fn deleting_a_tab_group_from_the_picker_keeps_it_open() {
+    let mut store = TabGroupStore::new_in_memory();
+    store.create_group("Core").unwrap();
+    store.create_group("Ops").unwrap();
+    store
+        .assign_session(AGENT_ID, WORKING_ID, Some("Core"))
+        .unwrap();
+    let mut app = app_with_groups(store);
+    app.set_active_tab(ActiveTab::TabGroup("Core".into()));
+    press(&mut app, key(KeyCode::Char('g')));
+    let effects = press(&mut app, key(KeyCode::Char('d')));
+    assert!(matches!(&effects[..], [Effect::SaveTabGroups(store)] if store.groups() == ["Ops"]));
+    assert_eq!(notice_text(&app), "Deleted group 'Core' (1 unassigned)");
+    assert_eq!(app.active_tab, ActiveTab::All);
+    let Modal::AssignTabGroup(picker) = &app.modal else {
+        panic!("picker closed");
+    };
+    assert_eq!(picker.options, ["Ops"]);
+}
+
+#[test]
+fn assign_without_a_selection_explains_itself() {
+    let mut app = app();
+    handle(&mut app, AppEvent::StateUpdated(DashboardState::default()));
+    act(&mut app, Action::OpenAssignTabGroup);
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(notice_text(&app), "No session selected to assign");
+}
+
+#[test]
+fn failed_tab_group_saves_are_reported() {
+    let mut app = app();
+    handle(&mut app, AppEvent::TabGroupsSaved(Ok(())));
+    assert!(app.notice.is_none());
+    handle(&mut app, AppEvent::TabGroupsSaved(Err("disk full".into())));
+    assert_eq!(notice_text(&app), "Could not save tab groups: disk full");
+    assert!(notice_is_error(&app));
+}
+
+#[test]
+fn tab_actions_on_a_single_tab() {
+    let mut app = app();
+    act(&mut app, Action::NextTab);
+    assert_eq!(app.active_tab, ActiveTab::Ungrouped);
+    act(&mut app, Action::JumpToTab(1));
+    assert_eq!(app.active_tab, ActiveTab::All);
+}
+
+// --- notices ---
+
+#[test]
+fn ticks_expire_notices_and_animate() {
+    let mut app = app();
+    app.notice = Some(Notice::info("hello", FIXED_NOW_MS, NOTICE_MS));
+    app.handle_event(AppEvent::Tick, FIXED_NOW_MS + NOTICE_MS - 1);
+    assert_eq!(notice_text(&app), "hello");
+    assert_eq!(app.spinner_idx, 1);
+    app.handle_event(AppEvent::Tick, FIXED_NOW_MS + NOTICE_MS);
+    assert!(app.notice.is_none());
+}
+
+#[test]
+fn notices_start_at_the_event_time() {
+    let mut app = app();
+    app.handle_event(
+        AppEvent::DismissDone {
+            label: "x".into(),
+            result: Ok(()),
+        },
+        5_000,
+    );
+    assert_eq!(
+        app.notice.as_ref().unwrap().expires_at_ms,
+        5_000 + NOTICE_MS
+    );
+}
+
+// --- detail view and conversation loads ---
+
+#[test]
+fn opening_the_detail_view_loads_the_conversation() {
+    let mut app = app();
+    let effects = open_detail(&mut app, WORKING_ID);
+    assert_eq!(
+        loads(&effects),
+        [(endpoint(WORKING_ID), LoadTicket(0), Duration::ZERO)]
+    );
+    assert_eq!(app.modal.detail().unwrap().target, endpoint(WORKING_ID));
+    loaded(&mut app, &endpoint(WORKING_ID), LoadTicket(0), "hi");
+    assert_eq!(shown_messages(&app), ["hi"]);
+    assert!(press(&mut app, key(KeyCode::Esc)).is_empty());
+    assert!(matches!(app.modal, Modal::None));
+}
+
+#[test]
+fn enter_opens_the_selected_session_and_m_opens_its_composer() {
+    let mut app = app();
+    select(&mut app, 1);
+    let effects = press(&mut app, key(KeyCode::Char('m')));
+    assert_eq!(loads(&effects).len(), 1);
+    assert!(app.modal.detail().unwrap().composer.is_some());
+}
+
+#[test]
+fn composer_refuses_sessions_that_cannot_take_input() {
+    let mut app = app();
+    open_detail(&mut app, WAITING_ID);
+    press(&mut app, key(KeyCode::Char('m')));
+    assert!(app.modal.detail().unwrap().composer.is_none());
+    assert!(notice_text(&app).starts_with("Cannot send message: session is waiting for input"));
+}
+
+#[test]
+fn dashboard_updates_reload_the_open_conversation_one_at_a_time() {
+    let mut app = app();
+    open_detail(&mut app, WORKING_ID);
+    // The first load is still in flight: updates queue one reload.
+    for _ in 0..3 {
+        let effects = handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
+        assert!(loads(&effects).is_empty());
+    }
+    let effects = loaded(&mut app, &endpoint(WORKING_ID), LoadTicket(0), "first");
+    assert_eq!(
+        loads(&effects),
+        [(endpoint(WORKING_ID), LoadTicket(1), Duration::ZERO)]
+    );
+    let effects = loaded(&mut app, &endpoint(WORKING_ID), LoadTicket(1), "second");
+    assert!(effects.is_empty());
+    assert_eq!(shown_messages(&app), ["second"]);
+    // Nothing in flight: the next update reloads right away.
+    let effects = handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
+    assert_eq!(loads(&effects).len(), 1);
+}
+
+#[test]
+fn stale_and_foreign_conversations_are_dropped() {
+    let mut app = app();
+    open_detail(&mut app, WORKING_ID); // ticket 0
+    act(&mut app, Action::CloseModal);
+    open_detail(&mut app, WORKING_ID); // ticket 1
+    loaded(&mut app, &endpoint(WORKING_ID), LoadTicket(0), "old view");
+    assert!(shown_messages(&app).is_empty());
+    loaded(&mut app, &endpoint(IDLE_ID), LoadTicket(1), "other session");
+    assert!(shown_messages(&app).is_empty());
+    loaded(&mut app, &endpoint(WORKING_ID), LoadTicket(1), "current");
+    assert_eq!(shown_messages(&app), ["current"]);
+}
+
+#[test]
+fn load_errors_keep_the_last_conversation() {
+    let mut app = app();
+    open_detail(&mut app, WORKING_ID);
+    loaded(&mut app, &endpoint(WORKING_ID), LoadTicket(0), "kept");
+    handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
+    handle(
+        &mut app,
+        AppEvent::ConversationLoaded {
+            target: endpoint(WORKING_ID),
+            ticket: LoadTicket(1),
+            result: Err("provider down".into()),
+        },
+    );
+    let detail = app.modal.detail().unwrap();
+    assert_eq!(detail.error.as_deref(), Some("provider down"));
+    assert_eq!(shown_messages(&app), ["kept"]);
+}
+
+#[test]
+fn conversation_results_after_closing_are_ignored() {
+    let mut app = app();
+    open_detail(&mut app, WORKING_ID);
+    act(&mut app, Action::CloseModal);
+    assert!(loaded(&mut app, &endpoint(WORKING_ID), LoadTicket(0), "late").is_empty());
+    assert!(matches!(app.modal, Modal::None));
+}
+
+#[test]
+fn the_detail_view_keeps_showing_a_session_that_left() {
+    let mut app = app();
+    open_detail(&mut app, WORKING_ID);
+    let mut sessions = sample_sessions();
+    sessions[1].status = SessionStatus::Idle;
+    handle(
+        &mut app,
+        AppEvent::StateUpdated(state_with(sessions.clone())),
+    );
+    assert_eq!(
+        app.modal.detail().unwrap().last_seen.status,
+        SessionStatus::Idle
+    );
+    sessions.remove(1);
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    let detail = app.modal.detail().unwrap();
+    assert_eq!(detail.target, endpoint(WORKING_ID));
+    assert_eq!(detail.last_seen.session_id, WORKING_ID);
+}
+
+#[test]
+fn t_toggles_tool_calls() {
+    let mut app = app();
+    open_detail(&mut app, WORKING_ID);
+    press(&mut app, key(KeyCode::Char('t')));
+    assert!(!app.view.show_tools);
+}
+
+// --- composer ---
+
+fn composing(app: &mut App, text: &str) {
+    open_detail(app, WORKING_ID);
+    press(app, key(KeyCode::Char('m')));
+    type_text(app, text);
+}
+
+fn composer(app: &App) -> &ComposerState {
+    app.modal.detail().unwrap().composer.as_ref().unwrap()
+}
+
+#[test]
+fn composer_edits_and_pastes_into_the_draft() {
+    let mut app = app();
+    composing(&mut app, "Run");
+    press(&mut app, key(KeyCode::Backspace));
+    handle(
+        &mut app,
+        AppEvent::Paste("n tests\r\nthen\x1b[201~ report".into()),
+    );
+    assert_eq!(composer(&app).editor.text(), "Run tests\nthen[201~ report");
+    press(&mut app, key(KeyCode::Esc));
+    assert!(app.modal.detail().unwrap().composer.is_none());
+    assert!(app.modal.detail().is_some(), "Esc closes only the composer");
+}
+
+#[test]
+fn paste_goes_to_the_new_tab_group_name() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('n')));
+    handle(&mut app, AppEvent::Paste("Back\nend".into()));
+    let Modal::NewTabGroup(dialog) = &app.modal else {
+        panic!("dialog closed");
+    };
+    assert_eq!(dialog.editor.text(), "Backend");
+}
+
+#[test]
+fn sending_closes_the_composer_and_sends_to_the_detail_session() {
+    let mut app = app();
+    composing(&mut app, "Run tests");
+    select(&mut app, 2);
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        effects,
+        [Effect::SendMessage {
+            target: endpoint(WORKING_ID),
+            label: "snake-c9".into(),
+            message: "Run tests".into(),
+        }]
+    );
+    let detail = app.modal.detail().unwrap();
+    assert!(detail.composer.is_none());
+    assert_eq!(detail.unsent.as_deref(), Some("Run tests"));
+    assert_eq!(notice_text(&app), "Sending message to snake-c9…");
+}
+
+#[test]
+fn a_delivered_message_reloads_the_transcript_now_and_shortly_after() {
+    let mut app = app();
+    composing(&mut app, "Run tests");
+    loaded(&mut app, &endpoint(WORKING_ID), LoadTicket(0), "before");
+    press(&mut app, key(KeyCode::Enter));
+    let effects = handle(
+        &mut app,
+        AppEvent::MessageSent {
+            target: endpoint(WORKING_ID),
+            label: "snake-c9".into(),
+            result: Ok(Some("tmux %3".into())),
+        },
+    );
+    assert_eq!(
+        loads(&effects),
+        [
+            (endpoint(WORKING_ID), LoadTicket(1), Duration::ZERO),
+            (endpoint(WORKING_ID), LoadTicket(2), RELOAD_AFTER_SEND),
+        ]
+    );
+    assert_eq!(notice_text(&app), "Sent message to snake-c9 (tmux %3)");
+    assert_eq!(
+        app.notice.as_ref().unwrap().expires_at_ms,
+        FIXED_NOW_MS + NOTICE_LONG_MS
+    );
+    assert_eq!(app.modal.detail().unwrap().unsent, None);
+}
+
+#[test]
+fn a_failed_delivery_puts_the_message_back_into_the_composer() {
+    let mut app = app();
+    composing(&mut app, "Run tests");
+    press(&mut app, key(KeyCode::Enter));
+    let effects = handle(
+        &mut app,
+        AppEvent::MessageSent {
+            target: endpoint(WORKING_ID),
+            label: "snake-c9".into(),
+            result: Err("delivery failed: pane not found".into()),
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(
+        notice_text(&app),
+        "Send failed: delivery failed: pane not found"
+    );
+    assert!(notice_is_error(&app));
+    let composer = composer(&app);
+    assert_eq!(composer.editor.text(), "Run tests");
+    assert_eq!(
+        composer.error.as_deref(),
+        Some("delivery failed: pane not found")
+    );
+}
+
+#[test]
+fn a_failed_delivery_after_closing_the_detail_view_only_reports() {
+    let mut app = app();
+    composing(&mut app, "Run tests");
+    press(&mut app, key(KeyCode::Enter));
+    act(&mut app, Action::CloseModal);
+    handle(
+        &mut app,
+        AppEvent::MessageSent {
+            target: endpoint(WORKING_ID),
+            label: "snake-c9".into(),
+            result: Err("session is closed".into()),
+        },
+    );
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(notice_text(&app), "Send failed: session is closed");
+}
+
+#[test]
+fn sending_to_a_session_that_left_fails_without_fallback() {
+    let mut app = app();
+    composing(&mut app, "Run tests");
+    let mut sessions = sample_sessions();
+    sessions.remove(1);
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(effects.is_empty(), "nothing is sent: {effects:?}");
+    let composer = composer(&app);
+    assert_eq!(composer.error.as_deref(), Some("session not found"));
+    assert_eq!(composer.editor.text(), "Run tests");
+}
+
+#[test]
+fn sending_to_a_session_that_closed_fails() {
+    let mut app = app();
+    composing(&mut app, "Run tests");
+    let mut sessions = sample_sessions();
+    sessions[1].status = SessionStatus::Close;
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    assert!(press(&mut app, key(KeyCode::Enter)).is_empty());
+    assert_eq!(composer(&app).error.as_deref(), Some("session is closed"));
+}
+
+#[test]
+fn blank_messages_are_refused_in_the_composer() {
+    let mut app = app();
+    composing(&mut app, "   ");
+    assert!(press(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(
+        composer(&app)
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with("invalid message")
+    );
+}
+
+#[test]
+fn closed_sessions_cannot_be_composed_to() {
+    let mut app = app();
+    open_detail(&mut app, CLOSED_ID);
+    act(&mut app, Action::OpenComposer);
+    assert!(app.modal.detail().unwrap().composer.is_none());
+    assert_eq!(notice_text(&app), "Cannot send message: session is closed");
+}
+
+#[test]
+fn delivery_results_for_another_session_leave_the_open_view_alone() {
+    let mut app = app();
+    composing(&mut app, "Run tests");
+    let effects = handle(
+        &mut app,
+        AppEvent::MessageSent {
+            target: endpoint(IDLE_ID),
+            label: "idle".into(),
+            result: Ok(None),
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(composer(&app).editor.text(), "Run tests");
+    assert_eq!(notice_text(&app), "Sent message to idle");
+}
+
+// --- "+" tile and start new session ---
+
+#[test]
+fn navigating_to_plus_tile_and_pressing_enter_opens_new_session_modal() {
+    let mut app = app();
+    // 2 columns x 2 rows of sessions (indices 0..4) + trailing `+` tile at index 4 (row 2 col 0).
+    press(&mut app, key(KeyCode::Down)); // 0 -> 2
+    press(&mut app, key(KeyCode::Down)); // 2 -> 4 (`+` tile)
+    assert!(app.is_new_session_selected());
+    assert!(app.selected_session().is_none());
+
+    // Session actions on the `+` tile are safe no-ops / notices.
+    assert!(press(&mut app, key(KeyCode::Char('d'))).is_empty());
+    assert!(matches!(app.modal, Modal::None));
+    assert!(press(&mut app, key(KeyCode::Char('s'))).is_empty());
+    assert!(press(&mut app, key(KeyCode::Char('m'))).is_empty());
+
+    // Enter activates the `+` tile and opens the New Session modal.
+    assert!(press(&mut app, key(KeyCode::Enter)).is_empty());
+    let Modal::NewSession(dialog) = &app.modal else {
+        panic!("expected NewSession modal");
+    };
+    assert_eq!(dialog.providers.len(), 2);
+    assert_eq!(dialog.providers[0].agent_id, "agent-alpha");
+    assert_eq!(dialog.providers[1].agent_id, "agent-beta");
+    assert_eq!(dialog.cwd.text(), "/tmp/default");
+}
+
+#[test]
+fn plus_key_opens_new_session_modal_and_submits_selected_agent() {
+    let mut app = app();
+    // Selected session 0 has cwd `/tmp/minesweeper`, which pre-fills the Folder input.
+    press(&mut app, key(KeyCode::Char('+')));
+    let Modal::NewSession(dialog) = &app.modal else {
+        panic!("expected NewSession modal");
+    };
+    assert_eq!(dialog.cwd.text(), "/tmp/minesweeper");
+
+    // Pick Agent Beta, tab to Prompt, type an initial prompt, and submit.
+    press(&mut app, key(KeyCode::Right));
+    press(&mut app, key(KeyCode::Tab));
+    press(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "Audit docs");
+    let effects = press(&mut app, key(KeyCode::Enter));
+
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(
+        effects,
+        [Effect::StartSession {
+            agent_id: "agent-beta".into(),
+            display_name: "Agent Beta".into(),
+            params: panoptes_dash_protocol::StartSessionParams {
+                cwd: Some("/tmp/minesweeper".into()),
+                prompt: Some("Audit docs".into()),
+            },
+        }]
+    );
+    assert!(notice_text(&app).contains("Starting Agent Beta session"));
+}
+
+#[test]
+fn session_started_events_report_success_and_error() {
+    let mut app = app();
+    handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            display_name: "Agent Alpha".into(),
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: None,
+                launch: Some("tmux main:2".into()),
+            }),
+        },
+    );
+    assert_eq!(
+        notice_text(&app),
+        "Started Agent Alpha session (tmux main:2)"
+    );
+    assert!(!notice_is_error(&app));
+
+    handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            display_name: "Agent Beta".into(),
+            result: Err("launch failed: no terminal".into()),
+        },
+    );
+    assert_eq!(
+        notice_text(&app),
+        "Start session failed: launch failed: no terminal"
+    );
+    assert!(notice_is_error(&app));
+}

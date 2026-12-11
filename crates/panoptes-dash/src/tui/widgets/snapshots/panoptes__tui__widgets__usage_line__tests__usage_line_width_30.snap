@@ -1,0 +1,5 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/usage_line.rs
+expression: buffer_text(&buf)
+---
+C:700.0k • T:2.00M • $6.00

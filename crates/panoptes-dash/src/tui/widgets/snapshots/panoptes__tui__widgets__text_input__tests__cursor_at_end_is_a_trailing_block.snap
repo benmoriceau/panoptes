@@ -1,0 +1,5 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/text_input.rs
+expression: "buffer_text(&render_widget(input, 20, 1))"
+---
+Name: APIs

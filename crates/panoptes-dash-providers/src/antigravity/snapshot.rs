@@ -1,0 +1,373 @@
+//! Building [`SessionSnapshot`]s from discovered Antigravity state.
+
+use super::AGENT_ID;
+use super::annotations::AnnotationData;
+use super::discovery::{AppDirKind, HubDaemonRecord, ProcessKind};
+use super::peers::LinkActivity;
+use super::summary_db::{DbSummaryRow, parse_timestamp_ms, parse_workspace_cwd};
+use super::transcript::TranscriptMetadata;
+use panoptes_dash_core::provider_support::process::is_process_alive;
+use panoptes_dash_core::provider_support::text::{clean_non_empty, clean_prompt_text};
+use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+const UNTITLED: &str = "Untitled session";
+
+/// How long a session whose process exited while its DB row still says it is running stays
+/// listed (as closed, "process exited") even when `recent_hours` would hide it, including in
+/// live-only mode. After that it ages out like any other closed session.
+const STALE_RUNNING_GRACE_MS: u64 = 3_600_000;
+
+/// Which Antigravity product surface owns a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Surface {
+    Cli,
+    Ide,
+}
+
+impl Surface {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Cli => "Antigravity CLI",
+            Self::Ide => "Antigravity IDE",
+        }
+    }
+
+    pub fn surface_slug(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::Ide => "ide",
+        }
+    }
+
+    pub fn entrypoint(self) -> &'static str {
+        match self {
+            Self::Cli => "agy",
+            Self::Ide => "antigravity-ide",
+        }
+    }
+}
+
+/// Resolves whether a session belongs to Antigravity CLI (`agy`) or Antigravity IDE.
+pub(super) fn resolve_surface(
+    app_dir_kind: AppDirKind,
+    db: Option<&DbSummaryRow>,
+    proc_kind: Option<ProcessKind>,
+) -> Surface {
+    if proc_kind == Some(ProcessKind::AgyHub) {
+        return Surface::Ide;
+    }
+    if proc_kind == Some(ProcessKind::AgyCli) {
+        return Surface::Cli;
+    }
+    if db.is_some_and(is_cli_row) {
+        return Surface::Cli;
+    }
+    if app_dir_kind == AppDirKind::Cli {
+        return Surface::Cli;
+    }
+    Surface::Ide
+}
+
+/// Returns `true` when the summary DB row says the conversation was started from the CLI.
+pub(super) fn is_cli_row(row: &DbSummaryRow) -> bool {
+    row.source == "CORTEX_TRAJECTORY_SOURCE_CLI" || row.app_data_dir == "antigravity-cli"
+}
+
+/// Returns `true` when the summary DB row says the conversation is still running or cancelling.
+pub(super) fn is_db_active(row: &DbSummaryRow) -> bool {
+    !row.killed
+        && (matches!(
+            row.status.as_str(),
+            "CASCADE_RUN_STATUS_RUNNING"
+                | "CASCADE_RUN_STATUS_BUSY"
+                | "CASCADE_RUN_STATUS_CANCELING"
+        ) || row.not_fully_idle)
+}
+
+/// Resolves live status and optional detail for an open session.
+///
+/// Invariant: whenever [`SessionStatus::WaitingForInput`] is returned, `status_detail` is
+/// always `Some(non_empty)` so `terminal::ensure_sendable` blocks accidental typing.
+pub(super) fn resolve_live_status(
+    db: Option<&DbSummaryRow>,
+    transcript: Option<&TranscriptMetadata>,
+) -> (SessionStatus, Option<String>) {
+    if let Some(tr) = transcript {
+        if matches!(tr.last_step_status.as_deref(), Some("WAITING" | "PENDING")) {
+            let detail = match tr.last_tool_name.as_deref() {
+                Some(tool) if !tool.is_empty() => format!("confirm {tool}"),
+                _ => "tool confirmation".to_string(),
+            };
+            return (SessionStatus::WaitingForInput, Some(detail));
+        }
+        if tr.awaiting_question {
+            return (
+                SessionStatus::WaitingForInput,
+                Some("question prompt".to_string()),
+            );
+        }
+    }
+
+    if db.is_some_and(|r| r.status == "CASCADE_RUN_STATUS_CANCELING") {
+        return (SessionStatus::Working, Some("cancelling".to_string()));
+    }
+
+    let tr_running = transcript
+        .and_then(|t| t.last_step_status.as_deref())
+        .is_some_and(|s| matches!(s, "RUNNING" | "GENERATING"));
+    if db.is_some_and(is_db_active) || tr_running {
+        let detail = transcript
+            .filter(|t| {
+                t.last_step_type.as_deref() == Some("RUN_COMMAND")
+                    && t.last_step_status.as_deref() == Some("RUNNING")
+            })
+            .map(|_| "shell command".to_string());
+        return (SessionStatus::Working, detail);
+    }
+
+    (SessionStatus::Idle, None)
+}
+
+/// Resolves the session title in strict priority order:
+/// 1. `annotation.title`
+/// 2. `db.title`
+/// 3. `transcript.first_user_prompt`
+/// 4. `transcript.last_user_prompt`
+/// 5. `db.preview` (ignoring slash commands)
+/// 6. `db.agent_name`
+/// 7. `cwd` basename
+/// 8. `"Untitled session"`
+pub(super) fn resolve_title(
+    annotation: Option<&AnnotationData>,
+    db: Option<&DbSummaryRow>,
+    transcript: Option<&TranscriptMetadata>,
+    cwd: Option<&str>,
+) -> String {
+    annotation
+        .and_then(|a| a.title.as_deref())
+        .and_then(clean_non_empty)
+        .or_else(|| db.and_then(|r| clean_non_empty(&r.title)))
+        .or_else(|| transcript.and_then(|t| t.first_user_prompt.clone()))
+        .or_else(|| transcript.and_then(|t| t.last_user_prompt.clone()))
+        .or_else(|| db.and_then(|r| clean_prompt_text(&r.preview)))
+        .or_else(|| db.and_then(|r| clean_non_empty(&r.agent_name)))
+        .or_else(|| {
+            cwd.and_then(|dir| Path::new(dir).file_name())
+                .and_then(|name| name.to_str())
+                .and_then(clean_non_empty)
+        })
+        .unwrap_or_else(|| UNTITLED.to_string())
+}
+
+/// Inputs gathered for one conversation inside a single `<appDataDir>`.
+pub(super) struct CandidateInputs<'a> {
+    pub session_id: &'a str,
+    pub app_dir_kind: AppDirKind,
+    pub app_dir_rank: usize,
+    pub db: Option<&'a DbSummaryRow>,
+    pub annotation: Option<&'a AnnotationData>,
+    pub transcript: Option<&'a TranscriptMetadata>,
+    /// The transcript file, when it exists.
+    pub transcript_path: Option<&'a Path>,
+    pub transcript_mtime_ms: Option<u64>,
+    pub lock_held: bool,
+    pub owner_pid: Option<u32>,
+    pub proc_kind: Option<ProcessKind>,
+    pub hub_daemon: Option<&'a HubDaemonRecord>,
+    pub recent_hours: u64,
+    pub cutoff_ms: u64,
+    pub now_ms: u64,
+}
+
+/// A built snapshot paired with tie-breaking rank for multi-dir deduplication, and the data
+/// taken from the same `<appDataDir>` that links and the conversation view need, so that they
+/// follow whichever copy of the session [`deduplicate_snapshots`] keeps.
+pub(super) struct RankedSnapshot {
+    pub snapshot: SessionSnapshot,
+    pub app_dir_rank: usize,
+    pub activity: LinkActivity,
+    pub transcript_path: Option<PathBuf>,
+}
+
+/// Builds a [`SessionSnapshot`] if the session should be shown in the dashboard.
+pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapshot> {
+    let owner_alive = input.owner_pid.is_none_or(is_process_alive);
+    let has_live_lock = input.lock_held && owner_alive;
+    let live_hub_session = input.db.is_some_and(is_db_active) && input.hub_daemon.is_some();
+    let is_live = has_live_lock || live_hub_session;
+    let stale_running = !is_live && input.db.is_some_and(is_db_active);
+
+    let updated_at_ms = resolve_updated_at_ms(&input).unwrap_or(input.now_ms);
+
+    if !is_live {
+        if input.annotation.is_some_and(|a| a.archived) {
+            return None;
+        }
+        let has_content = input.db.is_some_and(|r| r.step_count > 0)
+            || input.transcript.is_some_and(|t| t.has_steps);
+        if !has_content && !stale_running {
+            return None;
+        }
+        let recent = input.recent_hours > 0 && updated_at_ms >= input.cutoff_ms;
+        let in_stale_grace =
+            stale_running && updated_at_ms >= input.now_ms.saturating_sub(STALE_RUNNING_GRACE_MS);
+        if !recent && !in_stale_grace {
+            return None;
+        }
+    }
+
+    let (status, status_detail) = if is_live {
+        resolve_live_status(input.db, input.transcript)
+    } else {
+        (
+            SessionStatus::Close,
+            stale_running.then(|| "process exited".to_string()),
+        )
+    };
+
+    let pid = if is_live {
+        input
+            .owner_pid
+            .filter(|p| is_process_alive(*p))
+            .or_else(|| input.hub_daemon.map(|h| h.pid))
+    } else {
+        None
+    };
+
+    let surface = resolve_surface(input.app_dir_kind, input.db, input.proc_kind);
+    let cwd = input
+        .db
+        .and_then(|r| parse_workspace_cwd(&r.workspace_uris));
+    let title = resolve_title(input.annotation, input.db, input.transcript, cwd.as_deref());
+    let started_at_ms = input.transcript.and_then(|t| t.started_at_ms);
+    let peer_name = input
+        .db
+        .map(|r| r.agent_name.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let usage = input.transcript.and_then(|t| t.usage.build_usage());
+    let metadata = build_metadata(&input, surface);
+    let activity = link_activity(&input);
+
+    Some(RankedSnapshot {
+        snapshot: SessionSnapshot {
+            session_id: input.session_id.to_string(),
+            agent_id: AGENT_ID.to_string(),
+            agent_display_name: surface.display_name().to_string(),
+            title,
+            status,
+            status_detail,
+            cwd,
+            pid,
+            started_at_ms,
+            updated_at_ms,
+            peer_name,
+            group_id: None,
+            usage,
+            metadata,
+        },
+        app_dir_rank: input.app_dir_rank,
+        activity,
+        transcript_path: input.transcript_path.map(Path::to_path_buf),
+    })
+}
+
+fn link_activity(input: &CandidateInputs<'_>) -> LinkActivity {
+    LinkActivity {
+        parent_session_id: input
+            .db
+            .map(|r| r.parent_conversation_id.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        has_child_output: input.db.is_some_and(|r| r.step_count > 1)
+            || input.transcript.is_some_and(|t| t.has_steps),
+        peer_events: input
+            .transcript
+            .map(TranscriptMetadata::peer_events)
+            .unwrap_or_default(),
+    }
+}
+
+fn resolve_updated_at_ms(input: &CandidateInputs<'_>) -> Option<u64> {
+    let mut best: Option<u64> = None;
+    let mut consider = |ts: Option<u64>| {
+        if let Some(val) = ts {
+            best = Some(best.map_or(val, |prev| prev.max(val)));
+        }
+    };
+    consider(
+        input
+            .db
+            .and_then(|r| parse_timestamp_ms(&r.last_modified_time)),
+    );
+    consider(input.transcript.and_then(|t| t.updated_at_ms));
+    consider(input.transcript_mtime_ms);
+    consider(input.annotation.and_then(|a| a.last_user_view_ms));
+    best
+}
+
+fn build_metadata(input: &CandidateInputs<'_>, surface: Surface) -> BTreeMap<String, Value> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "surface".to_string(),
+        Value::String(surface.surface_slug().to_string()),
+    );
+    map.insert(
+        "entrypoint".to_string(),
+        Value::String(surface.entrypoint().to_string()),
+    );
+    if let Some(db) = input.db {
+        insert_non_empty(&mut map, "project_id", &db.project_id);
+        insert_non_empty(&mut map, "agent_name", &db.agent_name);
+        insert_non_empty(&mut map, "parent_session_id", &db.parent_conversation_id);
+    }
+    if let Some(version) = input
+        .hub_daemon
+        .and_then(|h| h.ls_version.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("ls_version".to_string(), Value::String(version.to_string()));
+    }
+    if input.annotation.is_some_and(|a| a.plan_execute) {
+        map.insert("plan_execute".to_string(), Value::Bool(true));
+    }
+    map
+}
+
+fn insert_non_empty(map: &mut BTreeMap<String, Value>, key: &str, value: &str) {
+    let trimmed = value.trim();
+    if !trimmed.is_empty() {
+        map.insert(key.to_string(), Value::String(trimmed.to_string()));
+    }
+}
+
+/// Keeps the best snapshot per `session_id` across multiple `<appDataDir>` roots:
+/// open beats closed, newer `updated_at_ms` wins on ties, lower `app_dir_rank` wins on ties.
+pub(super) fn deduplicate_snapshots(candidates: Vec<RankedSnapshot>) -> Vec<RankedSnapshot> {
+    let mut best: HashMap<String, RankedSnapshot> = HashMap::new();
+    for item in candidates {
+        match best.get(&item.snapshot.session_id) {
+            Some(existing) if !beats(&item, existing) => {}
+            _ => {
+                best.insert(item.snapshot.session_id.clone(), item);
+            }
+        }
+    }
+    best.into_values().collect()
+}
+
+fn beats(candidate: &RankedSnapshot, existing: &RankedSnapshot) -> bool {
+    let c_open = candidate.snapshot.status.is_open();
+    let e_open = existing.snapshot.status.is_open();
+    if c_open != e_open {
+        return c_open;
+    }
+    if candidate.snapshot.updated_at_ms != existing.snapshot.updated_at_ms {
+        return candidate.snapshot.updated_at_ms > existing.snapshot.updated_at_ms;
+    }
+    candidate.app_dir_rank < existing.app_dir_rank
+}

@@ -1,0 +1,5 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/key_hints.rs
+expression: buffer_text(&buf)
+---
+[y/Enter] Confirm    [n/Esc/q] Cancel

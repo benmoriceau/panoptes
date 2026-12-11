@@ -1,0 +1,17 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/confirm_delete.rs
+expression: "buffer_text(&render_widget(modal, width, height))"
+---
+
+╔ Delete Session? ═════════════════════╗
+║Remove this session from the dashboar…║
+║                                      ║
+║Agent:  Agent Alpha (minesweeper-b0) …║
+║Title:  Build minesweeper CLI game    ║
+║ID:     b9df1f32-01ad-…3c-b00097219f1e║
+║                                      ║
+║Non-destructive: files and running pr…║
+║Hidden for this dashboard run only.   ║
+║                                      ║
+║[y/Enter] Confirm    [n/Esc/q] Cancel ║
+╚══════════════════════════════════════╝

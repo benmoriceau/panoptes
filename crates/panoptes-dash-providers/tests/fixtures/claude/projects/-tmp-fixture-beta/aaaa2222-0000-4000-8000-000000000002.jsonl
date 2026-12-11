@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"aaaa2222-0000-4000-8000-000000000002","cwd":"/tmp/fixture/beta","timestamp":"2026-12-01T09:00:00Z","message":{"role":"user","content":"Write the beta release notes"}}
+{"type":"assistant","sessionId":"aaaa2222-0000-4000-8000-000000000002","timestamp":"2026-12-01T09:00:10Z","message":{"id":"msg_b1","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Release notes drafted."}],"usage":{"input_tokens":800,"output_tokens":120,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}

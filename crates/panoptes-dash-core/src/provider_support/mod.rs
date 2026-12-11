@@ -1,0 +1,176 @@
+//! Shared building blocks for built-in coding-agent providers.
+//!
+//! Built-in adapters in `panoptes-dash-providers` share these primitives so every provider
+//! follows the same incremental-transcript, text-cleaning, process-liveness, blocking-pool,
+//! and mutex-poisoning rules without duplicating infrastructure.
+
+pub mod jsonl;
+pub mod process;
+pub mod text;
+
+use crate::adapter::{AdapterError, AdapterResult};
+use crate::error::{SendError, StartSessionError};
+use crate::terminal::{self, LaunchCommand, SanitizedMessage};
+use panoptes_dash_protocol::{SendMessageResult, SessionSnapshot};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+/// Callback that delivers a verified, sanitized message to a live session's terminal.
+///
+/// Production providers use [`system_deliver`]; tests substitute an in-memory recorder.
+pub type Deliver = Box<
+    dyn Fn(&SessionSnapshot, &SanitizedMessage) -> Result<SendMessageResult, SendError>
+        + Send
+        + Sync,
+>;
+
+/// Default [`Deliver`] implementation backed by [`terminal::deliver_message`].
+pub fn system_deliver() -> Deliver {
+    Box::new(|session, message| terminal::deliver_message(session, message.as_str()))
+}
+
+/// Callback that launches a coding-agent command inside a new terminal tab, pane or window.
+///
+/// Production providers use [`system_launch`]; tests substitute an in-memory recorder.
+pub type Launch = Box<dyn Fn(&LaunchCommand) -> Result<String, StartSessionError> + Send + Sync>;
+
+/// Default [`Launch`] implementation backed by [`terminal::launch_in_terminal`].
+pub fn system_launch() -> Launch {
+    Box::new(terminal::launch_in_terminal)
+}
+
+/// Resolves and validates a requested working directory for a local coding-agent launch.
+///
+/// Expands a leading `~` or `~/` using `home_dir`, falls back to `default_dir` (or
+/// [`std::env::current_dir`]) when `raw` is `None` or blank, and verifies that the resolved
+/// path exists and is a directory.
+///
+/// # Errors
+/// [`StartSessionError::InvalidCwd`] if the path cannot be resolved or is not an existing
+/// directory.
+pub fn resolve_launch_cwd(
+    raw: Option<&str>,
+    home_dir: Option<&Path>,
+    default_dir: Option<&Path>,
+) -> Result<PathBuf, StartSessionError> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
+    let path = match trimmed {
+        Some(dir) => expand_tilde(dir, home_dir)?,
+        None => match default_dir {
+            Some(dir) => dir.to_path_buf(),
+            None => std::env::current_dir().map_err(|err| {
+                StartSessionError::InvalidCwd(format!("cannot read current directory: {err}"))
+            })?,
+        },
+    };
+    if !path.is_dir() {
+        return Err(StartSessionError::InvalidCwd(format!(
+            "'{}' is not an existing directory",
+            path.display()
+        )));
+    }
+    Ok(path)
+}
+
+fn expand_tilde(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, StartSessionError> {
+    if raw == "~" {
+        return home_dir
+            .map(Path::to_path_buf)
+            .ok_or_else(|| StartSessionError::InvalidCwd("home directory is not set".into()));
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        let home = home_dir
+            .ok_or_else(|| StartSessionError::InvalidCwd("home directory is not set".into()))?;
+        return Ok(home.join(rest));
+    }
+    Ok(PathBuf::from(raw))
+}
+
+/// Runs blocking provider `work` on Tokio's blocking thread pool so async runtime threads
+/// are never stalled by filesystem, SQLite, or subprocess I/O.
+///
+/// # Errors
+/// Returns [`AdapterError::TaskFailed`] if the blocking task panics or is cancelled, or
+/// propagates the inner [`AdapterError`] returned by `work`.
+pub async fn run_blocking<T: Send + 'static>(
+    provider: &'static str,
+    what: &'static str,
+    work: impl FnOnce() -> AdapterResult<T> + Send + 'static,
+) -> AdapterResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|source| AdapterError::TaskFailed {
+            task: format!("{provider} {what}"),
+            source,
+        })?
+}
+
+/// Acquires `mutex`, resetting its state to `T::default()` and clearing poison if a previous
+/// holder panicked while updating the cache.
+pub fn lock_cache_or_reset<'a, T: Default>(
+    mutex: &'a Mutex<T>,
+    provider: &str,
+) -> MutexGuard<'a, T> {
+    mutex.lock().unwrap_or_else(|poisoned| {
+        tracing::warn!(
+            provider,
+            "provider cache was poisoned by a panic; rebuilding it"
+        );
+        let mut guard = poisoned.into_inner();
+        *guard = T::default();
+        mutex.clear_poison();
+        guard
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn resolve_launch_cwd_expands_tilde_and_falls_back_to_default() {
+        let home = TempDir::new().unwrap();
+        let sub = home.path().join("proj");
+        std::fs::create_dir_all(&sub).unwrap();
+        let default = TempDir::new().unwrap();
+
+        assert_eq!(
+            resolve_launch_cwd(Some("~"), Some(home.path()), Some(default.path())).unwrap(),
+            home.path()
+        );
+        assert_eq!(
+            resolve_launch_cwd(Some("~/proj"), Some(home.path()), Some(default.path())).unwrap(),
+            sub
+        );
+        assert_eq!(
+            resolve_launch_cwd(None, Some(home.path()), Some(default.path())).unwrap(),
+            default.path()
+        );
+        assert_eq!(
+            resolve_launch_cwd(Some("   "), Some(home.path()), Some(default.path())).unwrap(),
+            default.path()
+        );
+    }
+
+    #[test]
+    fn resolve_launch_cwd_rejects_missing_or_file_paths() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, "hi").unwrap();
+
+        let missing = dir.path().join("missing");
+        assert!(matches!(
+            resolve_launch_cwd(Some(missing.to_str().unwrap()), None, None),
+            Err(StartSessionError::InvalidCwd(_))
+        ));
+        assert!(matches!(
+            resolve_launch_cwd(Some(file.to_str().unwrap()), None, None),
+            Err(StartSessionError::InvalidCwd(_))
+        ));
+        assert!(matches!(
+            resolve_launch_cwd(Some("~/proj"), None, None),
+            Err(StartSessionError::InvalidCwd(_))
+        ));
+    }
+}

@@ -1,0 +1,285 @@
+//! Adapter trait and registry for coding-agent session providers.
+
+use crate::error::{ResumeSessionError, SendError, StartSessionError};
+use crate::terminal::SanitizedMessage;
+use async_trait::async_trait;
+use panoptes_dash_protocol::{
+    ProviderManifest, ResumeSessionResult, SendMessageResult, SessionConversation, SessionLink,
+    SessionSnapshot, StartSessionParams, StartSessionResult,
+};
+
+pub use crate::error::{AdapterError, AdapterResult};
+use std::sync::Arc;
+
+/// Parameters passed to every adapter on each poll cycle.
+#[derive(Debug, Clone, Copy)]
+pub struct PollContext {
+    /// Include recently closed sessions modified within this many hours (0 disables history scan).
+    pub recent_hours: u64,
+}
+
+impl Default for PollContext {
+    fn default() -> Self {
+        Self { recent_hours: 24 }
+    }
+}
+
+/// Core abstraction implemented by every built-in coding agent adapter
+/// (e.g. built-in coding-agent providers) and by
+/// [`StdioPluginAdapter`](crate::plugin_host::StdioPluginAdapter).
+///
+/// Every fallible method returns an [`AdapterError`]; adapters defined outside this crate
+/// wrap their own failures with [`AdapterError::other`].
+#[async_trait]
+pub trait AgentAdapter: Send + Sync {
+    /// Static metadata identifying this coding agent provider.
+    fn manifest(&self) -> ProviderManifest;
+
+    /// Collects current (and optionally recently closed) sessions for this agent.
+    async fn poll_sessions(&self, ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>>;
+
+    /// Collects observed communication links between sessions for this agent.
+    async fn poll_links(
+        &self,
+        _ctx: &PollContext,
+        _sessions: &[SessionSnapshot],
+    ) -> AdapterResult<Vec<SessionLink>> {
+        Ok(Vec::new())
+    }
+
+    /// Fetches the full conversation transcript for a specific session.
+    async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
+        Ok(SessionConversation {
+            agent_id: self.manifest().agent_id,
+            session_id: session_id.to_string(),
+            messages: Vec::new(),
+        })
+    }
+
+    /// Sends a user message or follow-up instruction to a live session.
+    ///
+    /// Called only by the engine's send path, with a session this adapter reported itself and
+    /// a message the engine already validated (hence [`SanitizedMessage`]). Implementations
+    /// should return [`AdapterError::Send`] for failures callers can act on; any other error
+    /// reaches callers as [`SendError::Delivery`]. The default implementation fails with
+    /// [`SendError::Unsupported`].
+    async fn send_message(
+        &self,
+        _session: &SessionSnapshot,
+        _message: &SanitizedMessage,
+    ) -> AdapterResult<SendMessageResult> {
+        Err(SendError::Unsupported {
+            agent_id: self.manifest().agent_id,
+        }
+        .into())
+    }
+
+    /// Starts a new coding-agent session.
+    ///
+    /// Called only by the engine's start-session path, when this adapter's manifest declares
+    /// `supports_start_session`. Implementations should return [`AdapterError::StartSession`]
+    /// for failures callers can act on; any other error reaches callers as
+    /// [`StartSessionError::Launch`]. The default implementation fails with
+    /// [`StartSessionError::Unsupported`].
+    async fn start_session(
+        &self,
+        _params: &StartSessionParams,
+    ) -> AdapterResult<StartSessionResult> {
+        Err(StartSessionError::Unsupported {
+            agent_id: self.manifest().agent_id,
+        }
+        .into())
+    }
+
+    /// Reopens a closed session, typically by running the agent's own "resume" command in a
+    /// new terminal tab.
+    ///
+    /// Called only by the engine's resume path, when this adapter's manifest declares
+    /// `supports_resume_session`, with a closed session exactly as this adapter's own poll
+    /// last reported it. Implementations should re-check on disk that the session can still
+    /// be resumed (and is not running again) before launching anything, and return
+    /// [`AdapterError::ResumeSession`] for failures callers can act on; any other error
+    /// reaches callers as [`ResumeSessionError::Launch`]. The default implementation fails
+    /// with [`ResumeSessionError::Unsupported`].
+    async fn resume_session(
+        &self,
+        _session: &SessionSnapshot,
+    ) -> AdapterResult<ResumeSessionResult> {
+        Err(ResumeSessionError::Unsupported {
+            agent_id: self.manifest().agent_id,
+        }
+        .into())
+    }
+
+    /// Optional graceful shutdown hook.
+    async fn shutdown(&self) {}
+}
+
+/// Registry holding all active built-in and 3rd-party agent adapters.
+#[derive(Default, Clone)]
+pub struct AdapterRegistry {
+    adapters: Vec<Arc<dyn AgentAdapter>>,
+}
+
+impl AdapterRegistry {
+    /// An empty registry.
+    pub fn new() -> Self {
+        Self {
+            adapters: Vec::new(),
+        }
+    }
+
+    /// Adds `adapter` after the already registered ones.
+    pub fn register(&mut self, adapter: Arc<dyn AgentAdapter>) {
+        self.adapters.push(adapter);
+    }
+
+    /// Every registered adapter, in registration order.
+    pub fn adapters(&self) -> &[Arc<dyn AgentAdapter>] {
+        &self.adapters
+    }
+
+    /// The manifest of every registered adapter, in registration order.
+    pub fn manifests(&self) -> Vec<ProviderManifest> {
+        self.adapters.iter().map(|a| a.manifest()).collect()
+    }
+
+    /// The first registered adapter whose manifest has `agent_id`.
+    pub fn find(&self, agent_id: &str) -> Option<Arc<dyn AgentAdapter>> {
+        self.adapters
+            .iter()
+            .find(|a| a.manifest().agent_id == agent_id)
+            .cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use panoptes_dash_protocol::PROTOCOL_VERSION;
+
+    struct MinimalAdapter {
+        id: &'static str,
+        name: &'static str,
+    }
+
+    #[async_trait]
+    impl AgentAdapter for MinimalAdapter {
+        fn manifest(&self) -> ProviderManifest {
+            ProviderManifest {
+                agent_id: self.id.into(),
+                display_name: self.name.into(),
+                protocol_version: PROTOCOL_VERSION.into(),
+                supports_poll: true,
+                supports_push: false,
+                supports_send_message: false,
+                supports_start_session: false,
+                supports_resume_session: false,
+            }
+        }
+
+        async fn poll_sessions(&self, _ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn poll_context_default_has_24h() {
+        assert_eq!(PollContext::default().recent_hours, 24);
+    }
+
+    fn minimal() -> MinimalAdapter {
+        MinimalAdapter {
+            id: "mini",
+            name: "Mini",
+        }
+    }
+
+    #[tokio::test]
+    async fn default_poll_links_is_empty() {
+        let links = minimal()
+            .poll_links(&PollContext::default(), &[])
+            .await
+            .unwrap();
+        assert!(links.is_empty());
+    }
+
+    #[tokio::test]
+    async fn default_conversation_is_empty() {
+        let conv = minimal().get_conversation("sess-99").await.unwrap();
+        assert_eq!(conv.agent_id, "mini");
+        assert_eq!(conv.session_id, "sess-99");
+        assert!(conv.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn default_send_message_is_unsupported() {
+        let message = crate::terminal::sanitize_message("hello").unwrap();
+        let err = minimal()
+            .send_message(
+                &crate::test_support::session("mini", "sess-99").build(),
+                &message,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            AdapterError::Send(SendError::Unsupported { agent_id }) if agent_id == "mini"
+        ));
+    }
+
+    #[tokio::test]
+    async fn default_start_session_is_unsupported() {
+        let err = minimal()
+            .start_session(&StartSessionParams::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            AdapterError::StartSession(StartSessionError::Unsupported { agent_id }) if agent_id == "mini"
+        ));
+    }
+
+    #[tokio::test]
+    async fn default_resume_session_is_unsupported() {
+        let closed = crate::test_support::session("mini", "sess-99")
+            .status(panoptes_dash_protocol::SessionStatus::Close)
+            .build();
+        let err = minimal().resume_session(&closed).await.unwrap_err();
+        assert!(matches!(
+            err,
+            AdapterError::ResumeSession(ResumeSessionError::Unsupported { agent_id }) if agent_id == "mini"
+        ));
+    }
+
+    #[tokio::test]
+    async fn default_shutdown_completes() {
+        minimal().shutdown().await;
+    }
+
+    #[test]
+    fn adapter_registry_preserves_order_and_finds_by_id() {
+        let mut reg = AdapterRegistry::new();
+        assert!(reg.adapters().is_empty());
+        assert!(reg.manifests().is_empty());
+        assert!(reg.find("alpha").is_none());
+
+        reg.register(Arc::new(MinimalAdapter {
+            id: "alpha",
+            name: "Alpha",
+        }));
+        reg.register(Arc::new(MinimalAdapter {
+            id: "beta",
+            name: "Beta",
+        }));
+
+        assert_eq!(reg.adapters().len(), 2);
+        let manifests = reg.manifests();
+        assert_eq!(manifests.len(), 2);
+        assert_eq!(manifests[0].agent_id, "alpha");
+        assert_eq!(manifests[1].agent_id, "beta");
+
+        assert_eq!(reg.find("beta").unwrap().manifest().display_name, "Beta");
+        assert!(reg.find("missing").is_none());
+    }
+}

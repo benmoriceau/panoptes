@@ -1,0 +1,135 @@
+//! Moving the selection between tiles by screen position.
+
+use ratatui::layout::Rect;
+
+/// Direction of a selection move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpatialDir {
+    /// Towards smaller x.
+    Left,
+    /// Towards larger x.
+    Right,
+    /// Towards smaller y.
+    Up,
+    /// Towards larger y.
+    Down,
+}
+
+/// Index of the nearest tile from `current` in direction `dir`, if any.
+///
+/// Vertical moves pick the closest row, then the closest horizontal centre; horizontal moves
+/// only consider tiles overlapping the current row.
+pub fn move_spatial(rects: &[Rect], current: usize, dir: SpatialDir) -> Option<usize> {
+    let cur = *rects.get(current)?;
+    if cur.width == 0 || cur.height == 0 {
+        return None;
+    }
+    let cur_cx = i32::from(cur.x) + i32::from(cur.width) / 2;
+    let cur_cy = i32::from(cur.y) + i32::from(cur.height) / 2;
+
+    match dir {
+        SpatialDir::Up => rects
+            .iter()
+            .enumerate()
+            .filter(|&(i, r)| i != current && r.width > 0 && r.bottom() <= cur.y)
+            .min_by_key(|&(_, r)| {
+                let dy = i32::from(cur.y - r.bottom());
+                let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
+                (dy, (r_cx - cur_cx).abs())
+            })
+            .map(|(i, _)| i),
+        SpatialDir::Down => rects
+            .iter()
+            .enumerate()
+            .filter(|&(i, r)| i != current && r.width > 0 && r.y >= cur.bottom())
+            .min_by_key(|&(_, r)| {
+                let dy = i32::from(r.y - cur.bottom());
+                let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
+                (dy, (r_cx - cur_cx).abs())
+            })
+            .map(|(i, _)| i),
+        SpatialDir::Left => rects
+            .iter()
+            .enumerate()
+            .filter(|&(i, r)| {
+                if i == current || r.width == 0 {
+                    return false;
+                }
+                let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
+                let overlaps_y = r.y < cur.bottom() && cur.y < r.bottom();
+                overlaps_y && r_cx < cur_cx
+            })
+            .min_by_key(|&(_, r)| {
+                let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
+                let r_cy = i32::from(r.y) + i32::from(r.height) / 2;
+                ((cur_cx - r_cx).abs(), (r_cy - cur_cy).abs())
+            })
+            .map(|(i, _)| i),
+        SpatialDir::Right => rects
+            .iter()
+            .enumerate()
+            .filter(|&(i, r)| {
+                if i == current || r.width == 0 {
+                    return false;
+                }
+                let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
+                let overlaps_y = r.y < cur.bottom() && cur.y < r.bottom();
+                overlaps_y && r_cx > cur_cx
+            })
+            .min_by_key(|&(_, r)| {
+                let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
+                let r_cy = i32::from(r.y) + i32::from(r.height) / 2;
+                ((r_cx - cur_cx).abs(), (r_cy - cur_cy).abs())
+            })
+            .map(|(i, _)| i),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    /// A 2x2 grid of 20x8 tiles.
+    fn grid() -> Vec<Rect> {
+        vec![
+            Rect::new(0, 0, 20, 8),
+            Rect::new(20, 0, 20, 8),
+            Rect::new(0, 8, 20, 8),
+            Rect::new(20, 8, 20, 8),
+        ]
+    }
+
+    #[rstest]
+    #[case::right(0, SpatialDir::Right, Some(1))]
+    #[case::left(1, SpatialDir::Left, Some(0))]
+    #[case::down(0, SpatialDir::Down, Some(2))]
+    #[case::up(2, SpatialDir::Up, Some(0))]
+    #[case::diagonal_neighbour_is_not_left(3, SpatialDir::Left, Some(2))]
+    #[case::left_edge(0, SpatialDir::Left, None)]
+    #[case::top_edge(0, SpatialDir::Up, None)]
+    #[case::bottom_edge(3, SpatialDir::Down, None)]
+    #[case::unknown_index(99, SpatialDir::Right, None)]
+    fn move_spatial_on_two_by_two_grid(
+        #[case] from: usize,
+        #[case] dir: SpatialDir,
+        #[case] expected: Option<usize>,
+    ) {
+        assert_eq!(move_spatial(&grid(), from, dir), expected);
+    }
+
+    #[test]
+    fn empty_current_rect_cannot_move() {
+        assert_eq!(move_spatial(&[Rect::default()], 0, SpatialDir::Down), None);
+    }
+
+    #[test]
+    fn down_prefers_the_horizontally_closest_tile() {
+        let rects = vec![
+            Rect::new(30, 0, 20, 8),
+            Rect::new(0, 8, 20, 8),
+            Rect::new(35, 8, 20, 8),
+        ];
+        assert_eq!(move_spatial(&rects, 0, SpatialDir::Down), Some(2));
+    }
+}

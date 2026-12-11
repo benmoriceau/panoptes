@@ -1,0 +1,10 @@
+---
+source: crates/panoptes-dash/src/commands/show.rs
+expression: "render(&s, &conversation(vec![]))"
+---
+Agent Alpha | s1 | status: idle
+Title: Task s1
+Dir:   /tmp/proj
+Usage: Ctx: 10.0k/200k (5%) · Tok: 50.0k · $1.25
+================================================================================================
+No conversation messages recorded yet.

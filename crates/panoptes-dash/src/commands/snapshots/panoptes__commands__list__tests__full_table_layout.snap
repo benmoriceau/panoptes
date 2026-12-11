@@ -1,0 +1,25 @@
+---
+source: crates/panoptes-dash/src/commands/list.rs
+expression: render(&cluster_state())
+---
+Sessions: 4 total (waiting for input: 1, working: 1, idle: 1, close: 1)  |  Est Cost: $2.50
+------------------------------------------------------------------------------------------------
+Communication Groups: 1
+  [group-1] [coord, worker]  |  coord -> worker (2 msgs)  ;  coord <-> s3 (3 msgs)
+------------------------------------------------------------------------------------------------
+◆ [waiting for input (approval)]  Agent Alpha (coord)  |  Task s1
+    ID: s1  |  Dir: /tmp/proj  |  pid:4242  |  Group: group-1
+    Usage: Ctx: 10.0k/200k (5%) · Tok: 50.0k · $1.25
+    Peers: → worker (2), ↔ s3 (3)
+
+⚙ [working]  Agent Alpha (worker)  |  Task s2
+    ID: s2  |  Dir: /tmp/proj  |  pid:4243  |  Group: group-1
+    Usage: Ctx: 10.0k/200k (5%) · Tok: 50.0k · $1.25
+    Peers: ← coord (2)
+
+● [idle]  Agent Alpha  |  Task s3
+    ID: s3  |  Dir: /tmp/proj  |  pid:4244
+    Peers: ↔ coord (3)
+
+○ [close]  Agent Alpha  |  Task s4
+    ID: s4  |  Dir: /tmp/proj  |  pid:-

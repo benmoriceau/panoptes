@@ -1,0 +1,113 @@
+---
+name: panoptes
+description: >-
+  Query and monitor active and recently closed coding-agent sessions using the
+  panoptes CLI. Use when asked what running agent sessions are doing, which
+  sessions are working/idle/waiting for input, to inspect a session's
+  conversation transcript, to message, start or resume a session, to trace
+  cross-session peer communication links or groups, or to check per-session
+  context window usage, token consumption, and USD cost.
+---
+
+# `panoptes` Session Monitor
+
+## Overview
+
+Non-intrusively inspect live coding-agent sessions discovered by built-in providers and attached 3rd-party agent plugins via the `panoptes` CLI (`list` / `show` / `send` / `start` / `resume`). Each command polls once and exits; there is no server to query. Pass `--provider-dir <AGENT_ID>=<DIR>` (repeatable) to override a built-in provider's default state directory.
+
+## 1. Locate the Binary
+
+```bash
+BIN="$(command -v panoptes || true)"
+[ -z "$BIN" ] && [ -x ./target/release/panoptes ] && BIN=./target/release/panoptes
+[ -z "$BIN" ] && [ -x ./target/debug/panoptes ] && BIN=./target/debug/panoptes
+# If missing inside the repo, build it:
+# make release && BIN=./target/release/panoptes
+```
+
+## 2. Workflows
+
+### List & Filter Sessions
+
+```bash
+# Human-readable overview (totals, est USD cost, communication groups, per-session usage)
+"$BIN" list
+"$BIN" list --active-only
+"$BIN" list --recent-hours 48 --active-only
+
+# Machine-readable DashboardState JSON (write to a file if there are many sessions)
+"$BIN" list --json > /tmp/panoptes-state.json
+```
+
+Useful `panoptes list --json` queries:
+- Counts & status breakdown: `.counts` (`waiting_for_input`, `working`, `idle`, `close`)
+- Sessions blocked on user confirmation: `.sessions[]` where `status == "waiting for input"` (check `status_detail`, e.g. `"permission prompt"`)
+- Open vs closed sessions: filter `status != "close"`
+
+### Inspect a Session's Full Conversation
+
+Use the full `session_id` or a unique prefix (from `list`):
+
+```bash
+# Readable transcript
+"$BIN" show <session-id-or-prefix>
+
+# Structured JSON transcript (roles: user, assistant, tool, peer, system)
+"$BIN" show <session-id-or-prefix> --json
+```
+
+### Send a Message / Follow-Up Instruction to a Live Session
+
+```bash
+# CLI (uses full session_id or unique prefix; refuses closed or waiting-for-input sessions)
+"$BIN" send <session-id-or-prefix> "Add unit tests for edge cases"
+"$BIN" send <session-id-or-prefix> "Continue" --json
+```
+
+`send` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout, even with `--json`) when the message was not delivered, including when the provider reports `"ok": false`.
+
+Messages reach only sessions discovered by their own provider (whose manifest sets `supports_send_message`), never sessions pushed by plugin notifications.
+
+### Start a New Coding-Agent Session
+
+```bash
+# Provider agent_id from `list --json` (`.providers[]` with `supports_start_session: true`)
+"$BIN" start <agent_id> --cwd /path/to/repo
+"$BIN" start <agent_id> --cwd /path/to/repo --prompt "Audit the API routes" --json
+```
+
+`start` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout, even with `--json`) on failure. Launchable providers start interactive sessions inside a new terminal tab/pane/window (`tmux`, WezTerm, kitty, iTerm2, or Terminal.app).
+
+### Resume a Closed Session
+
+```bash
+# Closed session (status "close") of a provider with `supports_resume_session: true`
+"$BIN" resume <session-id-or-prefix>
+"$BIN" resume <session-id-or-prefix> --json
+```
+
+The provider reopens the session with its agent CLI's own resume command in a new terminal tab/pane/window (built in: Claude Code sessions, via `claude --resume=<id>` in the directory the session started in; Antigravity CLI conversations, via `agy --conversation=<id>` in the conversation's workspace). `resume` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout) when the session is unknown, ambiguous or still running (`Error: session is still running`; use it directly instead), its provider cannot resume sessions, the session cannot be resumed (e.g. an Antigravity IDE conversation, a Claude Code session whose transcript was deleted, or a workspace that no longer exists), or the launch fails.
+
+### Analyze Context Window, Token Usage, & Cost
+
+Inspect `session.usage` from `list --json`:
+- **Context pressure**: compare `usage.context_tokens` against `usage.context_limit_tokens` (`1_000_000` or `200_000`). Flag sessions at `>= 80%` approaching auto-compaction.
+- **Session spend**: read `usage.total_tokens` (`input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens`), `usage.cost_usd`, and `usage.model`. Sum `cost_usd` across `.sessions[]` for workspace total.
+
+### Trace Multi-Session Communication (`groups` & `links`)
+
+Check `.groups[]` and `.links[]` (plus per-session `.peer_name` and `.group_id`):
+- Each `SessionGroup` lists connected `members` (`agent_id`, `session_id`) and their `links`.
+- Each `SessionLink` includes `source`, `target`, `direction` (`"bidirectional"` or `"source_to_target"`), `message_count`, `last_message_summary`, and `last_activity_ms`.
+- To read the actual peer messages exchanged, run `"$BIN" show <session-id>` and inspect entries with `role == "peer"` (`label`: `"to <peer>"` / `"from <peer>"`).
+
+For full JSON field definitions and enum values, read [references/schema.md](./references/schema.md).
+
+## 3. Common Pitfalls
+
+- **Never run bare `panoptes` without a subcommand** from an agent shell tool: bare `panoptes` enters full-screen `ratatui` alternate-screen raw mode and blocks waiting for keyboard input. Always use `list`, `show`, `send`, `start`, or `resume`.
+- **Exact status strings**: serialized `status` values are lowercase (`"waiting for input"`, `"working"`, `"idle"`, `"close"`).
+- **Prefix ambiguity in `show` / `send` / `resume`**: if a short ID prefix matches multiple sessions, pass more characters of `session_id` (the error lists the matches).
+- **No server**: there is no `serve` subcommand, HTTP API, `--port`, `--no-server`, `--allow-api-send` or `--allow-origin` flag any more; they are usage errors. Use the CLI subcommands.
+- **Logs**: subcommands log warnings to stderr (`PANOPTES_LOG=debug` for more, or `--log-file <path>`); the dashboard logs to `panoptes.log` in `~/Library/Caches/panoptes/` (macOS) or `~/.local/state/panoptes/` (Linux).
+- **Optional `usage` on 3rd-party plugins**: older or minimal external plugins may omit `usage` (`null` / absent); guard field access accordingly.

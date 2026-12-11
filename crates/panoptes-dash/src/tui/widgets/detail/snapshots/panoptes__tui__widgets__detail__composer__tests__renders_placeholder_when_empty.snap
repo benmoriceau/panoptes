@@ -1,0 +1,8 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/detail/composer.rs
+expression: "buffer_text(&render_widget(widget, 80, 4))"
+---
+╭ ✉ Send Instruction ──────────────────────────────────────────────────────────╮
+│ Type follow-up instruction… (Enter to send, Ctrl+J for newline)              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

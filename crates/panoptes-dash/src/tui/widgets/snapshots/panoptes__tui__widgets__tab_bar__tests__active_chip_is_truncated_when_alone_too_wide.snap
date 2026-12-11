@@ -1,0 +1,6 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/tab_bar.rs
+expression: "render(&summaries(), 4, 14)"
+---
+‹  5: Extra… ›
+──────────────

@@ -1,0 +1,557 @@
+//! Root screen: composes every widget of one frame from the laid-out [`FrameLayout`].
+
+use super::app::App;
+use super::keymap::{DASHBOARD, DashboardCommand, Placement, hints};
+use super::layout::FrameLayout;
+use super::state::{Modal, resumes_on_switch};
+use super::theme::Theme;
+use super::widgets::detail::DetailModal;
+use super::widgets::empty_state::EmptyState;
+use super::widgets::footer::Footer;
+use super::widgets::header::HeaderBar;
+use super::widgets::modals::{
+    AssignTabGroupModal, ConfirmDeleteModal, NewSessionModal, NewTabGroupModal,
+};
+use super::widgets::tab_bar::TabBar;
+use super::widgets::tile_grid::TileGrid;
+use crate::format::ClockZone;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::widgets::Widget;
+
+/// The whole dashboard: header, tabs, tiles, footer, and any open modal on top.
+#[derive(Debug, Clone, Copy)]
+pub struct DashboardScreen<'a> {
+    /// The app (already updated by the layout step for this frame).
+    pub app: &'a App,
+    /// Layout of this frame.
+    pub frame: &'a FrameLayout,
+    /// Colours.
+    pub theme: &'a Theme,
+    /// Current time (relative ages, notice expiry).
+    pub now_ms: u64,
+    /// Time zone of clock displays.
+    pub clock: ClockZone,
+}
+
+impl Widget for DashboardScreen<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let Self {
+            app,
+            frame,
+            theme,
+            now_ms,
+            clock,
+        } = self;
+        let state = &app.state;
+        let view = &app.view;
+        let screen = &frame.screen;
+
+        HeaderBar {
+            state,
+            filter: view.filter,
+            sort: view.sort,
+            interval_ms: app.info.interval_ms,
+            clock,
+            theme,
+        }
+        .render(screen.header, buf);
+
+        let tabs = app.tab_summaries();
+        let tab_hints = hints(DASHBOARD, Placement::TabBar, |_| false);
+        TabBar {
+            tabs: &tabs,
+            active: app.active_tab_index(),
+            hints: &tab_hints,
+            theme,
+        }
+        .render(screen.tabs, buf);
+
+        if frame.visible.is_empty() && !frame.has_new_session {
+            EmptyState {
+                tab: &app.active_tab,
+                filter: view.filter,
+                hide_closed: view.hide_closed,
+                theme,
+            }
+            .render(screen.body, buf);
+        } else {
+            TileGrid {
+                scene: &frame.scene,
+                sessions: &frame.visible,
+                providers: &state.providers,
+                links: &state.links,
+                groups: &app.tab_groups,
+                selected: frame.selected,
+                scroll_y: app.grid.scroll_y,
+                spinner_frame: app.spinner_idx,
+                now_ms,
+                theme,
+            }
+            .render(screen.body, buf);
+        }
+
+        let selected_resumes = frame
+            .visible
+            .get(frame.selected)
+            .is_some_and(|session| resumes_on_switch(state, session));
+        let footer_hints = hints(DASHBOARD, Placement::Footer, |c| match c {
+            DashboardCommand::ToggleClosed => view.hide_closed,
+            DashboardCommand::SwitchTo => selected_resumes,
+            _ => false,
+        });
+        Footer {
+            hints: &footer_hints,
+            notice: app.notice.as_ref(),
+            errors: &state.errors,
+            startup_warnings: &app.info.startup_warnings,
+            now_ms,
+            theme,
+        }
+        .render(screen.footer, buf);
+
+        match &app.modal {
+            Modal::None => {}
+            Modal::Detail(detail) => {
+                if let Some(frame) = &frame.detail {
+                    DetailModal {
+                        frame,
+                        detail,
+                        state,
+                        groups: &app.tab_groups,
+                        show_tools: view.show_tools,
+                        notice: app.notice.as_ref(),
+                        now_ms,
+                        spinner_frame: app.spinner_idx,
+                        clock,
+                        theme,
+                    }
+                    .render(area, buf);
+                }
+            }
+            Modal::ConfirmDelete(confirm) => ConfirmDeleteModal {
+                session: &confirm.session,
+                theme,
+            }
+            .render(area, buf),
+            Modal::AssignTabGroup(picker) => AssignTabGroupModal {
+                state: picker,
+                groups: &app.tab_groups,
+                theme,
+            }
+            .render(area, buf),
+            Modal::NewTabGroup(dialog) => NewTabGroupModal {
+                state: dialog,
+                theme,
+            }
+            .render(area, buf),
+            Modal::NewSession(dialog) => NewSessionModal {
+                state: dialog,
+                theme,
+            }
+            .render(area, buf),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tab_groups::TabGroupStore;
+    use crate::tui::app::App;
+    use crate::tui::state::{
+        ActiveTab, AppInfo, ComposerState, ConfirmDeleteState, DetailState, LoadTicket, Modal,
+        NOTICE_MS, NewTabGroupState, Notice,
+    };
+    use crate::tui::test_support::{
+        FIXED_NOW_MS, IDLE_ID, WAITING_ID, WORKING_ID, app, app_with, app_with_groups,
+        conversation, endpoint, key, link, message, open_detail, press, render_screen,
+        sample_dashboard, select,
+    };
+    use crossterm::event::KeyCode;
+    use panoptes_dash_protocol::{
+        ConversationMessage, DashboardState, LinkDirection, MessageRole, SessionGroup,
+    };
+
+    fn assert_contains_all(rendered: &str, needles: &[&str]) {
+        for needle in needles {
+            assert!(
+                rendered.contains(needle),
+                "missing {needle:?} in\n{rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_at_120x32_shows_every_status_title_id_and_cost() {
+        let rendered = render_screen(&mut app(), 120, 32);
+        insta::assert_snapshot!(rendered);
+        assert_contains_all(
+            &rendered,
+            &[
+                "waiting for input",
+                "working",
+                "idle",
+                "close",
+                "Build minesweeper CLI game",
+                "Snake game CLI tool",
+                "Audit security rules",
+                "Multiplayer army attacks",
+                WAITING_ID,
+                WORKING_ID,
+                "175.8k",
+                "3.96M",
+                "$4.34",
+                "$5.46",
+                "Est: $22.1",
+                "s: Switch",
+                "d: Delete",
+                "o: Sort",
+            ],
+        );
+    }
+
+    #[test]
+    fn narrow_terminal_uses_a_single_column() {
+        let rendered = render_screen(&mut app(), 70, 36);
+        insta::assert_snapshot!(rendered);
+        assert_contains_all(
+            &rendered,
+            &[
+                "waiting for input",
+                "Build minesweeper CLI game",
+                "Snake game CLI tool",
+                "175.8k/1M (18%)",
+                "3.96M",
+                "$4.34",
+            ],
+        );
+    }
+
+    fn linked_triangle() -> DashboardState {
+        let mut state = sample_dashboard();
+        for session in &mut state.sessions[..3] {
+            session.group_id = Some("group-1".into());
+        }
+        state.sessions[2].peer_name = Some("workspace-bc".into());
+        let links = vec![
+            link(IDLE_ID, WAITING_ID, LinkDirection::SourceToTarget, 1),
+            link(IDLE_ID, WORKING_ID, LinkDirection::SourceToTarget, 1),
+            link(WAITING_ID, WORKING_ID, LinkDirection::Bidirectional, 3),
+        ];
+        state.links.clone_from(&links);
+        state.groups = vec![SessionGroup {
+            group_id: "group-1".into(),
+            members: vec![
+                endpoint(WAITING_ID),
+                endpoint(WORKING_ID),
+                endpoint(IDLE_ID),
+            ],
+            links,
+            last_activity_ms: FIXED_NOW_MS,
+        }];
+        state
+    }
+
+    #[test]
+    fn linked_sessions_render_as_a_cluster_with_connectors() {
+        let mut app = app_with(linked_triangle(), TabGroupStore::new_in_memory());
+        select(&mut app, 2);
+        let rendered = render_screen(&mut app, 160, 32);
+        insta::assert_snapshot!(rendered);
+        assert_contains_all(
+            &rendered,
+            &[
+                "Linked Group #1 · 3 sessions · 5 msgs",
+                "┌",
+                "┐",
+                "▼",
+                "◄",
+                "►",
+                "3msg",
+                "1m",
+                "#1",
+                "#2",
+                "#3",
+                "$4.34",
+                "$5.46",
+                "$0.75",
+            ],
+        );
+    }
+
+    #[test]
+    fn detail_modal_shows_conversation_and_live_status() {
+        let mut app = app();
+        open_detail(&mut app, WAITING_ID);
+        let detail = app.modal.detail_mut().unwrap();
+        detail.set_conversation(conversation(
+            WAITING_ID,
+            vec![
+                ConversationMessage {
+                    timestamp_ms: Some(1_700_000_000_000),
+                    ..message(MessageRole::User, "Create a minesweeper CLI game")
+                },
+                ConversationMessage {
+                    timestamp_ms: Some(1_700_000_001_000),
+                    label: Some("Write".into()),
+                    ..message(MessageRole::Tool, "minesweeper.py")
+                },
+                ConversationMessage {
+                    timestamp_ms: Some(1_700_000_002_000),
+                    ..message(
+                        MessageRole::Assistant,
+                        "I built minesweeper.py and verified the tests.",
+                    )
+                },
+            ],
+        ));
+        let rendered = render_screen(&mut app, 120, 36);
+        insta::assert_snapshot!(rendered);
+        assert_contains_all(
+            &rendered,
+            &[
+                "Agent Alpha · Conversation",
+                "You",
+                "Create a minesweeper CLI game",
+                "[Write] minesweeper.py",
+                "I built minesweeper.py and verified the tests.",
+                "waiting for your input",
+                "$4.34",
+                "[LIVE]",
+            ],
+        );
+    }
+
+    #[test]
+    fn scrolled_detail_shows_line_position_and_peers() {
+        let mut state = sample_dashboard();
+        state.links.push(link(
+            WAITING_ID,
+            WORKING_ID,
+            LinkDirection::SourceToTarget,
+            2,
+        ));
+        let mut app = app_with(state, TabGroupStore::new_in_memory());
+        open_detail(&mut app, WAITING_ID);
+        let detail = app.modal.detail_mut().unwrap();
+        detail.follow_tail = false;
+        let messages = (0..25)
+            .map(|i| message(MessageRole::User, &format!("Message {i}")))
+            .collect();
+        detail.set_conversation(conversation(WAITING_ID, messages));
+        let rendered = render_screen(&mut app, 160, 20);
+        assert_contains_all(&rendered, &["[Line 1/", "Peers:"]);
+    }
+
+    #[test]
+    fn delete_confirmation_at_standard_size() {
+        let mut app = app();
+        app.modal = Modal::ConfirmDelete(Box::new(ConfirmDeleteState {
+            session: sample_dashboard().sessions[0].clone(),
+        }));
+        let rendered = render_screen(&mut app, 120, 32);
+        insta::assert_snapshot!(rendered);
+        assert_contains_all(
+            &rendered,
+            &[
+                "Delete Session?",
+                "Remove this session from the dashboard?",
+                "Agent Alpha (minesweeper-b0)",
+                "Build minesweeper CLI game",
+                "Non-destructive: files and running processes stay untouched.",
+                "[y/Enter] Confirm",
+                "Cancel",
+            ],
+        );
+    }
+
+    #[test]
+    fn delete_confirmation_at_compact_size() {
+        let mut app = app();
+        app.modal = Modal::ConfirmDelete(Box::new(ConfirmDeleteState {
+            session: sample_dashboard().sessions[0].clone(),
+        }));
+        let rendered = render_screen(&mut app, 40, 14);
+        insta::assert_snapshot!(rendered);
+        assert_contains_all(&rendered, &["Delete Session?", "Confirm", "Cancel"]);
+    }
+
+    fn empty_app() -> App {
+        let info = AppInfo {
+            interval_ms: 500,
+            startup_warnings: vec!["warn-init".into()],
+            default_cwd: None,
+        };
+        App::new(
+            info,
+            DashboardState::default(),
+            TabGroupStore::new_in_memory(),
+        )
+    }
+
+    #[test]
+    fn empty_dashboard_with_active_notice() {
+        let mut app = empty_app();
+        app.notice = Some(Notice::info("Switched to peer", FIXED_NOW_MS, NOTICE_MS));
+        let rendered = render_screen(&mut app, 160, 20);
+        insta::assert_snapshot!(rendered);
+        assert_contains_all(
+            &rendered,
+            &["No matching agent sessions", "Switched to peer", "500ms"],
+        );
+    }
+
+    #[test]
+    fn expired_notice_is_hidden() {
+        let mut app = empty_app();
+        app.notice = Some(Notice::info("Old notice", 0, 1));
+        let rendered = render_screen(&mut app, 160, 20);
+        assert!(!rendered.contains("Old notice"));
+    }
+
+    #[test]
+    fn startup_warning_shows_when_there_is_no_notice() {
+        let rendered = render_screen(&mut empty_app(), 160, 20);
+        assert!(rendered.contains("warn-init"));
+    }
+
+    fn grouped_app() -> App {
+        let mut groups = TabGroupStore::new_in_memory();
+        groups.create_group("Frontend").unwrap();
+        groups.create_group("Backend").unwrap();
+        groups
+            .assign_session("agent-alpha", WAITING_ID, Some("Frontend"))
+            .unwrap();
+        app_with_groups(groups)
+    }
+
+    #[test]
+    fn tab_bar_counts_and_tile_group_badge() {
+        let rendered = render_screen(&mut grouped_app(), 120, 32);
+        insta::assert_snapshot!(rendered);
+        assert_contains_all(
+            &rendered,
+            &[
+                "1: All (4)",
+                "2: Ungrouped (3)",
+                "3: Frontend (1)",
+                "4: Backend (0)",
+                "[Frontend]",
+            ],
+        );
+    }
+
+    #[test]
+    fn narrow_terminal_falls_back_to_inline_badge_and_scrolls_tabs() {
+        let mut app = grouped_app();
+        app.tab_groups.create_group("ExtraLongGroup").unwrap();
+        app.tab_groups.create_group("AnotherGroup").unwrap();
+        app.set_active_tab(ActiveTab::TabGroup("Frontend".into()));
+        let rendered = render_screen(&mut app, 38, 24);
+        insta::assert_snapshot!(rendered);
+        assert!(rendered.contains("[Frontend]"));
+        assert!(rendered.contains('‹') || rendered.contains('›'));
+    }
+
+    #[test]
+    fn detail_modal_shows_the_group() {
+        let mut app = grouped_app();
+        open_detail(&mut app, WAITING_ID);
+        let rendered = render_screen(&mut app, 120, 32);
+        assert!(rendered.contains("Group: [Frontend]"));
+    }
+
+    #[test]
+    fn empty_group_tab_explains_itself() {
+        let mut app = grouped_app();
+        for provider in &mut app.state.providers {
+            provider.supports_start_session = false;
+        }
+        app.tab_groups.create_group("EmptyTab").unwrap();
+        app.set_active_tab(ActiveTab::TabGroup("EmptyTab".into()));
+        let rendered = render_screen(&mut app, 120, 32);
+        assert_contains_all(&rendered, &["No matching agent sessions", "EmptyTab"]);
+    }
+
+    #[test]
+    fn empty_dashboard_with_launchable_providers_shows_plus_tile() {
+        let mut state = sample_dashboard();
+        state.sessions.clear();
+        state.counts = Default::default();
+        let mut app = app_with(state, TabGroupStore::new_in_memory());
+        let rendered = render_screen(&mut app, 120, 24);
+        assert_contains_all(
+            &rendered,
+            &["▶ New Session", "+ Start new session", "Agent Alpha"],
+        );
+    }
+
+    #[test]
+    fn new_session_modal_renders_over_dashboard() {
+        let mut app = app();
+        press(&mut app, key(KeyCode::Char('+')));
+        let rendered = render_screen(&mut app, 120, 32);
+        assert_contains_all(
+            &rendered,
+            &[
+                "+ Start New Session",
+                "Agent Alpha",
+                "Agent Beta",
+                "Folder:",
+            ],
+        );
+    }
+
+    #[test]
+    fn assign_dialog_offers_creating_a_group() {
+        let mut app = app();
+        press(&mut app, key(KeyCode::Char('g')));
+        let rendered = render_screen(&mut app, 120, 32);
+        assert_contains_all(&rendered, &["Assign Tile to Group", "+ Create new group"]);
+    }
+
+    #[test]
+    fn new_group_dialog_shows_validation_errors() {
+        let mut app = app();
+        let mut dialog = NewTabGroupState::new(None);
+        dialog.editor.insert_str("All");
+        dialog.error = Some(app.tab_groups.create_group("All").unwrap_err().to_string());
+        app.modal = Modal::NewTabGroup(dialog);
+        let rendered = render_screen(&mut app, 120, 32);
+        assert_contains_all(&rendered, &["New Group", "reserved tab names"]);
+    }
+
+    #[test]
+    fn composer_on_working_session_shows_queue_title_and_placeholder() {
+        let mut app = app();
+        // Opened on the working session while the first tile stays selected behind it.
+        let mut detail = DetailState::new(&sample_dashboard().sessions[1], LoadTicket(0));
+        detail.composer = Some(ComposerState::default());
+        app.modal = Modal::Detail(Box::new(detail));
+        let rendered = render_screen(&mut app, 120, 34);
+        insta::assert_snapshot!(rendered);
+        assert_contains_all(
+            &rendered,
+            &[
+                "Send Instruction (queues into working session)",
+                "Type follow-up instruction",
+                "Enter: Send",
+            ],
+        );
+    }
+
+    #[test]
+    fn detail_hints_and_error_notice() {
+        let mut app = app();
+        open_detail(&mut app, WAITING_ID);
+        let rendered = render_screen(&mut app, 120, 34);
+        assert!(rendered.contains("i/m: Message"));
+        app.notice = Some(Notice::error(
+            "Cannot send message: permission prompt",
+            FIXED_NOW_MS,
+            NOTICE_MS,
+        ));
+        let rendered = render_screen(&mut app, 120, 34);
+        assert!(rendered.contains("permission prompt"));
+    }
+}

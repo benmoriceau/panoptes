@@ -1,0 +1,6 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/detail/conversation.rs
+expression: "render(Transcript::Rows(&rows), session, 0, 3)"
+---
+No conversation messages recorded yet for this session.
+● Agent Alpha is idle and ready for your next prompt

@@ -1,0 +1,6 @@
+{"type":"user","timestamp":"2026-12-02T13:29:00Z","message":{"role":"user","content":"Create minesweeper"}}
+{"type":"user","timestamp":"2026-12-02T13:29:10Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_la","content":"This session is minesweeper-b0 [abc] — peers:"}]}}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-02T13:30:12Z","content":"<cross-session-message from=\"uds:/tmp/cc-socks/99901.sock\" from-name=\"snake-c9\">\nI am writing games.py\n</cross-session-message>"}
+{"type":"user","isMeta":true,"timestamp":"2026-12-02T13:30:12Z","message":{"role":"user","content":"Another Claude session sent a message:\n<cross-session-message from=\"uds:/tmp/cc-socks/99901.sock\" from-name=\"snake-c9\">\nI am writing games.py\n</cross-session-message>"}}
+{"type":"assistant","timestamp":"2026-12-02T13:30:59Z","message":{"id":"m_rep","role":"assistant","content":[{"type":"tool_use","id":"t_rep","name":"SendMessage","input":{"to":"uds:/tmp/cc-socks/99901.sock","summary":"Reply about terminal size","message":"Use 45x18 minimum terminal."}}]}}
+{"type":"user","timestamp":"2026-12-02T13:31:00Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_rep","content":[{"type":"text","text":"{\"success\":true}"}]}]}}

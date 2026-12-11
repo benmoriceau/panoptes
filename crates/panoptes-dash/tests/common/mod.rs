@@ -1,0 +1,131 @@
+//! Shared setup for the end-to-end tests: the real `panoptes` binary run in an isolated
+//! environment.
+//!
+//! `HOME` and the XDG base directories point into a temporary directory, so no real provider
+//! state or plugin is discovered, no real config is read or written, and log files stay inside
+//! it (on macOS the config dir is `$HOME/Library/Application Support`).
+
+// Each test crate uses a different subset of these helpers.
+#![allow(dead_code)]
+
+pub mod claude;
+pub mod plugin;
+pub mod terminal;
+
+use assert_cmd::Command;
+use std::fs;
+use std::path::PathBuf;
+use tempfile::TempDir;
+
+/// Closed session with tool calls and usage.
+pub const ALPHA: &str = "aaaa1111-0000-4000-8000-000000000001";
+/// Second closed session sharing the `aaaa` prefix with [`ALPHA`].
+pub const BETA: &str = "aaaa2222-0000-4000-8000-000000000002";
+/// Closed session with `"process exited"` status detail.
+pub const DEAD: &str = "bbbb3333-0000-4000-8000-000000000003";
+/// Open (idle) when installed with [`Fixture::with_live_session`], otherwise closed.
+pub const LIVE: &str = "cccc4444-0000-4000-8000-000000000004";
+
+/// Isolated home directory for running the `panoptes` binary.
+pub struct Fixture {
+    dir: TempDir,
+}
+
+impl Fixture {
+    /// Four synthetic closed sessions provided by a scripted stdio plugin.
+    #[cfg(unix)]
+    pub fn closed_sessions() -> Self {
+        let fixture = Self::empty();
+        plugin::install_fixture(&fixture.plugin_dir().join("00-fixture-agent"), false);
+        fixture
+    }
+
+    /// Four synthetic sessions with [`LIVE`] open (idle) under this test process's PID.
+    #[cfg(unix)]
+    pub fn with_live_session() -> Self {
+        let fixture = Self::empty();
+        plugin::install_fixture(&fixture.plugin_dir().join("00-fixture-agent"), true);
+        fixture
+    }
+
+    /// An isolated environment with no sessions.
+    pub fn empty() -> Self {
+        let fixture = Self {
+            dir: TempDir::new().unwrap(),
+        };
+        fs::create_dir_all(fixture.home()).unwrap();
+        fixture
+    }
+
+    pub fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    /// `$XDG_CONFIG_HOME`; it contains a space so Linux runs exercise spaced paths as macOS
+    /// does with `Application Support`.
+    pub fn config_home(&self) -> PathBuf {
+        self.home().join("xdg config")
+    }
+
+    /// `$XDG_RUNTIME_DIR`, kept inside the fixture so nothing reaches the real one.
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.dir.path().join("run")
+    }
+
+    /// The directory panoptes scans for plugins under this fixture's environment.
+    pub fn plugin_dir(&self) -> PathBuf {
+        if cfg!(target_os = "macos") {
+            self.home()
+                .join("Library/Application Support/panoptes/plugins")
+        } else {
+            self.config_home().join("panoptes/plugins")
+        }
+    }
+
+    /// `panoptes` with a cleared environment (and `--plugin <fixture>` when configured).
+    pub fn cmd(&self) -> Command {
+        Command::from_std(self.std_cmd())
+    }
+
+    /// [`Fixture::cmd`] as a plain [`std::process::Command`], for long-running children.
+    pub fn std_cmd(&self) -> std::process::Command {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_panoptes"));
+        cmd.env_clear()
+            .env("HOME", self.home())
+            .env("XDG_CONFIG_HOME", self.config_home())
+            .env("XDG_STATE_HOME", self.home().join(".local/state"))
+            .env("XDG_CACHE_HOME", self.home().join(".cache"))
+            .env("XDG_RUNTIME_DIR", self.runtime_dir());
+        if let Some(path) = std::env::var_os("PATH") {
+            cmd.env("PATH", path);
+        }
+        cmd
+    }
+}
+
+/// PID used for the live session: this test process.
+pub fn live_pid() -> u32 {
+    std::process::id()
+}
+
+/// Runs `cmd`, asserts it succeeded, and parses its stdout as JSON.
+pub fn json_stdout(cmd: &mut Command) -> serde_json::Value {
+    let output = cmd.assert().success().get_output().stdout.clone();
+    serde_json::from_slice(&output).expect("stdout is JSON")
+}
+
+/// `text` as a single-quoted POSIX `sh` word.
+pub fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Marks the script at `path` executable.
+#[cfg(unix)]
+pub fn make_executable(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Scripts are only run on Unix.
+#[cfg(not(unix))]
+pub fn make_executable(_path: &std::path::Path) {}

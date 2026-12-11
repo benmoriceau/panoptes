@@ -1,0 +1,367 @@
+//! Command-line interface definition (clap derive).
+//!
+//! The flags and subcommands are documented in the bundled `panoptes` agent skill, so their
+//! names, defaults and help texts are part of the user-facing contract.
+
+use clap::{Args, Parser, Subcommand};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+use thiserror::Error;
+
+/// Lowest refresh interval accepted from `--interval-ms`; smaller values are raised to it.
+pub const MIN_INTERVAL_MS: u64 = 100;
+
+/// Parsed command line.
+#[derive(Debug, Parser)]
+#[command(
+    name = "panoptes",
+    version,
+    about = "Real-time CLI monitoring dashboard for multi-agent coding sessions"
+)]
+pub struct Cli {
+    /// Subcommand to run; `None` opens the interactive dashboard.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
+    /// Options accepted by every subcommand.
+    #[command(flatten)]
+    pub global: GlobalArgs,
+}
+
+/// Options shared by the dashboard and every subcommand (`global = true`).
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct GlobalArgs {
+    /// Dashboard refresh interval in milliseconds (default: 1000ms / 1s)
+    #[arg(long, global = true, default_value_t = 1000)]
+    pub interval_ms: u64,
+
+    /// Include recently closed sessions modified within N hours (0 disables history scan)
+    #[arg(long, global = true, default_value_t = 24)]
+    pub recent_hours: u64,
+
+    /// Attach a 3rd-party stdio JSON-RPC 2.0 plugin executable/command (repeatable)
+    #[arg(long = "plugin", global = true)]
+    pub plugins: Vec<String>,
+
+    /// Override a built-in provider's state directory as AGENT_ID=DIR (repeatable)
+    #[arg(
+        long = "provider-dir",
+        global = true,
+        value_name = "AGENT_ID=DIR",
+        value_parser = parse_provider_dir
+    )]
+    pub provider_dirs: Vec<(String, PathBuf)>,
+
+    /// Append logs to this file (default: panoptes.log in the per-user state directory for the dashboard, stderr for subcommands)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
+}
+
+impl GlobalArgs {
+    /// `--interval-ms`, raised to [`MIN_INTERVAL_MS`].
+    pub fn effective_interval_ms(&self) -> u64 {
+        self.interval_ms.max(MIN_INTERVAL_MS)
+    }
+
+    /// Poll interval handed to the dashboard engine.
+    pub fn poll_interval(&self) -> Duration {
+        Duration::from_millis(self.effective_interval_ms())
+    }
+
+    /// Provider state-directory overrides keyed by `agent_id`. Later entries win on duplicate keys.
+    pub fn provider_dir_map(&self) -> BTreeMap<String, PathBuf> {
+        self.provider_dirs.iter().cloned().collect()
+    }
+}
+
+/// An invalid `--provider-dir` value.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("expected AGENT_ID=DIR with a non-empty agent id and directory path")]
+pub struct InvalidProviderDir;
+
+fn parse_provider_dir(raw: &str) -> Result<(String, PathBuf), InvalidProviderDir> {
+    let Some((agent_id, dir)) = raw.split_once('=') else {
+        return Err(InvalidProviderDir);
+    };
+    let agent_id = agent_id.trim();
+    if agent_id.is_empty() || dir.is_empty() || agent_id.chars().any(char::is_whitespace) {
+        return Err(InvalidProviderDir);
+    }
+    Ok((agent_id.to_string(), PathBuf::from(dir)))
+}
+
+/// Subcommands. Their doc comments are the `--help` summaries.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Print current sessions once and exit
+    List(ListArgs),
+    /// Print the full conversation transcript for a session (accepts full ID or unique prefix)
+    Show(ShowArgs),
+    /// Send a message or follow-up instruction to an active session (accepts full ID or unique prefix)
+    Send(SendArgs),
+    /// Start a new session for a coding-agent provider
+    Start(StartArgs),
+    /// Reopen a closed session with its agent's resume command (accepts full ID or unique prefix)
+    Resume(ResumeArgs),
+}
+
+impl Command {
+    /// The subcommand's name as typed on the command line.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::List(_) => "list",
+            Self::Show(_) => "show",
+            Self::Send(_) => "send",
+            Self::Start(_) => "start",
+            Self::Resume(_) => "resume",
+        }
+    }
+}
+
+// The argument structs below deliberately carry no `///` doc comment: clap would use it as the
+// subcommand's `about` text in place of the variant's.
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ListArgs {
+    /// Output full DashboardState as JSON
+    #[arg(long)]
+    pub json: bool,
+
+    /// Omit closed sessions (`close`)
+    #[arg(long)]
+    pub active_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ShowArgs {
+    /// Session ID or unique prefix
+    pub session_id: String,
+
+    /// Output SessionConversation as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct SendArgs {
+    /// Session ID or unique prefix
+    pub session_id: String,
+
+    /// Instruction / message text to send
+    #[arg(required = true, num_args = 1..)]
+    pub message: Vec<String>,
+
+    /// Output SendMessageResult as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+impl SendArgs {
+    /// The message words joined with single spaces, as typed on the command line.
+    pub fn text(&self) -> String {
+        self.message.join(" ")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct StartArgs {
+    /// Provider agent_id to start (e.g. a built-in provider or plugin agent_id)
+    pub agent_id: String,
+
+    /// Working directory for the new session (defaults to the current directory)
+    #[arg(long, value_name = "DIR")]
+    pub cwd: Option<PathBuf>,
+
+    /// Optional initial prompt to pass when starting the session
+    #[arg(long, value_name = "TEXT")]
+    pub prompt: Option<String>,
+
+    /// Output StartSessionResult as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ResumeArgs {
+    /// Session ID or unique prefix of a closed session
+    pub session_id: String,
+
+    /// Output ResumeSessionResult as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use rstest::rstest;
+
+    fn try_parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("panoptes").chain(args.iter().copied()))
+    }
+
+    fn parse(args: &[&str]) -> Cli {
+        try_parse(args).unwrap_or_else(|err| panic!("failed to parse {args:?}: {err}"))
+    }
+
+    #[test]
+    fn clap_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn no_subcommand_opens_the_dashboard_with_default_options() {
+        let cli = parse(&[]);
+        assert_eq!(cli.command, None);
+        assert_eq!(
+            cli.global,
+            GlobalArgs {
+                interval_ms: 1000,
+                recent_hours: 24,
+                plugins: Vec::new(),
+                provider_dirs: Vec::new(),
+                log_file: None,
+            }
+        );
+    }
+
+    #[rstest]
+    #[case::list(&["list"], Command::List(ListArgs { json: false, active_only: false }))]
+    #[case::list_json_active(
+        &["list", "--json", "--active-only"],
+        Command::List(ListArgs { json: true, active_only: true })
+    )]
+    #[case::show(
+        &["show", "abc123"],
+        Command::Show(ShowArgs { session_id: "abc123".into(), json: false })
+    )]
+    #[case::show_json(
+        &["show", "abc123", "--json"],
+        Command::Show(ShowArgs { session_id: "abc123".into(), json: true })
+    )]
+    #[case::send_words(
+        &["send", "abc123", "Add", "more", "tests", "--json"],
+        Command::Send(SendArgs {
+            session_id: "abc123".into(),
+            message: vec!["Add".into(), "more".into(), "tests".into()],
+            json: true,
+        })
+    )]
+    #[case::start(
+        &["start", "demo-agent", "--cwd", "/tmp/work", "--prompt", "Audit", "--json"],
+        Command::Start(StartArgs {
+            agent_id: "demo-agent".into(),
+            cwd: Some(PathBuf::from("/tmp/work")),
+            prompt: Some("Audit".into()),
+            json: true,
+        })
+    )]
+    #[case::resume(
+        &["resume", "abc123"],
+        Command::Resume(ResumeArgs { session_id: "abc123".into(), json: false })
+    )]
+    #[case::resume_json(
+        &["resume", "abc123", "--json"],
+        Command::Resume(ResumeArgs { session_id: "abc123".into(), json: true })
+    )]
+    fn parses_subcommand(#[case] args: &[&str], #[case] expected: Command) {
+        let command = parse(args).command;
+        assert_eq!(command.as_ref().map(Command::name), Some(args[0]));
+        assert_eq!(command, Some(expected));
+    }
+
+    #[rstest]
+    #[case::show_without_id(&["show"])]
+    #[case::send_without_message(&["send", "abc123"])]
+    #[case::send_without_anything(&["send"])]
+    #[case::start_without_agent(&["start"])]
+    #[case::resume_without_id(&["resume"])]
+    #[case::unknown_subcommand(&["frobnicate"])]
+    #[case::removed_serve_subcommand(&["serve"])]
+    #[case::removed_port_option(&["--port", "4747"])]
+    #[case::removed_no_server_option(&["--no-server"])]
+    #[case::removed_api_send_option(&["--allow-api-send"])]
+    #[case::negative_interval(&["--interval-ms", "-5"])]
+    #[case::provider_dir_missing_eq(&["--provider-dir", "agent-a"])]
+    #[case::provider_dir_empty_id(&["--provider-dir", "=/tmp/a"])]
+    #[case::provider_dir_empty_path(&["--provider-dir", "agent-a="])]
+    fn rejects_invalid_command_line(#[case] args: &[&str]) {
+        assert!(try_parse(args).is_err(), "{args:?} should not parse");
+    }
+
+    #[test]
+    fn global_options_are_accepted_after_the_subcommand() {
+        let cli = parse(&[
+            "list",
+            "--interval-ms",
+            "500",
+            "--recent-hours",
+            "0",
+            "--plugin",
+            "p1",
+            "--plugin",
+            "p2",
+            "--provider-dir",
+            "agent-a=/tmp/a",
+            "--provider-dir",
+            "agent-b=/tmp/b",
+            "--log-file",
+            "/tmp/c.log",
+        ]);
+        assert_eq!(
+            cli.command,
+            Some(Command::List(ListArgs {
+                json: false,
+                active_only: false
+            }))
+        );
+        assert_eq!(
+            cli.global,
+            GlobalArgs {
+                interval_ms: 500,
+                recent_hours: 0,
+                plugins: vec!["p1".into(), "p2".into()],
+                provider_dirs: vec![
+                    ("agent-a".into(), PathBuf::from("/tmp/a")),
+                    ("agent-b".into(), PathBuf::from("/tmp/b")),
+                ],
+                log_file: Some(PathBuf::from("/tmp/c.log")),
+            }
+        );
+        assert_eq!(
+            cli.global.provider_dir_map(),
+            BTreeMap::from([
+                ("agent-a".into(), PathBuf::from("/tmp/a")),
+                ("agent-b".into(), PathBuf::from("/tmp/b")),
+            ])
+        );
+    }
+
+    #[test]
+    fn global_options_are_accepted_before_the_subcommand() {
+        let cli = parse(&["--recent-hours", "3", "--log-file", "/tmp/c.log", "list"]);
+        assert_eq!(cli.global.recent_hours, 3);
+        assert_eq!(cli.global.log_file, Some(PathBuf::from("/tmp/c.log")));
+    }
+
+    #[rstest]
+    #[case::below_minimum(5, 100)]
+    #[case::at_minimum(100, 100)]
+    #[case::above_minimum(1500, 1500)]
+    fn interval_is_clamped_to_minimum(#[case] requested: u64, #[case] effective: u64) {
+        let global = parse(&["--interval-ms", &requested.to_string()]).global;
+        assert_eq!(global.effective_interval_ms(), effective);
+        assert_eq!(global.poll_interval(), Duration::from_millis(effective));
+    }
+
+    #[test]
+    fn send_text_joins_words_with_single_spaces() {
+        let cli = parse(&["send", "abc", "fix", "the", "bug"]);
+        let Some(Command::Send(args)) = cli.command else {
+            panic!("expected send");
+        };
+        assert_eq!(args.text(), "fix the bug");
+    }
+}

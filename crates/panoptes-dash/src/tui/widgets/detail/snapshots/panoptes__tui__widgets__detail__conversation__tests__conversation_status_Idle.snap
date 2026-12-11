@@ -1,0 +1,5 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/detail/conversation.rs
+expression: out
+---
+● Agent Alpha is idle and ready for your next prompt
