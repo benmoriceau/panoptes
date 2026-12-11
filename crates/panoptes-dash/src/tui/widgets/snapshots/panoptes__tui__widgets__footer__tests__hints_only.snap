@@ -1,0 +1,5 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/footer.rs
+expression: "render(None, &[], &[], 120)"
+---
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • d: Delete • c: Close • f: Filter • o: Sort

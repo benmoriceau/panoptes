@@ -1,0 +1,20 @@
+//! Visual elements of the dashboard. Each element is a ratatui [`Widget`] that renders from
+//! borrowed state without mutating it.
+//!
+//! [`Widget`]: ratatui::widgets::Widget
+
+pub mod cluster_frame;
+pub mod detail;
+pub mod empty_state;
+pub mod footer;
+pub mod header;
+pub mod key_hints;
+pub mod modals;
+pub mod new_session_tile;
+pub mod popup;
+pub mod session_tile;
+pub mod status_badge;
+pub mod tab_bar;
+pub mod text_input;
+pub mod tile_grid;
+pub mod usage_line;

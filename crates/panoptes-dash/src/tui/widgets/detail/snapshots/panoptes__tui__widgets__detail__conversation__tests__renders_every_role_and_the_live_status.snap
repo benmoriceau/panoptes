@@ -1,0 +1,17 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/detail/conversation.rs
+expression: "render(Transcript::Rows(&rows), session, 0, 16)"
+---
+┌─ You (22:15:00)
+│ Hello
+
+┌─ Agent Alpha
+│ Hi
+
+  ⚙ [error] failed
+  ⚙ [Write] minesweeper.py
+┌─ ⇄ Peer (from worker)
+│ Ping
+
+  • [System] Compacted
+◆ Agent Alpha is waiting for your input (permission prompt)

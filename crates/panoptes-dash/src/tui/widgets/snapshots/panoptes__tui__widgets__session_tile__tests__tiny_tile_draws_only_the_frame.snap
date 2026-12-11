@@ -1,0 +1,9 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/session_tile.rs
+expression: buffer_text(&buf)
+---
+╭ Agent ╮
+│       │
+│       │
+│       │
+╰───────╯

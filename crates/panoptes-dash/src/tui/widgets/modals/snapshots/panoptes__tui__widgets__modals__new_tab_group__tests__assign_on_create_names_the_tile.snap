@@ -1,0 +1,15 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/new_tab_group.rs
+expression: render(&state)
+---
+
+   ╔ New Group & Assign ════════════════════════════════════╗
+   ║Create a group tab and assign minesweeper-b0:           ║
+   ║                                                        ║
+   ║Name:                                                   ║
+   ║                                                        ║
+   ║0/32 chars (All/Ungrouped reserved)                     ║
+   ║                                                        ║
+   ║[Enter] Create    [Esc] Cancel                          ║
+   ║                                                        ║
+   ╚════════════════════════════════════════════════════════╝

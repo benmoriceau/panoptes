@@ -1,0 +1,40 @@
+---
+source: crates/panoptes-dash/src/tui/view.rs
+expression: rendered
+---
+ ⚡ PANOPTES  │ Total: 4  ◆ waiting for input: 1  ⚙ working: 1  ● idle: 1  ○ close: 1  │  Est: $22.12
+ Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
+  1: ╔ Agent Alpha · Conversation ════════════════════════════════════════════════════════════════════════════════╗
+─────║◆ waiting for input (permission prompt)  │  Group: none  │  ID: b9df1f32-01ad-4527-a43c-b00097219f1e  │  PID║─────
+┏ ▶ A║Title: Build minesweeper CLI game  │  /tmp/minesweeper  │  3 msgs · [LIVE]                                  ║────╮
+┃◆ wa║Usage: Ctx: 175.8k/1M (18%) · Tok: 3.96M · $4.34  ·  demo-model-pro                                         ║    │
+┃Buil║────────────────────────────────────────────────────────────────────────────────────────────────────────────║    │
+┃    ║┌─ You (22:13:20)                                                                                           ║    │
+┃ID: ║│ Create a minesweeper CLI game                                                                             ║    │
+┃Ctx:║                                                                                                            ║    │
+┃/tmp║  ⚙ [Write] minesweeper.py                                                                                  ║    │
+┃    ║┌─ Agent Alpha (22:13:22)                                                                                   ║    │
+┗━━━━║│ I built minesweeper.py and verified the tests.                                                            ║────╯
+╭ Age║                                                                                                            ║────╮
+│● id║◆ Agent Alpha is waiting for your input (permission prompt)                                                 ║    │
+│Audi║                                                                                                            ║    │
+│    ║                                                                                                            ║    │
+│ID: ║                                                                                                            ║    │
+│Ctx:║                                                                                                            ║    │
+│/tmp║                                                                                                            ║    │
+│    ║                                                                                                            ║    │
+╰────║                                                                                                            ║────╯
+╭ New║                                                                                                            ║
+│    ║                                                                                                            ║
+│    ║                                                                                                            ║
+│    ║                                                                                                            ║
+│    ║                                                                                                            ║
+│    ║                                                                                                            ║
+│    ║                                                                                                            ║
+│    ║                                                                                                            ║
+╰────║                                                                                                            ║
+     ║                                                                                                            ║
+     ║ jk/↓↑: Scroll • ud: Page • gG: Top/Live-End • t: Tools(on) • i/m: Message • s: Switch • Esc/Enter/q: Close ║
+     ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • d: Delete • c: Close • f: Filter • o: Sort

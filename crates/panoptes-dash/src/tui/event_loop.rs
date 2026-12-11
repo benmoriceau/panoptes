@@ -1,0 +1,308 @@
+//! The event loop: draws a frame, waits for the next event (terminal input, a dashboard update,
+//! an effect result or the animation tick), lets the [`App`] handle it, and starts the effects
+//! it returns. Nothing is awaited inline: slow work runs in the background and comes back as
+//! an event.
+
+use super::action::AppEvent;
+use super::app::App;
+use super::effects::{EffectRunner, Flow, SessionFocus, TerminalFocus};
+use super::layout;
+use super::state::AppInfo;
+use super::terminal::TerminalSession;
+use super::theme::Theme;
+use super::view::DashboardScreen;
+use crate::format::ClockZone;
+use crate::tab_groups::TabGroupStore;
+use anyhow::Result;
+use crossterm::event::{Event, EventStream};
+use futures_util::{Stream, StreamExt};
+use panoptes_dash_core::clock::now_ms;
+use panoptes_dash_core::engine::ConversationService;
+use panoptes_dash_protocol::{DashboardState, SessionEndpoint};
+use ratatui::Terminal;
+use ratatui::backend::Backend;
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+use tokio::time::MissedTickBehavior;
+
+/// Spinner / notice-expiry tick.
+const ANIMATION_TICK: Duration = Duration::from_millis(200);
+
+/// Runs the interactive dashboard until the user quits or the state channel closes.
+pub async fn run_tui(
+    state_rx: watch::Receiver<DashboardState>,
+    conversations: ConversationService,
+    dismiss_tx: mpsc::UnboundedSender<SessionEndpoint>,
+    interval_ms: u64,
+    startup_warnings: Vec<String>,
+    tab_groups: TabGroupStore,
+) -> Result<()> {
+    let info = AppInfo {
+        interval_ms,
+        startup_warnings,
+        default_cwd: std::env::current_dir()
+            .ok()
+            .map(|p| p.display().to_string()),
+    };
+    let app = App::new(info, state_rx.borrow().clone(), tab_groups);
+    let mut session = TerminalSession::enter()?;
+    let io = LoopIo {
+        state_rx,
+        input: EventStream::new(),
+        conversations,
+        dismiss_tx,
+        focus: Arc::new(TerminalFocus),
+        clock: ClockZone::Local,
+    };
+    run_loop(session.terminal(), app, io).await?;
+    Ok(())
+}
+
+/// Everything the loop listens to and acts on, apart from the terminal it draws on.
+struct LoopIo<I> {
+    state_rx: watch::Receiver<DashboardState>,
+    input: I,
+    conversations: ConversationService,
+    dismiss_tx: mpsc::UnboundedSender<SessionEndpoint>,
+    focus: Arc<dyn SessionFocus>,
+    clock: ClockZone,
+}
+
+/// Runs the loop on `terminal` until the app quits, the state channel closes or the input
+/// ends; returns the final app.
+async fn run_loop<B, I>(terminal: &mut Terminal<B>, mut app: App, io: LoopIo<I>) -> Result<App>
+where
+    B: Backend,
+    I: Stream<Item = io::Result<Event>> + Unpin,
+{
+    let LoopIo {
+        mut state_rx,
+        mut input,
+        conversations,
+        dismiss_tx,
+        focus,
+        clock,
+    } = io;
+    let theme = Theme::default();
+    let (results_tx, mut results) = mpsc::unbounded_channel();
+    let runner = EffectRunner::new(conversations, dismiss_tx, focus, results_tx);
+    let mut ticker = tokio::time::interval(ANIMATION_TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+    let outcome = loop {
+        if let Err(err) = draw(terminal, &mut app, &theme, now_ms(), clock) {
+            break Err(err);
+        }
+        let event = tokio::select! {
+            changed = state_rx.changed() => {
+                if changed.is_err() {
+                    break Ok(());
+                }
+                AppEvent::StateUpdated(state_rx.borrow_and_update().clone())
+            }
+            input = input.next() => match input {
+                Some(Ok(event)) => match AppEvent::from_terminal(event) {
+                    Some(event) => event,
+                    None => continue,
+                },
+                Some(Err(err)) => break Err(err.into()),
+                None => break Ok(()),
+            },
+            Some(result) = results.recv() => result,
+            _ = ticker.tick() => AppEvent::Tick,
+        };
+        let effects = app.handle_event(event, now_ms());
+        if effects
+            .into_iter()
+            .any(|effect| runner.run(effect) == Flow::Quit)
+        {
+            break Ok(());
+        }
+    };
+    runner.shutdown().await;
+    outcome.map(|()| app)
+}
+
+/// Lays out and draws one frame.
+fn draw<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    theme: &Theme,
+    now_ms: u64,
+    clock: ClockZone,
+) -> Result<()> {
+    terminal.draw(|frame| {
+        let area = frame.area();
+        let layout = layout::update(app, area);
+        frame.render_widget(
+            DashboardScreen {
+                app,
+                frame: &layout,
+                theme,
+                now_ms,
+                clock,
+            },
+            area,
+        );
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::test_support::{
+        FIXED_NOW_MS, FakeFocus, StubConversations, WORKING_ID, app, buffer_text, ctrl, key,
+        sample_dashboard, select, selected_id,
+    };
+    use crossterm::event::KeyCode;
+    use futures_util::stream;
+    use ratatui::backend::TestBackend;
+
+    struct Rig {
+        state_tx: watch::Sender<DashboardState>,
+        input_tx: mpsc::UnboundedSender<io::Result<Event>>,
+        dismissed: mpsc::UnboundedReceiver<SessionEndpoint>,
+        focus: Arc<FakeFocus>,
+        io: LoopIo<stream::BoxStream<'static, io::Result<Event>>>,
+    }
+
+    fn rig() -> Rig {
+        let (state_tx, state_rx) = watch::channel(sample_dashboard());
+        let (input_tx, mut input_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let (dismiss_tx, dismissed) = mpsc::unbounded_channel();
+        let focus = Arc::new(FakeFocus::default());
+        let input = stream::poll_fn(move |cx| input_rx.poll_recv(cx)).boxed();
+        let io = LoopIo {
+            state_rx,
+            input,
+            conversations: StubConversations::default().service(),
+            dismiss_tx,
+            focus: Arc::clone(&focus) as Arc<dyn SessionFocus>,
+            clock: ClockZone::Utc,
+        };
+        Rig {
+            state_tx,
+            input_tx,
+            dismissed,
+            focus,
+            io,
+        }
+    }
+
+    fn send_keys(rig: &Rig, keys: &[crossterm::event::KeyEvent]) {
+        for &key in keys {
+            rig.input_tx.send(Ok(Event::Key(key))).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn quits_on_q_after_handling_the_keys_before_it() {
+        let rig = rig();
+        send_keys(&rig, &[key(KeyCode::Right), key(KeyCode::Char('q'))]);
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        let app = run_loop(&mut terminal, app(), rig.io).await.unwrap();
+        assert_eq!(selected_id(&app).as_deref(), Some(WORKING_ID));
+        let screen = buffer_text(terminal.backend().buffer());
+        assert!(screen.contains("Snake game CLI tool"), "{screen}");
+    }
+
+    #[tokio::test]
+    async fn stops_when_the_state_channel_closes() {
+        let rig = rig();
+        drop(rig.state_tx);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        assert!(run_loop(&mut terminal, app(), rig.io).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn stops_when_the_input_ends() {
+        let rig = rig();
+        drop(rig.input_tx);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        assert!(run_loop(&mut terminal, app(), rig.io).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn input_errors_end_the_loop_with_the_error() {
+        let rig = rig();
+        rig.input_tx
+            .send(Err(io::Error::other("tty gone")))
+            .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let err = run_loop(&mut terminal, app(), rig.io).await.unwrap_err();
+        assert!(err.to_string().contains("tty gone"));
+    }
+
+    #[tokio::test]
+    async fn dashboard_updates_are_applied_before_the_channel_closes() {
+        let rig = rig();
+        let mut state = sample_dashboard();
+        state.sessions.truncate(1);
+        rig.state_tx.send(state).unwrap();
+        drop(rig.state_tx);
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        let app = run_loop(&mut terminal, app(), rig.io).await.unwrap();
+        assert_eq!(app.state.sessions.len(), 1);
+        drop(rig.input_tx);
+    }
+
+    #[tokio::test]
+    async fn switch_and_delete_run_in_the_background() {
+        let mut rig = rig();
+        let first = selected_id(&app()).unwrap();
+        send_keys(
+            &rig,
+            &[
+                key(KeyCode::Char('s')),
+                key(KeyCode::Char('d')),
+                key(KeyCode::Char('y')),
+            ],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        let io = rig.io;
+        let handle = tokio::spawn(async move { run_loop(&mut terminal, app(), io).await });
+        assert_eq!(rig.dismissed.recv().await.unwrap().session_id, first);
+        rig.focus.wait_for(1).await;
+        assert_eq!(rig.focus.focused(), [first]);
+        rig.input_tx.send(Ok(Event::Key(ctrl('c')))).unwrap();
+        handle.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn draw_runs_the_layout_step_and_keeps_the_selection_visible() {
+        let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
+        let mut app = app();
+        select(&mut app, 3);
+        draw(
+            &mut terminal,
+            &mut app,
+            &Theme::default(),
+            FIXED_NOW_MS,
+            ClockZone::Utc,
+        )
+        .unwrap();
+        assert!(app.grid.scroll_y > 0);
+        assert_eq!(app.grid.rects.len(), 5);
+    }
+
+    #[test]
+    fn draw_follows_the_selected_session_when_it_moves() {
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        let mut app = app();
+        select(&mut app, 3);
+        let selected = selected_id(&app);
+        app.state.sessions.rotate_left(1);
+        draw(
+            &mut terminal,
+            &mut app,
+            &Theme::default(),
+            FIXED_NOW_MS,
+            ClockZone::Utc,
+        )
+        .unwrap();
+        assert_eq!(selected_id(&app), selected);
+    }
+}

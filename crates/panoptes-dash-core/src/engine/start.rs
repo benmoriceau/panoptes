@@ -1,0 +1,250 @@
+//! Session-launch routing and parameter validation.
+//!
+//! A new session is started only through a registered provider whose manifest sets
+//! `supports_start_session`. Working directories are rejected when they contain control
+//! characters, and non-empty initial prompts are sanitized once with
+//! [`terminal::sanitize_message`] before reaching the provider.
+
+use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
+use crate::error::{SendError, StartSessionError, error_chain};
+use crate::terminal;
+use panoptes_dash_protocol::{StartSessionParams, StartSessionResult};
+use std::sync::Arc;
+
+/// Validates `params`, resolves the provider for `agent_id`, and asks it to start a session.
+pub(super) async fn launch(
+    registry: &AdapterRegistry,
+    agent_id: &str,
+    params: &StartSessionParams,
+) -> Result<StartSessionResult, StartSessionError> {
+    let normalized = validate_params(params)?;
+    let adapter = start_capable_adapter(registry, agent_id)?;
+    let result = adapter
+        .start_session(&normalized)
+        .await
+        .map_err(into_start_error)?;
+    if !result.ok {
+        let reason = result
+            .launch
+            .unwrap_or_else(|| "the provider reported a failed launch".to_string());
+        return Err(StartSessionError::Launch(reason));
+    }
+    Ok(result)
+}
+
+/// Normalizes and validates `params` before handing them to a provider.
+fn validate_params(params: &StartSessionParams) -> Result<StartSessionParams, StartSessionError> {
+    let cwd = match params.cwd.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(dir) => {
+            if dir.chars().any(char::is_control) {
+                return Err(StartSessionError::InvalidCwd(
+                    "working directory must not contain control characters".into(),
+                ));
+            }
+            Some(dir.to_string())
+        }
+    };
+
+    let prompt = match params.prompt.as_deref() {
+        None => None,
+        Some(raw) if raw.trim().is_empty() => None,
+        Some(raw) => {
+            let clean = terminal::sanitize_message(raw).map_err(|err| match err {
+                SendError::InvalidMessage(msg) => StartSessionError::InvalidPrompt(msg),
+                other => StartSessionError::InvalidPrompt(other.to_string()),
+            })?;
+            Some(clean.into_string())
+        }
+    };
+
+    Ok(StartSessionParams { cwd, prompt })
+}
+
+fn into_start_error(err: AdapterError) -> StartSessionError {
+    match err {
+        AdapterError::StartSession(err) => err,
+        other => StartSessionError::Launch(error_chain(&other)),
+    }
+}
+
+fn start_capable_adapter(
+    registry: &AdapterRegistry,
+    agent_id: &str,
+) -> Result<Arc<dyn AgentAdapter>, StartSessionError> {
+    registry
+        .find(agent_id)
+        .filter(|adapter| adapter.manifest().supports_start_session)
+        .ok_or_else(|| StartSessionError::Unsupported {
+            agent_id: agent_id.to_string(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::adapter::{AdapterRegistry, PollContext};
+    use crate::engine::DashboardEngine;
+    use crate::error::StartSessionError;
+    use crate::terminal::MAX_MESSAGE_CHARS;
+    use crate::test_support::{FakeAdapter, StartFailure, lock};
+    use panoptes_dash_protocol::StartSessionParams;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn engine_with(adapter: Arc<FakeAdapter>) -> DashboardEngine {
+        let mut registry = AdapterRegistry::new();
+        registry.register(adapter);
+        DashboardEngine::new(registry, PollContext::default(), Duration::from_secs(60))
+    }
+
+    #[tokio::test]
+    async fn launches_with_normalized_cwd_and_sanitized_prompt() {
+        let adapter = Arc::new(FakeAdapter::new("ag").start_capable());
+        let engine = engine_with(Arc::clone(&adapter));
+
+        let res = engine
+            .conversation_service()
+            .start_session(
+                "ag",
+                &StartSessionParams {
+                    cwd: Some("  /tmp/repo  ".into()),
+                    prompt: Some("Fix\x1b[31m tests\n\n".into()),
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(res.ok);
+        assert_eq!(res.session_id.as_deref(), Some("started-1"));
+        assert_eq!(
+            adapter.started(),
+            vec![StartSessionParams {
+                cwd: Some("/tmp/repo".into()),
+                prompt: Some("Fix[31m tests".into()),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn blank_cwd_and_prompt_normalize_to_none() {
+        let adapter = Arc::new(FakeAdapter::new("ag").start_capable());
+        let engine = engine_with(Arc::clone(&adapter));
+
+        engine
+            .conversation_service()
+            .start_session(
+                "ag",
+                &StartSessionParams {
+                    cwd: Some("   ".into()),
+                    prompt: Some("  \n\t ".into()),
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(adapter.started(), vec![StartSessionParams::default()]);
+    }
+
+    #[tokio::test]
+    async fn control_characters_in_cwd_are_refused() {
+        let adapter = Arc::new(FakeAdapter::new("ag").start_capable());
+        let engine = engine_with(Arc::clone(&adapter));
+
+        let err = engine
+            .conversation_service()
+            .start_session(
+                "ag",
+                &StartSessionParams {
+                    cwd: Some("/tmp/repo\nrm -rf /".into()),
+                    prompt: None,
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, StartSessionError::InvalidCwd(_)), "{err:?}");
+        assert!(adapter.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn overlong_prompt_is_refused() {
+        let adapter = Arc::new(FakeAdapter::new("ag").start_capable());
+        let engine = engine_with(Arc::clone(&adapter));
+
+        let err = engine
+            .conversation_service()
+            .start_session(
+                "ag",
+                &StartSessionParams {
+                    cwd: None,
+                    prompt: Some("x".repeat(MAX_MESSAGE_CHARS + 1)),
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, StartSessionError::InvalidPrompt(_)),
+            "{err:?}"
+        );
+        assert!(adapter.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_or_non_capable_provider_is_unsupported() {
+        let adapter = Arc::new(FakeAdapter::new("ag"));
+        let engine = engine_with(Arc::clone(&adapter));
+
+        for id in ["ag", "missing"] {
+            let err = engine
+                .conversation_service()
+                .start_session(id, &StartSessionParams::default())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err,
+                StartSessionError::Unsupported {
+                    agent_id: id.into()
+                }
+            );
+        }
+        assert!(adapter.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn provider_failures_map_to_start_errors() {
+        let adapter = Arc::new(FakeAdapter::new("ag").start_capable());
+        let engine = engine_with(Arc::clone(&adapter));
+
+        *lock(&adapter.start_failure) = Some(StartFailure::NotOk("no terminal".into()));
+        assert_eq!(
+            engine
+                .conversation_service()
+                .start_session("ag", &StartSessionParams::default())
+                .await
+                .unwrap_err(),
+            StartSessionError::Launch("no terminal".into())
+        );
+
+        *lock(&adapter.start_failure) = Some(StartFailure::Untyped("spawn error".into()));
+        assert_eq!(
+            engine
+                .conversation_service()
+                .start_session("ag", &StartSessionParams::default())
+                .await
+                .unwrap_err(),
+            StartSessionError::Launch("spawn error".into())
+        );
+
+        let typed = StartSessionError::InvalidCwd("missing dir".into());
+        *lock(&adapter.start_failure) = Some(StartFailure::Typed(typed.clone()));
+        assert_eq!(
+            engine
+                .conversation_service()
+                .start_session("ag", &StartSessionParams::default())
+                .await
+                .unwrap_err(),
+            typed
+        );
+    }
+}

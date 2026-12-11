@@ -1,0 +1,5 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/footer.rs
+expression: "render(Some(&notice), &[], &[], 120)"
+---
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch  │  Switched to snake-c9 (tmux pane %3)

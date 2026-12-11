@@ -1,0 +1,8 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/popup.rs
+expression: "buffer_text(&render_widget(popup, 20, 4))"
+---
+╔ Title ═══════════╗
+║                  ║
+║                  ║
+╚══════════════════╝

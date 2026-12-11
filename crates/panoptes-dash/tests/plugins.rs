@@ -1,0 +1,93 @@
+//! End-to-end: plugin discovery and `--plugin`.
+//!
+//! The plugin directory of the isolated environment contains a space on every platform
+//! (`Library/Application Support` on macOS, an `XDG_CONFIG_HOME` with a space elsewhere), which
+//! used to make every discovered plugin fail to start.
+
+#![cfg(unix)]
+
+mod common;
+
+use common::plugin::{self, PLUGIN_AGENT, PLUGIN_SESSION};
+use common::{Fixture, json_stdout};
+use serde_json::{Value, json};
+
+fn ok_reply() -> Value {
+    json!({ "result": { "ok": true } })
+}
+
+/// `errors` is omitted from the JSON when empty.
+fn assert_no_errors(state: &Value) {
+    assert!(
+        state["errors"].as_array().is_none_or(Vec::is_empty),
+        "{state:#}"
+    );
+}
+
+fn plugin_sessions(state: &Value) -> Vec<&Value> {
+    state["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["agent_id"] == PLUGIN_AGENT)
+        .collect()
+}
+
+#[test]
+fn discovered_plugin_in_a_directory_with_spaces_is_started() {
+    let fixture = Fixture::empty();
+    let dir = fixture.plugin_dir();
+    assert!(dir.to_string_lossy().contains(' '), "{}", dir.display());
+    let script = plugin::install(&dir.join("fake agent"), &ok_reply());
+
+    let state = json_stdout(fixture.cmd().args(["list", "--json"]));
+
+    assert_no_errors(&state);
+    let sessions = plugin_sessions(&state);
+    assert_eq!(sessions.len(), 1, "{state:#}");
+    assert_eq!(sessions[0]["session_id"], PLUGIN_SESSION);
+    let methods: Vec<Value> = plugin::received_requests(&script)
+        .into_iter()
+        .map(|request| request["method"].clone())
+        .collect();
+    assert_eq!(methods.first(), Some(&json!("agent.handshake")));
+}
+
+#[test]
+fn explicit_plugin_path_with_spaces_is_started() {
+    let fixture = Fixture::empty();
+    let script = plugin::install(&fixture.home().join("my plugins/fake agent"), &ok_reply());
+
+    let state = json_stdout(
+        fixture
+            .cmd()
+            .arg("--plugin")
+            .arg(&script)
+            .args(["list", "--json"]),
+    );
+
+    assert_no_errors(&state);
+    assert_eq!(plugin_sessions(&state).len(), 1, "{state:#}");
+}
+
+#[test]
+fn plugin_that_fails_to_start_is_reported_without_failing_the_command() {
+    let fixture = Fixture::empty();
+    let missing = fixture.home().join("no such plugin");
+
+    let state = json_stdout(
+        fixture
+            .cmd()
+            .arg("--plugin")
+            .arg(&missing)
+            .args(["list", "--json"]),
+    );
+
+    let errors = state["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{state:#}");
+    let error = errors[0].as_str().unwrap();
+    assert!(
+        error.starts_with(&format!("plugin `{}` failed to start", missing.display())),
+        "{error}"
+    );
+}

@@ -1,0 +1,401 @@
+//! Host for 3rd-party coding-agent plugins speaking JSON-RPC 2.0 over stdio.
+//!
+//! [`StdioPluginAdapter`] starts a plugin process, performs `agent.handshake`, and exposes the
+//! plugin as an [`AgentAdapter`]. Notifications the plugin pushes on its own are forwarded to
+//! the channel given at spawn time, normally the engine's bounded
+//! [`ingest_sender`](crate::engine::DashboardEngine::ingest_sender). When that channel is full
+//! the host waits for room (it never drops a notification) and meanwhile stops reading the
+//! plugin's stdout, which pushes back on the plugin.
+//!
+//! # Behaviour towards plugins
+//!
+//! * **Malformed output is skipped.** Lines on the plugin's stdout that are not JSON-RPC
+//!   replies or known notifications are logged at `warn` level and ignored; they never stop
+//!   the plugin or fail a call. Replies that arrive after their call timed out are dropped.
+//! * **Missing methods are features turned off.** A `-32601` (*Method not found*) reply to
+//!   `agent.list_links` or `agent.get_conversation` yields no links or an empty transcript.
+//! * **Messages go through the plugin only.** `agent.send_message` is called only when the
+//!   manifest sets `supports_send_message`; a `-32601` reply is
+//!   [`SendError::Unsupported`]. The host never types into a terminal on a plugin's behalf,
+//!   because it cannot trust the PID a plugin reports. Messages arrive already validated by
+//!   the engine's send path, so the host does not check them again.
+//! * **Sessions are started and resumed by the plugin.** `agent.start_session` and
+//!   `agent.resume_session` are called only when the manifest sets `supports_start_session`
+//!   or `supports_resume_session`; a `-32601` reply is [`StartSessionError::Unsupported`] or
+//!   [`ResumeSessionError::Unsupported`].
+//! * **stderr is discarded**, so plugin logs cannot corrupt the TUI.
+//!
+//! Starting a plugin fails with a [`PluginHostError`]. Adapter calls fail with an
+//! [`AdapterError`]: [`AdapterError::Plugin`] carries the [`CallError`] (an [`RpcError`] when
+//! the plugin answered with an error, a [`TransportError`] when no usable answer arrived),
+//! [`AdapterError::Send`] the [`SendError`] of a failed delivery, and
+//! [`AdapterError::StartSession`] / [`AdapterError::ResumeSession`] a failed launch.
+
+mod discovery;
+mod error;
+mod process;
+mod rpc;
+
+#[cfg(test)]
+mod fake_plugin;
+#[cfg(test)]
+mod tests;
+
+pub use discovery::{default_plugin_dir, discover_plugin_executables};
+pub use error::PluginHostError;
+pub use process::PluginCommand;
+pub use rpc::{CallError, RpcError, TransportError};
+
+use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, PollContext};
+use crate::error::{ResumeSessionError, SendError, StartSessionError, error_chain};
+use crate::terminal::SanitizedMessage;
+use async_trait::async_trait;
+use panoptes_dash_protocol::{
+    GetConversationParams, GetConversationResult, ListLinksResult, ListSessionsParams,
+    ListSessionsResult, PluginNotification, ProviderManifest, ResumeSessionParams,
+    ResumeSessionResult, SendMessageParams, SendMessageResult, SessionConversation, SessionLink,
+    SessionSnapshot, StartSessionParams, StartSessionResult, methods,
+};
+use rpc::RpcClient;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::path::Path;
+use std::time::Duration;
+use tokio::process::Child;
+use tokio::sync::{Mutex, mpsc};
+use tracing::debug;
+
+/// How long the host waits for each kind of call.
+#[derive(Debug, Clone, Copy)]
+struct Timeouts {
+    handshake: Duration,
+    /// `agent.list_sessions` and `agent.list_links`; must fit in the engine's poll budget.
+    poll: Duration,
+    conversation: Duration,
+    send: Duration,
+    start_session: Duration,
+    resume_session: Duration,
+    /// For the `agent.shutdown` reply, then again for the process to exit.
+    shutdown: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            handshake: Duration::from_secs(3),
+            poll: Duration::from_millis(800),
+            conversation: Duration::from_millis(1500),
+            send: Duration::from_secs(3),
+            start_session: Duration::from_secs(5),
+            resume_session: Duration::from_secs(5),
+            shutdown: Duration::from_millis(250),
+        }
+    }
+}
+
+/// Wraps a spawned 3rd-party plugin process as a standard [`AgentAdapter`].
+pub struct StdioPluginAdapter {
+    manifest: ProviderManifest,
+    rpc: RpcClient,
+    child: Mutex<Option<Child>>,
+    label: String,
+    timeouts: Timeouts,
+}
+
+impl StdioPluginAdapter {
+    /// Spawns a user-supplied `--plugin` value (see [`PluginCommand::from_cli_arg`]) and
+    /// performs `agent.handshake`.
+    pub async fn spawn(
+        command: &str,
+        event_tx: mpsc::Sender<PluginNotification>,
+    ) -> Result<Self, PluginHostError> {
+        Self::spawn_command(PluginCommand::from_cli_arg(command), event_tx).await
+    }
+
+    /// Spawns a discovered plugin executable directly, without a shell, and performs
+    /// `agent.handshake`.
+    pub async fn spawn_executable(
+        path: &Path,
+        event_tx: mpsc::Sender<PluginNotification>,
+    ) -> Result<Self, PluginHostError> {
+        Self::spawn_command(PluginCommand::Executable(path.to_path_buf()), event_tx).await
+    }
+
+    /// Spawns `command`, performs `agent.handshake`, and routes the plugin's notifications to
+    /// `event_tx`. The process is killed if the handshake fails or the adapter is dropped.
+    pub async fn spawn_command(
+        command: PluginCommand,
+        event_tx: mpsc::Sender<PluginNotification>,
+    ) -> Result<Self, PluginHostError> {
+        Self::start(command, event_tx, Timeouts::default()).await
+    }
+
+    async fn start(
+        command: PluginCommand,
+        event_tx: mpsc::Sender<PluginNotification>,
+        timeouts: Timeouts,
+    ) -> Result<Self, PluginHostError> {
+        let label = command.to_string();
+        let plugin = process::spawn(&command)?;
+        let rpc = RpcClient::start(plugin.stdin, plugin.stdout, event_tx, label.clone());
+        let child = Mutex::new(Some(plugin.child));
+
+        let raw = rpc
+            .call(methods::HANDSHAKE, None, timeouts.handshake)
+            .await
+            .map_err(|source| PluginHostError::Handshake {
+                plugin: label.clone(),
+                source,
+            })?;
+        let manifest =
+            serde_json::from_value(raw).map_err(|source| PluginHostError::InvalidManifest {
+                plugin: label.clone(),
+                source,
+            })?;
+        Ok(Self {
+            manifest,
+            rpc,
+            child,
+            label,
+            timeouts,
+        })
+    }
+
+    fn decode<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        raw: serde_json::Value,
+    ) -> AdapterResult<T> {
+        serde_json::from_value(raw).map_err(|source| AdapterError::InvalidData {
+            context: format!("invalid `{method}` result from plugin `{}`", self.label),
+            source,
+        })
+    }
+
+    fn encode<T: Serialize>(method: &str, params: &T) -> AdapterResult<serde_json::Value> {
+        serde_json::to_value(params).map_err(|source| AdapterError::InvalidData {
+            context: format!("cannot encode `{method}` params"),
+            source,
+        })
+    }
+
+    fn empty_conversation(&self, session_id: &str) -> SessionConversation {
+        SessionConversation {
+            agent_id: self.manifest.agent_id.clone(),
+            session_id: session_id.to_string(),
+            messages: Vec::new(),
+        }
+    }
+
+    fn unsupported(&self) -> AdapterError {
+        SendError::Unsupported {
+            agent_id: self.manifest.agent_id.clone(),
+        }
+        .into()
+    }
+
+    fn start_unsupported(&self) -> AdapterError {
+        StartSessionError::Unsupported {
+            agent_id: self.manifest.agent_id.clone(),
+        }
+        .into()
+    }
+
+    fn resume_unsupported(&self) -> AdapterError {
+        ResumeSessionError::Unsupported {
+            agent_id: self.manifest.agent_id.clone(),
+        }
+        .into()
+    }
+}
+
+#[async_trait]
+impl AgentAdapter for StdioPluginAdapter {
+    fn manifest(&self) -> ProviderManifest {
+        self.manifest.clone()
+    }
+
+    async fn poll_sessions(&self, ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>> {
+        if !self.manifest.supports_poll {
+            return Ok(Vec::new());
+        }
+        let params = Self::encode(
+            methods::LIST_SESSIONS,
+            &ListSessionsParams {
+                recent_hours: ctx.recent_hours,
+            },
+        )?;
+        let raw = self
+            .rpc
+            .call(methods::LIST_SESSIONS, Some(params), self.timeouts.poll)
+            .await?;
+        let result: ListSessionsResult = self.decode(methods::LIST_SESSIONS, raw)?;
+        Ok(result.sessions)
+    }
+
+    async fn poll_links(
+        &self,
+        _ctx: &PollContext,
+        _sessions: &[SessionSnapshot],
+    ) -> AdapterResult<Vec<SessionLink>> {
+        if !self.manifest.supports_poll {
+            return Ok(Vec::new());
+        }
+        let reply = self
+            .rpc
+            .call(methods::LIST_LINKS, None, self.timeouts.poll)
+            .await;
+        match reply {
+            Ok(raw) => Ok(self
+                .decode::<ListLinksResult>(methods::LIST_LINKS, raw)?
+                .links),
+            Err(err) if err.is_method_not_found() => Ok(Vec::new()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
+        if !self.manifest.supports_poll {
+            return Ok(self.empty_conversation(session_id));
+        }
+        let params = Self::encode(
+            methods::GET_CONVERSATION,
+            &GetConversationParams {
+                session_id: session_id.to_string(),
+            },
+        )?;
+        let reply = self
+            .rpc
+            .call(
+                methods::GET_CONVERSATION,
+                Some(params),
+                self.timeouts.conversation,
+            )
+            .await;
+        match reply {
+            Ok(raw) => {
+                let result: GetConversationResult = self.decode(methods::GET_CONVERSATION, raw)?;
+                Ok(result.conversation)
+            }
+            Err(err) if err.is_method_not_found() => Ok(self.empty_conversation(session_id)),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Delivers `message` through `agent.send_message`.
+    ///
+    /// Fails with [`SendError::Unsupported`] when the manifest does not set
+    /// `supports_send_message` (the plugin is not called) or the plugin answers `-32601`, and
+    /// with [`SendError::Delivery`] when the call fails otherwise.
+    async fn send_message(
+        &self,
+        session: &SessionSnapshot,
+        message: &SanitizedMessage,
+    ) -> AdapterResult<SendMessageResult> {
+        if !self.manifest.supports_send_message {
+            return Err(self.unsupported());
+        }
+        let params = Self::encode(
+            methods::SEND_MESSAGE,
+            &SendMessageParams {
+                session_id: session.session_id.clone(),
+                message: message.as_str().to_string(),
+            },
+        )?;
+        let reply = match self
+            .rpc
+            .call(methods::SEND_MESSAGE, Some(params), self.timeouts.send)
+            .await
+        {
+            Ok(raw) => self.decode::<SendMessageResult>(methods::SEND_MESSAGE, raw),
+            Err(err) if err.is_method_not_found() => return Err(self.unsupported()),
+            Err(err) => Err(err.into()),
+        };
+        reply.map_err(|err| SendError::Delivery(error_chain(&err)).into())
+    }
+
+    /// Starts a new session through `agent.start_session`.
+    ///
+    /// Fails with [`StartSessionError::Unsupported`] when the manifest does not set
+    /// `supports_start_session` (the plugin is not called) or the plugin answers `-32601`, and
+    /// with [`StartSessionError::Launch`] when the call fails otherwise.
+    async fn start_session(
+        &self,
+        params: &StartSessionParams,
+    ) -> AdapterResult<StartSessionResult> {
+        if !self.manifest.supports_start_session {
+            return Err(self.start_unsupported());
+        }
+        let encoded = Self::encode(methods::START_SESSION, params)?;
+        let reply = match self
+            .rpc
+            .call(
+                methods::START_SESSION,
+                Some(encoded),
+                self.timeouts.start_session,
+            )
+            .await
+        {
+            Ok(raw) => self.decode::<StartSessionResult>(methods::START_SESSION, raw),
+            Err(err) if err.is_method_not_found() => return Err(self.start_unsupported()),
+            Err(err) => Err(err.into()),
+        };
+        reply.map_err(|err| StartSessionError::Launch(error_chain(&err)).into())
+    }
+
+    /// Reopens a closed session through `agent.resume_session`.
+    ///
+    /// Fails with [`ResumeSessionError::Unsupported`] when the manifest does not set
+    /// `supports_resume_session` (the plugin is not called) or the plugin answers `-32601`,
+    /// and with [`ResumeSessionError::Launch`] when the call fails otherwise.
+    async fn resume_session(
+        &self,
+        session: &SessionSnapshot,
+    ) -> AdapterResult<ResumeSessionResult> {
+        if !self.manifest.supports_resume_session {
+            return Err(self.resume_unsupported());
+        }
+        let params = Self::encode(
+            methods::RESUME_SESSION,
+            &ResumeSessionParams {
+                session_id: session.session_id.clone(),
+            },
+        )?;
+        let reply = match self
+            .rpc
+            .call(
+                methods::RESUME_SESSION,
+                Some(params),
+                self.timeouts.resume_session,
+            )
+            .await
+        {
+            Ok(raw) => self.decode::<ResumeSessionResult>(methods::RESUME_SESSION, raw),
+            Err(err) if err.is_method_not_found() => return Err(self.resume_unsupported()),
+            Err(err) => Err(err.into()),
+        };
+        reply.map_err(|err| ResumeSessionError::Launch(error_chain(&err)).into())
+    }
+
+    async fn shutdown(&self) {
+        if let Err(err) = self
+            .rpc
+            .call(methods::SHUTDOWN, None, self.timeouts.shutdown)
+            .await
+        {
+            debug!(plugin = %self.label, error = %error_chain(&err), "shutdown not acknowledged");
+        }
+        let Some(mut child) = self.child.lock().await.take() else {
+            return;
+        };
+        match tokio::time::timeout(self.timeouts.shutdown, child.wait()).await {
+            Ok(Ok(status)) => debug!(plugin = %self.label, %status, "plugin exited"),
+            Ok(Err(err)) => debug!(plugin = %self.label, error = %err, "cannot wait for plugin"),
+            Err(_) => {
+                if let Err(err) = child.kill().await {
+                    debug!(plugin = %self.label, error = %err, "cannot kill plugin");
+                }
+            }
+        }
+    }
+}

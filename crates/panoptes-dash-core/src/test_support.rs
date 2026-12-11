@@ -1,0 +1,431 @@
+//! Shared builders and fakes for the core crate's unit tests.
+
+use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, PollContext};
+use crate::error::{ResumeSessionError, SendError, StartSessionError};
+use crate::terminal::SanitizedMessage;
+use async_trait::async_trait;
+use panoptes_dash_protocol::{
+    ConversationMessage, LinkDirection, MessageRole, PROTOCOL_VERSION, ProviderManifest,
+    ResumeSessionResult, SendMessageResult, SessionConversation, SessionEndpoint, SessionLink,
+    SessionSnapshot, SessionStatus, StartSessionParams, StartSessionResult,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::Notify;
+
+/// Locks a test mutex, ignoring poisoning (a panicking test already failed).
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Builds an endpoint.
+pub(crate) fn endpoint(agent_id: &str, session_id: &str) -> SessionEndpoint {
+    SessionEndpoint {
+        agent_id: agent_id.into(),
+        session_id: session_id.into(),
+    }
+}
+
+/// Starts a [`SessionSnapshot`] builder for `agent_id/session_id`: an idle session with
+/// pid 123, started at 10 ms and updated at 20 ms.
+pub(crate) fn session(agent_id: &str, session_id: &str) -> SessionBuilder {
+    SessionBuilder(SessionSnapshot {
+        session_id: session_id.into(),
+        agent_id: agent_id.into(),
+        agent_display_name: agent_id.into(),
+        title: format!("Task {session_id}"),
+        status: SessionStatus::Idle,
+        status_detail: None,
+        cwd: None,
+        pid: Some(123),
+        started_at_ms: Some(10),
+        updated_at_ms: 20,
+        peer_name: Some(format!("peer-{session_id}")),
+        group_id: None,
+        usage: None,
+        metadata: BTreeMap::new(),
+    })
+}
+
+/// Fluent builder for [`SessionSnapshot`] test fixtures.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionBuilder(SessionSnapshot);
+
+impl SessionBuilder {
+    pub(crate) fn status(mut self, status: SessionStatus) -> Self {
+        self.0.status = status;
+        self
+    }
+
+    pub(crate) fn detail(mut self, detail: &str) -> Self {
+        self.0.status_detail = Some(detail.into());
+        self
+    }
+
+    pub(crate) fn pid(mut self, pid: Option<u32>) -> Self {
+        self.0.pid = pid;
+        self
+    }
+
+    pub(crate) fn started(mut self, started_at_ms: Option<u64>) -> Self {
+        self.0.started_at_ms = started_at_ms;
+        self
+    }
+
+    pub(crate) fn updated(mut self, updated_at_ms: u64) -> Self {
+        self.0.updated_at_ms = updated_at_ms;
+        self
+    }
+
+    pub(crate) fn title(mut self, title: &str) -> Self {
+        self.0.title = title.into();
+        self
+    }
+
+    pub(crate) fn build(self) -> SessionSnapshot {
+        self.0
+    }
+}
+
+/// Builds a link between two sessions of the same agent.
+pub(crate) fn link(
+    agent_id: &str,
+    source: &str,
+    target: &str,
+    direction: LinkDirection,
+) -> LinkBuilder {
+    LinkBuilder(SessionLink {
+        source: endpoint(agent_id, source),
+        target: endpoint(agent_id, target),
+        direction,
+        message_count: 1,
+        last_message_summary: None,
+        last_activity_ms: 100,
+    })
+}
+
+/// Fluent builder for [`SessionLink`] test fixtures.
+#[derive(Debug, Clone)]
+pub(crate) struct LinkBuilder(SessionLink);
+
+impl LinkBuilder {
+    pub(crate) fn count(mut self, message_count: usize) -> Self {
+        self.0.message_count = message_count;
+        self
+    }
+
+    pub(crate) fn at(mut self, last_activity_ms: u64) -> Self {
+        self.0.last_activity_ms = last_activity_ms;
+        self
+    }
+
+    pub(crate) fn summary(mut self, summary: &str) -> Self {
+        self.0.last_message_summary = Some(summary.into());
+        self
+    }
+
+    pub(crate) fn build(self) -> SessionLink {
+        self.0
+    }
+}
+
+/// A one-message conversation.
+pub(crate) fn conversation(agent_id: &str, session_id: &str, content: &str) -> SessionConversation {
+    SessionConversation {
+        agent_id: agent_id.into(),
+        session_id: session_id.into(),
+        messages: vec![ConversationMessage {
+            role: MessageRole::User,
+            content: content.into(),
+            timestamp_ms: Some(1),
+            label: None,
+        }],
+    }
+}
+
+/// How [`FakeAdapter::send_message`] fails, when configured to.
+#[derive(Debug, Clone)]
+pub(crate) enum SendFailure {
+    /// Fails with this typed error.
+    Typed(SendError),
+    /// Fails with an [`AdapterError::Other`] carrying this message.
+    Untyped(String),
+    /// Returns `ok: false` with this delivery note.
+    NotOk(String),
+}
+
+/// How [`FakeAdapter::start_session`] fails, when configured to.
+#[derive(Debug, Clone)]
+pub(crate) enum StartFailure {
+    /// Fails with this typed error.
+    Typed(StartSessionError),
+    /// Fails with an [`AdapterError::Other`] carrying this message.
+    Untyped(String),
+    /// Returns `ok: false` with this launch note.
+    NotOk(String),
+}
+
+/// How [`FakeAdapter::resume_session`] fails, when configured to.
+#[derive(Debug, Clone)]
+pub(crate) enum ResumeFailure {
+    /// Fails with this typed error.
+    Typed(ResumeSessionError),
+    /// Fails with an [`AdapterError::Other`] carrying this message.
+    Untyped(String),
+    /// Returns `ok: false` with this launch note.
+    NotOk(String),
+}
+
+/// Records one delivery made through [`FakeAdapter::send_message`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SentMessage {
+    pub(crate) session: SessionSnapshot,
+    pub(crate) message: String,
+}
+
+/// Configurable in-memory adapter.
+pub(crate) struct FakeAdapter {
+    agent_id: String,
+    supports_poll: bool,
+    supports_send_message: bool,
+    supports_start_session: bool,
+    supports_resume_session: bool,
+    pub(crate) sessions: Mutex<Vec<SessionSnapshot>>,
+    pub(crate) links: Mutex<Vec<SessionLink>>,
+    pub(crate) conversations: Mutex<HashMap<String, SessionConversation>>,
+    pub(crate) poll_error: Mutex<Option<String>>,
+    pub(crate) links_error: Mutex<Option<String>>,
+    pub(crate) conversation_error: Mutex<Option<String>>,
+    pub(crate) poll_delay: Mutex<Option<Duration>>,
+    /// When set, `poll_sessions` waits for this to be notified first.
+    pub(crate) poll_gate: Mutex<Option<Arc<Notify>>>,
+    pub(crate) send_failure: Mutex<Option<SendFailure>>,
+    pub(crate) sent: Mutex<Vec<SentMessage>>,
+    pub(crate) start_failure: Mutex<Option<StartFailure>>,
+    pub(crate) started: Mutex<Vec<StartSessionParams>>,
+    pub(crate) resume_failure: Mutex<Option<ResumeFailure>>,
+    pub(crate) resumed: Mutex<Vec<SessionSnapshot>>,
+    pub(crate) shutdown_called: Arc<AtomicBool>,
+}
+
+impl FakeAdapter {
+    /// A polling adapter that cannot send messages.
+    pub(crate) fn new(agent_id: &str) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            supports_poll: true,
+            supports_send_message: false,
+            supports_start_session: false,
+            supports_resume_session: false,
+            sessions: Mutex::new(Vec::new()),
+            links: Mutex::new(Vec::new()),
+            conversations: Mutex::new(HashMap::new()),
+            poll_error: Mutex::new(None),
+            links_error: Mutex::new(None),
+            conversation_error: Mutex::new(None),
+            poll_delay: Mutex::new(None),
+            poll_gate: Mutex::new(None),
+            send_failure: Mutex::new(None),
+            sent: Mutex::new(Vec::new()),
+            start_failure: Mutex::new(None),
+            started: Mutex::new(Vec::new()),
+            resume_failure: Mutex::new(None),
+            resumed: Mutex::new(Vec::new()),
+            shutdown_called: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Declares `supports_poll: false` (a push-only provider).
+    pub(crate) fn push_only(mut self) -> Self {
+        self.supports_poll = false;
+        self
+    }
+
+    /// Declares `supports_send_message: true`.
+    pub(crate) fn send_capable(mut self) -> Self {
+        self.supports_send_message = true;
+        self
+    }
+
+    /// Declares `supports_start_session: true`.
+    pub(crate) fn start_capable(mut self) -> Self {
+        self.supports_start_session = true;
+        self
+    }
+
+    /// Declares `supports_resume_session: true`.
+    pub(crate) fn resume_capable(mut self) -> Self {
+        self.supports_resume_session = true;
+        self
+    }
+
+    pub(crate) fn with_sessions(self, sessions: Vec<SessionSnapshot>) -> Self {
+        *lock(&self.sessions) = sessions;
+        self
+    }
+
+    pub(crate) fn with_links(self, links: Vec<SessionLink>) -> Self {
+        *lock(&self.links) = links;
+        self
+    }
+
+    pub(crate) fn with_conversation(self, conversation: SessionConversation) -> Self {
+        lock(&self.conversations).insert(conversation.session_id.clone(), conversation);
+        self
+    }
+
+    pub(crate) fn set_sessions(&self, sessions: Vec<SessionSnapshot>) {
+        *lock(&self.sessions) = sessions;
+    }
+
+    pub(crate) fn set_links(&self, links: Vec<SessionLink>) {
+        *lock(&self.links) = links;
+    }
+
+    pub(crate) fn sent(&self) -> Vec<SentMessage> {
+        lock(&self.sent).clone()
+    }
+
+    pub(crate) fn started(&self) -> Vec<StartSessionParams> {
+        lock(&self.started).clone()
+    }
+
+    /// The sessions handed to `resume_session`, in order.
+    pub(crate) fn resumed(&self) -> Vec<SessionSnapshot> {
+        lock(&self.resumed).clone()
+    }
+
+    pub(crate) fn was_shut_down(&self) -> bool {
+        self.shutdown_called.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl AgentAdapter for FakeAdapter {
+    fn manifest(&self) -> ProviderManifest {
+        ProviderManifest {
+            agent_id: self.agent_id.clone(),
+            display_name: self.agent_id.clone(),
+            protocol_version: PROTOCOL_VERSION.into(),
+            supports_poll: self.supports_poll,
+            supports_push: true,
+            supports_send_message: self.supports_send_message,
+            supports_start_session: self.supports_start_session,
+            supports_resume_session: self.supports_resume_session,
+        }
+    }
+
+    async fn poll_sessions(&self, _ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>> {
+        let delay = *lock(&self.poll_delay);
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+        let gate = lock(&self.poll_gate).clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        if let Some(err) = lock(&self.poll_error).clone() {
+            return Err(AdapterError::other(err));
+        }
+        Ok(lock(&self.sessions).clone())
+    }
+
+    async fn poll_links(
+        &self,
+        _ctx: &PollContext,
+        _sessions: &[SessionSnapshot],
+    ) -> AdapterResult<Vec<SessionLink>> {
+        if let Some(err) = lock(&self.links_error).clone() {
+            return Err(AdapterError::other(err));
+        }
+        Ok(lock(&self.links).clone())
+    }
+
+    async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
+        if let Some(err) = lock(&self.conversation_error).clone() {
+            return Err(AdapterError::other(err));
+        }
+        Ok(lock(&self.conversations)
+            .get(session_id)
+            .cloned()
+            .unwrap_or_else(|| SessionConversation {
+                agent_id: self.agent_id.clone(),
+                session_id: session_id.into(),
+                messages: Vec::new(),
+            }))
+    }
+
+    async fn send_message(
+        &self,
+        session: &SessionSnapshot,
+        message: &SanitizedMessage,
+    ) -> AdapterResult<SendMessageResult> {
+        lock(&self.sent).push(SentMessage {
+            session: session.clone(),
+            message: message.as_str().into(),
+        });
+        match lock(&self.send_failure).clone() {
+            Some(SendFailure::Typed(err)) => Err(err.into()),
+            Some(SendFailure::Untyped(msg)) => Err(AdapterError::other(msg)),
+            Some(SendFailure::NotOk(note)) => Ok(SendMessageResult {
+                ok: false,
+                delivery: Some(note),
+            }),
+            None => Ok(SendMessageResult {
+                ok: true,
+                delivery: Some(format!("fake:{}:{message}", session.session_id)),
+            }),
+        }
+    }
+
+    async fn start_session(
+        &self,
+        params: &StartSessionParams,
+    ) -> AdapterResult<StartSessionResult> {
+        let mut started = lock(&self.started);
+        started.push(params.clone());
+        let index = started.len();
+        drop(started);
+        match lock(&self.start_failure).clone() {
+            Some(StartFailure::Typed(err)) => Err(err.into()),
+            Some(StartFailure::Untyped(msg)) => Err(AdapterError::other(msg)),
+            Some(StartFailure::NotOk(note)) => Ok(StartSessionResult {
+                ok: false,
+                session_id: None,
+                launch: Some(note),
+            }),
+            None => Ok(StartSessionResult {
+                ok: true,
+                session_id: Some(format!("started-{index}")),
+                launch: Some(format!("fake:{}", self.agent_id)),
+            }),
+        }
+    }
+
+    async fn resume_session(
+        &self,
+        session: &SessionSnapshot,
+    ) -> AdapterResult<ResumeSessionResult> {
+        lock(&self.resumed).push(session.clone());
+        match lock(&self.resume_failure).clone() {
+            Some(ResumeFailure::Typed(err)) => Err(err.into()),
+            Some(ResumeFailure::Untyped(msg)) => Err(AdapterError::other(msg)),
+            Some(ResumeFailure::NotOk(note)) => Ok(ResumeSessionResult {
+                ok: false,
+                launch: Some(note),
+            }),
+            None => Ok(ResumeSessionResult {
+                ok: true,
+                launch: Some(format!("fake:resumed:{}", session.session_id)),
+            }),
+        }
+    }
+
+    async fn shutdown(&self) {
+        self.shutdown_called.store(true, Ordering::SeqCst);
+    }
+}

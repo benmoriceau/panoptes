@@ -1,0 +1,6 @@
+{"type":"user","timestamp":"2026-12-02T13:30:00Z","message":{"role":"user","content":"Coordinate with minesweeper"}}
+{"type":"assistant","timestamp":"2026-12-02T13:30:05Z","message":{"id":"m_fail","role":"assistant","content":[{"type":"tool_use","id":"t_fail","name":"SendMessage","input":{"to":"missing-id","summary":"Fail","message":"Hello?"}}]}}
+{"type":"user","timestamp":"2026-12-02T13:30:06Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_fail","content":[{"type":"text","text":"{\"success\":false,\"message\":\"No agent\"}"}]}]}}
+{"type":"assistant","timestamp":"2026-12-02T13:30:10Z","message":{"id":"m_ok","role":"assistant","content":[{"type":"tool_use","id":"t_ok","name":"SendMessage","input":{"to":"minesweeper-b0","summary":"Share menu plan","message":"I am writing games.py"}}]}}
+{"type":"user","timestamp":"2026-12-02T13:30:11Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_ok","content":[{"type":"text","text":"{\"success\":true}"}]}]}}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-02T13:31:00Z","content":"<cross-session-message from=\"uds:/tmp/cc-socks/99902.sock\" from-name=\"minesweeper-b0\">\nUse 45x18 minimum terminal.\n</cross-session-message>"}

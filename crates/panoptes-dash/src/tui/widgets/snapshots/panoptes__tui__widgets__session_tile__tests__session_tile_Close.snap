@@ -1,0 +1,13 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/session_tile.rs
+expression: buffer_text(&buf)
+---
+╭ Agent Alpha ─────────────────────────────────────────────╮
+│○ close                                                   │
+│Multiplayer army attacks                                  │
+│                                                          │
+│ID: sess-closed-001                                       │
+│Ctx: 353.7k/1M (35%) • Tok: 30.1M • $11.57                │
+│/tmp/roblox • closed • 1h ago                             │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯

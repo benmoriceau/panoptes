@@ -1,0 +1,13 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/session_tile.rs
+expression: buffer_text(&buf)
+---
+╭ Agent Alpha (snake-c9) ──────────────────────────────────╮
+│⠋ working                                                 │
+│Snake game CLI tool                                       │
+│                                                          │
+│ID: e440dcda-14c0-41ef-8f02-e2a601b17da6                  │
+│Ctx: 159.4k/1M (16%) • Tok: 5.08M • $5.46                 │
+│/tmp/snake • pid:75177 • just now                         │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯

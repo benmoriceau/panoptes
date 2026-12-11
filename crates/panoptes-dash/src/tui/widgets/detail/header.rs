@@ -1,0 +1,187 @@
+//! Metadata block at the top of the detail view.
+
+use crate::format::{format_usage_plain, shorten_home_path};
+use crate::text::truncate_end;
+use crate::tui::theme::Theme;
+use crate::tui::widgets::session_tile::TabGroupBadge;
+use crate::tui::widgets::status_badge::StatusBadge;
+use panoptes_dash_protocol::SessionSnapshot;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Widget};
+
+const SEP: &str = "  │  ";
+/// Columns reserved on the title line for the path and position.
+const TITLE_RESERVED: usize = 42;
+
+/// Position of the transcript viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollPosition {
+    /// Following new messages.
+    Live,
+    /// Scrolled to a fixed line.
+    Line {
+        /// First visible line, 1-based.
+        current: usize,
+        /// Total number of lines.
+        total: usize,
+    },
+}
+
+impl ScrollPosition {
+    fn tag(self) -> String {
+        match self {
+            ScrollPosition::Live => "LIVE".into(),
+            ScrollPosition::Line { current, total } => format!("Line {current}/{total}"),
+        }
+    }
+}
+
+/// Status, group, id, pid, title, path, message count, usage and peers of a session.
+#[derive(Debug, Clone, Copy)]
+pub struct DetailHeader<'a> {
+    /// Session shown.
+    pub session: &'a SessionSnapshot,
+    /// Tab group badge.
+    pub group: Option<TabGroupBadge<'a>>,
+    /// Peer link labels.
+    pub peers: &'a [String],
+    /// Messages in the loaded conversation.
+    pub message_count: usize,
+    /// Transcript position.
+    pub position: ScrollPosition,
+    /// Spinner animation frame.
+    pub spinner_frame: usize,
+    /// Colours.
+    pub theme: &'a Theme,
+}
+
+impl DetailHeader<'_> {
+    fn status_line(&self) -> Line<'static> {
+        let t = self.theme;
+        let s = self.session;
+        let detail = s
+            .status_detail
+            .as_deref()
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
+        let group = match self.group {
+            Some(badge) => Span::styled(format!("Group: [{}]", badge.name), t.bold(badge.color)),
+            None => Span::styled("Group: none", t.muted()),
+        };
+        let pid = s.pid.map_or_else(|| "-".to_string(), |p| p.to_string());
+        Line::from(vec![
+            StatusBadge::new(s.status, self.spinner_frame, t).span(),
+            Span::styled(detail, t.dim()),
+            Span::raw(SEP),
+            group,
+            Span::raw(SEP),
+            Span::styled("ID: ", t.muted()),
+            Span::styled(s.session_id.clone(), t.fg(t.accent)),
+            Span::raw(SEP),
+            Span::styled(format!("PID: {pid}"), t.dim()),
+        ])
+    }
+
+    fn title_line(&self, width: usize) -> Line<'static> {
+        let t = self.theme;
+        let s = self.session;
+        let cwd = s
+            .cwd
+            .as_deref()
+            .map_or_else(|| "-".to_string(), shorten_home_path);
+        Line::from(vec![
+            Span::styled("Title: ", t.muted()),
+            Span::styled(
+                truncate_end(&s.title, width.saturating_sub(TITLE_RESERVED)),
+                t.bold(t.text),
+            ),
+            Span::raw(SEP),
+            Span::styled(cwd, t.muted()),
+            Span::raw(SEP),
+            Span::styled(
+                format!("{} msgs · [{}]", self.message_count, self.position.tag()),
+                t.fg(t.accent_soft),
+            ),
+        ])
+    }
+}
+
+impl Widget for DetailHeader<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let t = self.theme;
+        let width = usize::from(area.width);
+        let mut lines = vec![self.status_line(), self.title_line(width)];
+        if let Some(u) = &self.session.usage {
+            let mut spans = vec![
+                Span::styled("Usage: ", t.muted()),
+                Span::styled(format_usage_plain(Some(u)), t.bold(t.success)),
+            ];
+            if let Some(model) = &u.model {
+                spans.push(Span::styled(format!("  ·  {model}"), t.dim()));
+            }
+            lines.push(Line::from(spans));
+        }
+        if !self.peers.is_empty() {
+            lines.push(Line::from(vec![
+                Span::styled("Peers: ", t.muted()),
+                Span::styled(
+                    truncate_end(&self.peers.join("  •  "), width.saturating_sub(8)),
+                    t.bold(t.peer),
+                ),
+            ]));
+        }
+        let block = Block::default()
+            .borders(Borders::BOTTOM)
+            .border_style(t.muted());
+        Paragraph::new(lines).block(block).render(area, buf);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::test_support::{buffer_text, render_widget, sample_sessions};
+
+    #[test]
+    fn renders_metadata_usage_and_peers() {
+        let theme = Theme::default();
+        let session = &sample_sessions()[1];
+        let peers = vec!["⇄ minesweeper-b0".to_string()];
+        let header = DetailHeader {
+            session,
+            group: Some(TabGroupBadge {
+                name: "Core",
+                color: theme.tab_group_color(0),
+            }),
+            peers: &peers,
+            message_count: 12,
+            position: ScrollPosition::Live,
+            spinner_frame: 0,
+            theme: &theme,
+        };
+        insta::assert_snapshot!(buffer_text(&render_widget(header, 120, 5)));
+    }
+
+    #[test]
+    fn scrolled_position_and_no_group() {
+        let theme = Theme::default();
+        let session = &sample_sessions()[2];
+        let header = DetailHeader {
+            session,
+            group: None,
+            peers: &[],
+            message_count: 3,
+            position: ScrollPosition::Line {
+                current: 4,
+                total: 20,
+            },
+            spinner_frame: 0,
+            theme: &theme,
+        };
+        let out = buffer_text(&render_widget(header, 120, 4));
+        assert!(out.contains("Group: none"));
+        assert!(out.contains("3 msgs · [Line 4/20]"));
+    }
+}

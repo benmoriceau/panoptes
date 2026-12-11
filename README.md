@@ -1,0 +1,335 @@
+# Panoptes
+
+**See all your coding agents working together, live, from one terminal dashboard.**
+
+[![CI](https://github.com/benmoriceau/panoptes/actions/workflows/ci.yml/badge.svg)](https://github.com/benmoriceau/panoptes/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/panoptes-dash.svg)](https://crates.io/crates/panoptes-dash)
+[![MSRV 1.88](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+![The panoptes dashboard: two linked Claude Code sessions grouped in a cluster, with status, context usage, tokens and cost on each tile](docs/images/dashboard.png)
+
+Panoptes brings observability to coding agents. It shows every agent session on your machine,
+which ones are working and which are waiting for you, which ones talk to each other, and what
+each one costs. It refreshes every second, in your terminal, with no server and no account.
+
+[Why](#why-panoptes) · [Features](#features) · [Quick start](#quick-start) ·
+[Installation](#installation) · [Usage](#usage) · [Plugins](#plugins) ·
+[Documentation](#documentation)
+
+## Why Panoptes?
+
+More and more software is written by coding agents. One agent in one terminal is easy to follow.
+A complex project rarely stays that simple: you run several agents side by side, one plans
+while others implement, test or review, and they hand work to each other. Soon you have a dozen
+terminal tabs and no single place that tells you:
+
+- which agent is working, which one is idle, and which one stopped to wait for your answer;
+- which sessions are talking to each other, and whether the ones that should be connected
+  really are;
+- how much context and money each session is using.
+
+Agents produce code faster than anyone can review it. Before you read a single diff, you should
+be able to watch the work happen: which agent did what, with whom, and where something got
+stuck. Panoptes turns that pile of terminal tabs into one live picture of your agents. You
+catch a stalled session, a broken hand-off or a runaway bill while it happens, and you start
+the review already knowing how the output was made.
+
+### Why the name?
+
+In Greek mythology, Argus Panoptes was a giant with a hundred eyes. *Panoptes* means
+"all-seeing": only a few of his eyes ever slept at once, so the goddess Hera made him her
+watchman. This program keeps the same kind of watch over your agents, so you can see all of
+them working together from one place.
+
+## Features
+
+- **Every session at a glance.** One tile per session: status (`working`,
+  `waiting for input`, `idle`, `close`), title, session ID, working directory, PID and age.
+  Sessions closed in the last 24 hours stay visible, and sessions that exit while you watch
+  are marked `close`.
+- **The connections between agents.** Panoptes detects the messages your sessions send each
+  other and draws each connected group as a graph, with arrows and message counts. Selecting
+  a session highlights its direct peers, so a missing connection stands out.
+- **The full conversation, live.** Open any session to follow its transcript as it grows,
+  including tool calls and the messages it exchanged with its peers.
+- **Context, tokens and cost.** Context window usage (`Ctx: 175.8k/1M (18%)`), total tokens
+  (`Tok: 3.96M`) and estimated spend in USD (`$4.34`) on each tile, with a total for the
+  dashboard.
+- **Act without hunting for the right tab.** Jump to a session's terminal, send it a follow-up
+  instruction, start a new session in a chosen folder, or resume a closed one. Works with
+  `tmux`, WezTerm, kitty, iTerm2 and Terminal.app.
+- **Your own tab groups.** Sort sessions into named groups that are saved between runs, then
+  filter and sort by status.
+- **Scriptable.** Everything the dashboard shows is also available from the CLI, with
+  `--json` output. An [agent skill](#agent-skill) lets your agents query Panoptes themselves.
+- **Local and private.** Panoptes only reads the session files your agents already write. It
+  opens no port, sends nothing over the network, and types into a terminal only when you ask
+  it to (see [Security](#security)).
+- **Extensible.** Claude Code and Antigravity are built in. Any other agent can be added as a
+  plugin that speaks JSON-RPC over stdin/stdout.
+
+### Supported agents
+
+| Agent | How it is supported | Reads |
+|---|---|---|
+| Claude Code | Built in | `~/.claude` |
+| Antigravity | Built in | `~/.gemini` |
+| Any other agent | A [plugin](#plugins) you write or install | Whatever the plugin reports |
+
+Both built-in providers can send messages to a session, start new sessions and resume closed
+ones. Override where a provider reads its state with `--provider-dir <AGENT_ID=DIR>`.
+
+## Quick start
+
+```bash
+brew install benmoriceau/tap/panoptes   # or: cargo install --locked panoptes-dash
+panoptes                                # open the live dashboard
+```
+
+Keep working with your agents as usual: their sessions appear on their own. Use the arrow keys
+to move, `Enter` to read a conversation, `s` to jump to a session's terminal, and `q` to quit.
+
+## Installation
+
+### Homebrew (macOS and Linux)
+
+```bash
+brew install benmoriceau/tap/panoptes
+```
+
+### Cargo (crates.io)
+
+Requires Rust **1.88** or newer:
+
+```bash
+cargo install --locked panoptes-dash
+```
+
+Or install a prebuilt binary without compiling, using
+[`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall):
+
+```bash
+cargo binstall panoptes-dash
+```
+
+### Prebuilt binaries (GitHub Releases)
+
+Download a prebuilt archive from the
+[GitHub Releases](https://github.com/benmoriceau/panoptes/releases) page, verify it against
+`SHA256SUMS.txt`, then place `panoptes` on your `PATH`.
+
+### Build from source
+
+```bash
+# Install directly from Git
+cargo install --locked --git https://github.com/benmoriceau/panoptes panoptes-dash
+
+# Or clone and install locally
+git clone https://github.com/benmoriceau/panoptes.git
+cd panoptes
+make install   # runs: cargo install --locked --path crates/panoptes-dash
+```
+
+## Usage
+
+```bash
+# Launch the live dashboard (refreshes every second)
+panoptes
+
+# Print current sessions once (human-readable or JSON)
+panoptes list
+panoptes list --json
+panoptes list --active-only
+
+# Print the full conversation for a session (full ID or unique prefix)
+panoptes show <session-id>
+panoptes show <session-id> --json
+
+# Send a follow-up instruction to an active session (full ID or unique prefix)
+panoptes send <session-id> "Add unit tests for the new endpoint"
+panoptes send <session-id> "Continue" --json
+
+# Start a new session for a launchable provider in a new terminal tab/window
+panoptes start <agent-id> --cwd /path/to/repo
+panoptes start <agent-id> --cwd /path/to/repo --prompt "Audit the API routes" --json
+
+# Resume a closed session with its agent's resume command, in a new terminal tab/window
+# (full ID or unique prefix; the provider must support resuming)
+panoptes resume <session-id>
+panoptes resume <session-id> --json
+
+# Attach a third-party stdio plugin (see "Plugins" below)
+panoptes --plugin ./target/release/examples/mock_custom_agent
+```
+
+Resuming runs the agent CLI's own resume command in a new tab, pane or window of your terminal:
+`claude --resume=<id>` in the directory the session started in for Claude Code,
+`agy --conversation=<id>` for the Antigravity CLI, and `agent.resume_session` for plugins.
+
+### Options
+
+| Option | Applies to | Default | Meaning |
+|---|---|---|---|
+| `--interval-ms <MS>` | all | `1000` | Refresh interval (minimum 100) |
+| `--recent-hours <N>` | all | `24` | Include sessions closed within N hours (`0` disables the history scan) |
+| `--provider-dir <AGENT_ID=DIR>` | all | provider default | Override a built-in provider's state directory (repeatable) |
+| `--plugin <VALUE>` | all | none | Start a stdio plugin (repeatable, see [Plugins](#plugins)) |
+| `--log-file <PATH>` | all | see [Logging](#logging) | Append logs to this file |
+
+### Exit codes
+
+`send` exits with status `1` and prints `Error: …` on stderr (nothing on stdout, even with
+`--json`) when the session is unknown, ambiguous, closed or waiting for input, the message is
+empty, or the delivery fails, including a provider answering `"ok": false`.
+
+`resume` exits the same way when the session is unknown, ambiguous or still running, its
+provider cannot resume sessions (or this session, e.g. an Antigravity IDE conversation, a
+Claude Code session whose transcript was deleted, or a workspace that no longer exists), or the
+launch fails. Only sessions that a provider discovered itself can be resumed; sessions pushed
+by plugin notifications cannot.
+
+### Keybindings
+
+On the dashboard:
+
+| Key | Action |
+|---|---|
+| `← ↑ ↓ →` / `h j k l` | Move between tiles |
+| `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
+| `n` | Create a new group tab |
+| `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
+| `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |
+| `+` | Open the "Start New Session" dialog: `←/→` or `1`-`9` chooses the agent, `Tab`/`↓`/`↑` moves between Agent, Folder and the optional Prompt, `Enter` starts, `Esc` cancels |
+| `i` / `m` | Open the conversation window and write a message to the selected session |
+| `s` | Switch to the selected session's terminal tab/window; on a closed session that its provider can resume, resume it in a new tab/window instead (the footer then reads `s: Resume`) |
+| `d` | Dismiss the selected session for this run (asks for confirmation) |
+| `c` | Hide / show `close` sessions |
+| `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
+| `o` | Toggle the sort order (`stable` or `priority`) |
+| `r` | Force a redraw |
+| `q` / `Esc` / `Ctrl+C` | Quit |
+
+In the conversation window:
+
+| Key | Action |
+|---|---|
+| `↑ ↓` / `j k` / `PgUp` / `PgDn` / `u` / `d` | Scroll the conversation |
+| `g` / `Home`, `G` / `End` | Jump to the top or the bottom (the bottom follows new messages) |
+| `t` | Show / hide tool call lines |
+| `i` / `m` | Write a message: `Enter` sends, `Ctrl+J` / `Shift+Enter` / `\+Enter` inserts a newline, `Esc` cancels |
+| `s` | Switch to this session's terminal tab/window (or resume it, if it is closed and its provider can) |
+| `Esc` / `Enter` / `q` | Close the window |
+
+Tab groups are saved in `groups.json` in the platform config directory:
+`~/Library/Application Support/panoptes/` on macOS, `$XDG_CONFIG_HOME/panoptes/` or
+`~/.config/panoptes/` on Linux.
+
+### Logging
+
+| Mode | Destination | Default level |
+|---|---|---|
+| Dashboard (no subcommand) | `--log-file`, else `panoptes.log` in the per-user state directory: `~/Library/Caches/panoptes/` (macOS), `$XDG_STATE_HOME/panoptes/` or `~/.local/state/panoptes/` (Linux), `%LOCALAPPDATA%\panoptes\` (Windows) | `info` |
+| `list`, `show`, `send`, `start`, `resume` | stderr, or `--log-file` | `warn` |
+
+Set the level with `PANOPTES_LOG` (falls back to `RUST_LOG`), using
+[`tracing` filter directives](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives):
+`PANOPTES_LOG=debug`, `PANOPTES_LOG=panoptes_dash_core=debug,info`. Log files are appended to
+(never rotated) and created readable by your user only. The text of messages you send is not
+written to the logs. An invalid filter or an unwritable log file is reported as a warning
+(in the TUI for the dashboard) and never stops the program.
+
+## Plugins
+
+Plugins add support for agents that are not built in. A plugin reports its sessions, the links
+between them and their conversations, and can opt in to sending messages, starting sessions and
+resuming closed ones. Plugins are separate processes that speak
+newline-delimited JSON-RPC 2.0 over stdin/stdout
+(protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md#3-stdio-json-rpc-20-plugin-protocol);
+Rust SDK: `panoptes_dash_protocol::sdk`). They are loaded from two places:
+
+- **Auto-discovery**: every executable file directly inside the plugin directory is started
+  at launch, without a shell (paths containing spaces are fine):
+
+  | Platform | Plugin directory |
+  |---|---|
+  | macOS | `~/Library/Application Support/panoptes/plugins/` |
+  | Linux | `$XDG_CONFIG_HOME/panoptes/plugins/` (default `~/.config/panoptes/plugins/`) |
+  | Windows | `%APPDATA%\panoptes\plugins\` |
+
+- **`--plugin <value>`** (repeatable): a path to an existing file is executed directly; any
+  other value containing spaces is run as a command line with `sh -c`
+  (e.g. `--plugin "node ./my-plugin.js --verbose"`).
+
+To build a plugin or a new built-in provider step by step, follow
+[docs/recipes/new-protocol-implementation.md](docs/recipes/new-protocol-implementation.md).
+
+## Security
+
+Panoptes types text into real terminals and launches agent CLIs, so it is careful about when
+it does:
+
+- It opens no listening socket and makes no network requests.
+- A message is typed into a session only through the provider that discovered that session,
+  only if that provider supports sending, and only after it checks again that the session is
+  still live and not waiting on a confirmation prompt. Messages are sanitized and capped in
+  length first.
+- Messages typed in the dashboard reach a plugin session only through the plugin's own
+  `agent.send_message` method, and only if its handshake sets `supports_send_message`. The
+  dashboard never types into a terminal on a plugin's behalf. Likewise, closed plugin sessions
+  are resumed only through the plugin's `agent.resume_session` method, when its handshake sets
+  `supports_resume_session`.
+
+The full set of rules is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#7-security-boundaries-runtime-files--logging).
+
+## Agent Skill
+
+This repository includes a `panoptes` agent skill at
+[`.agents/skills/panoptes/SKILL.md`](.agents/skills/panoptes/SKILL.md). It teaches a coding
+agent to use the `panoptes` CLI to list sessions, read their conversations, follow the links
+between them, and check their context, token and cost usage.
+
+## Development
+
+Panoptes is a Rust workspace of four crates: `panoptes-dash-protocol` (wire types and plugin
+SDK), `panoptes-dash-core` (polling engine, plugin host and terminal integration),
+`panoptes-dash-providers` (the built-in agents) and `panoptes-dash` (the `panoptes` CLI and
+dashboard). A [Makefile](Makefile) wraps the common tasks:
+
+```bash
+make help             # Show all targets
+make build            # Build all crates, binaries, and examples
+make release          # Build all crates in release mode
+make install          # Install `panoptes` into ~/.cargo/bin (--locked)
+make test             # Run unit & integration tests across the workspace
+make fmt              # Format with rustfmt
+make fmt.check        # Fail on unformatted files
+make lint             # Clippy on all targets (-D warnings)
+make doc              # Build API docs (-D warnings)
+make coverage         # Line coverage summary (needs cargo-llvm-cov)
+make ci               # fmt.check + lint + test + doc (what CI runs)
+make run              # Start the live TUI dashboard (alias: make start)
+make run.list         # Run `panoptes list`
+```
+
+Contributions are welcome. Read [AGENTS.md](AGENTS.md) first: it covers where code lives, the
+coding and testing rules, and the checklist to go through before you commit.
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): system architecture, how components
+  communicate, and subsystems
+- [crates/panoptes-dash-protocol/README.md](crates/panoptes-dash-protocol/README.md): overview
+  of the agent protocol, the interface to implement, and how the Claude Code and Antigravity
+  providers implement it
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): wire types and the third-party stdio plugin protocol
+- [docs/recipes/new-protocol-implementation.md](docs/recipes/new-protocol-implementation.md):
+  step-by-step recipe to support a new coding agent
+- [docs/RELEASING.md](docs/RELEASING.md): maintainer release guide (GitHub Releases, Homebrew
+  tap, crates.io)
+
+## License
+
+Copyright 2026 Benoit Moriceau. Licensed under the [Apache License, Version 2.0](LICENSE). See
+[NOTICE](NOTICE) for attribution details.

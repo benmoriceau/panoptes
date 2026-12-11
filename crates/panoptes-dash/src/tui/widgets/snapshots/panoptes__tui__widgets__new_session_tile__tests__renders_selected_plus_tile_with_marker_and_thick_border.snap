@@ -1,0 +1,13 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/new_session_tile.rs
+expression: text
+---
+┏ ▶ New Session ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃                       │                      ┃
+┃                     ──┼──                    ┃
+┃                       │                      ┃
+┃              + Start new session             ┃
+┃           Agent Alpha · Agent Beta           ┃
+┃               Press Enter or +               ┃
+┃                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛

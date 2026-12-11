@@ -1,0 +1,12 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/empty_state.rs
+expression: buffer_text(&buf)
+---
+╭ Sessions · All ──────────────────────────────────────────────────────────────╮
+│No matching agent sessions right now (filter: open, hide_closed: true).       │
+│                                                                              │
+│Start a coding-agent session with '+' or in another terminal tab, or attach a │
+│3rd-party plugin via --plugin.                                                │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

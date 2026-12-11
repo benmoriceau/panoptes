@@ -1,0 +1,3 @@
+{"type":"user","message":{"role":"user","content":"Send one-way"}}
+{"type":"assistant","timestamp":"2026-12-02T14:00:00Z","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"SendMessage","input":{"to":"recv-peer","message":"One way payload"}}]}}
+{"type":"user","timestamp":"2026-12-02T14:00:01Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"{\"success\":true}"}]}}

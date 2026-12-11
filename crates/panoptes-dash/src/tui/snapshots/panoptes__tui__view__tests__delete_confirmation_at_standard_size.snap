@@ -1,0 +1,36 @@
+---
+source: crates/panoptes-dash/src/tui/view.rs
+expression: rendered
+---
+ ⚡ PANOPTES  │ Total: 4  ◆ waiting for input: 1  ⚙ working: 1  ● idle: 1  ○ close: 1  │  Est: $22.12
+ Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
+  1: All (4)   2: Ungrouped (4)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+┏ ▶ Agent Alpha (minesweeper-b0) ━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Agent Alpha (snake-c9) ──────────────────────────────────╮
+┃◆ waiting for input · permission prompt                   ┃│⠋ working                                                 │
+┃Build minesweeper CLI game                                ┃│Snake game CLI tool                                       │
+┃                                                          ┃│                                                          │
+┃ID: b9df1f32-01ad-4527-a43c-b00097219f1e                  ┃│ID: e440dcda-14c0-41ef-8f02-e2a601b17da6                  │
+┃Ctx: 175.8k/1M (18%) • Tok: 3.96M • $4.34                 ┃│Ctx: 159.4k/1M (16%) • Tok: 5.08M • $5.46                 │
+┃/tmp/minesweeper • pid:750╔ Delete Session? ═══════════════════════════════════════════════╗w                         │
+┃                          ║Remove this session from the dashboard?                         ║                          │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━║                                                                ║──────────────────────────╯
+╭ Agent Alpha ─────────────║Agent:  Agent Alpha (minesweeper-b0) · waiting for input        ║──────────────────────────╮
+│● idle                    ║Title:  Build minesweeper CLI game                              ║                          │
+│Audit security rules      ║ID:     b9df1f32-01ad-4527-a43c-b00097219f1e                    ║                          │
+│                          ║                                                                ║                          │
+│ID: sess-idle-001         ║Non-destructive: files and running processes stay untouched.    ║                          │
+│Ctx: 61.0k/1M (6%) • Tok: ║Hidden for this dashboard run only.                             ║M • $11.57                │
+│/tmp/audit • pid:80001 • j║                                                                ║                          │
+│                          ║[y/Enter] Confirm    [n/Esc/q] Cancel                           ║                          │
+╰──────────────────────────╚════════════════════════════════════════════════════════════════╝──────────────────────────╯
+╭ New Session ─────────────────────────────────────────────╮
+│                             │                            │
+│                           ──┼──                          │
+│                             │                            │
+│                    + Start new session                   │
+│                 Agent Alpha · Agent Beta                 │
+│                     Press Enter or +                     │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • d: Delete • c: Close • f: Filter • o: Sort

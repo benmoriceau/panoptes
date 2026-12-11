@@ -1,0 +1,12 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/empty_state.rs
+expression: buffer_text(&buf)
+---
+╭ Sessions · Ungrouped ────────────────────────────────────────────────────────╮
+│No matching agent sessions in Ungrouped (filter: open, hide_closed: true).    │
+│                                                                              │
+│All matching tiles are assigned to groups. Press S-Tab/Tab/[] or 1-9 to switch│
+│tabs, or g on any tile to unassign it.                                        │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

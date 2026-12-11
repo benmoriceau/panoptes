@@ -1,0 +1,13 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/session_tile.rs
+expression: buffer_text(&buf)
+---
+┏ ▶ Agent Alpha ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃● idle                                        ┃
+┃Audit security rules                          ┃
+┃                                              ┃
+┃ID: sess-idle-001                             ┃
+┃Ctx: 61.0k/1M (6%) • Tok: 1.09M • $0.75       ┃
+┃/tmp/audit • pid:80001 • just now             ┃
+┃                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛

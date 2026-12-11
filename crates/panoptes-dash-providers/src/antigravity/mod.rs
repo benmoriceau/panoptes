@@ -1,0 +1,169 @@
+//! Built-in provider for Antigravity CLI (`agy`) and Antigravity IDE sessions.
+//!
+//! Antigravity stores local state under `~/.gemini` across up to three `<appDataDir>`
+//! subdirectories (`antigravity/`, `antigravity-cli/`, `antigravity-ide/`), or directly inside
+//! a single `<appDataDir>` passed via `--antigravity-dir`:
+//! - `conversation_summaries.db`: SQLite metadata index (`summary_db`), queried via
+//!   `CommandRunner` (`sqlite3` with `PRAGMA query_only = ON`, or `python3` fallback);
+//! - `annotations/<id>.pbtxt`: user titles, `archived`, `plan_execute`, and view times
+//!   (`annotations`);
+//! - `presence/<id>.lock` & `daemon/hub_*.json`: `flock`-locked presence files, `lsof`/`ps`
+//!   process inspection, and active IDE language-server records (`discovery`);
+//! - `brain/<id>/.system_generated/logs/transcript.jsonl`: incremental step logs
+//!   (`panoptes_dash_core::provider_support::jsonl`, `transcript`, `conversation`, `usage`, `peers`).
+//!
+//! All blocking I/O runs on Tokio's blocking pool (`tokio::task::spawn_blocking`). Message
+//! sending (`send`) is supported strictly for live terminal `agy` CLI sessions after send-time
+//! re-verification of the presence lock, `lsof` owner PID, `ps` command line, and disk status.
+//! Closed `agy` CLI conversations are resumed with `agy --conversation=<id>` in a new terminal
+//! tab, after the checks in `resume` (still on disk, not running again, not an IDE
+//! conversation).
+
+mod annotations;
+mod conversation;
+mod discovery;
+mod peers;
+mod resume;
+mod send;
+mod snapshot;
+mod state;
+mod summary_db;
+mod transcript;
+mod usage;
+
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tests;
+
+use async_trait::async_trait;
+use panoptes_dash_core::adapter::{AdapterResult, AgentAdapter, PollContext};
+use panoptes_dash_core::error::{ResumeSessionError, SendError, StartSessionError};
+use panoptes_dash_core::provider_support::run_blocking;
+use panoptes_dash_core::terminal::SanitizedMessage;
+use panoptes_dash_protocol::{
+    PROTOCOL_VERSION, ProviderManifest, ResumeSessionResult, SendMessageResult,
+    SessionConversation, SessionLink, SessionSnapshot, StartSessionParams, StartSessionResult,
+};
+use state::{AntigravityEnv, AntigravityState};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Canonical provider identifier for Antigravity (`agy` CLI and Antigravity IDE).
+pub const AGENT_ID: &str = "antigravity";
+
+/// Human-readable provider name shown in `ProviderManifest`.
+pub const AGENT_DISPLAY_NAME: &str = "Antigravity";
+
+/// Built-in adapter reading local Antigravity CLI and Antigravity IDE state.
+#[derive(Clone)]
+pub struct AntigravityAdapter {
+    state: Arc<AntigravityState>,
+}
+
+impl AntigravityAdapter {
+    /// Creates an adapter reading Antigravity state under `antigravity_dir` (normally
+    /// `~/.gemini`, or a single `<appDataDir>` directly).
+    pub fn new(antigravity_dir: PathBuf) -> Self {
+        Self::with_env(antigravity_dir, AntigravityEnv::system())
+    }
+
+    /// Creates an adapter using `~/.gemini` (or `./.gemini` when there is no home directory).
+    pub fn default_location() -> Self {
+        let dir = dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".gemini");
+        Self::new(dir)
+    }
+
+    fn with_env(antigravity_dir: PathBuf, env: AntigravityEnv) -> Self {
+        Self {
+            state: Arc::new(AntigravityState::new(antigravity_dir, env)),
+        }
+    }
+}
+
+#[async_trait]
+impl AgentAdapter for AntigravityAdapter {
+    fn manifest(&self) -> ProviderManifest {
+        ProviderManifest {
+            agent_id: AGENT_ID.to_string(),
+            display_name: AGENT_DISPLAY_NAME.to_string(),
+            protocol_version: PROTOCOL_VERSION.to_string(),
+            supports_poll: true,
+            supports_push: false,
+            supports_send_message: true,
+            supports_start_session: true,
+            supports_resume_session: true,
+        }
+    }
+
+    async fn poll_sessions(&self, ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>> {
+        let state = Arc::clone(&self.state);
+        let ctx = *ctx;
+        run_blocking(AGENT_DISPLAY_NAME, "session poll", move || {
+            state.poll_sessions(ctx, state.now_ms())
+        })
+        .await
+    }
+
+    async fn poll_links(
+        &self,
+        _ctx: &PollContext,
+        sessions: &[SessionSnapshot],
+    ) -> AdapterResult<Vec<SessionLink>> {
+        let state = Arc::clone(&self.state);
+        let sessions = sessions.to_vec();
+        run_blocking(AGENT_DISPLAY_NAME, "link poll", move || {
+            Ok(state.poll_links(&sessions))
+        })
+        .await
+    }
+
+    async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
+        let state = Arc::clone(&self.state);
+        let session_id = session_id.to_string();
+        run_blocking(AGENT_DISPLAY_NAME, "conversation read", move || {
+            state.conversation(&session_id)
+        })
+        .await
+    }
+
+    async fn send_message(
+        &self,
+        session: &SessionSnapshot,
+        message: &SanitizedMessage,
+    ) -> AdapterResult<SendMessageResult> {
+        let state = Arc::clone(&self.state);
+        let session = session.clone();
+        let message = message.clone();
+        let delivered = tokio::task::spawn_blocking(move || state.send(&session, &message))
+            .await
+            .map_err(|err| SendError::Delivery(format!("delivery task failed: {err}")))?;
+        Ok(delivered?)
+    }
+
+    async fn start_session(
+        &self,
+        params: &StartSessionParams,
+    ) -> AdapterResult<StartSessionResult> {
+        let state = Arc::clone(&self.state);
+        let params = params.clone();
+        let started = tokio::task::spawn_blocking(move || state.start_session(&params))
+            .await
+            .map_err(|err| StartSessionError::Launch(format!("launch task failed: {err}")))?;
+        Ok(started?)
+    }
+
+    async fn resume_session(
+        &self,
+        session: &SessionSnapshot,
+    ) -> AdapterResult<ResumeSessionResult> {
+        let state = Arc::clone(&self.state);
+        let session = session.clone();
+        let resumed = tokio::task::spawn_blocking(move || state.resume_session(&session))
+            .await
+            .map_err(|err| ResumeSessionError::Launch(format!("resume task failed: {err}")))?;
+        Ok(resumed?)
+    }
+}

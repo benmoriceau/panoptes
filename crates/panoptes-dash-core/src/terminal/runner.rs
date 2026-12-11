@@ -1,0 +1,385 @@
+//! Running external commands with a hard timeout, behind a trait tests can fake.
+
+use std::io::{self, Read, Write};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+
+/// How long any external command may run before it is killed.
+///
+/// `osascript` can block indefinitely while macOS shows its Automation permission prompt;
+/// without a limit the UI would show "Sending…" forever.
+pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One external command invocation: program, argv, optional stdin, and a timeout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSpec {
+    /// The program to run, looked up on `PATH`.
+    pub program: String,
+    /// Arguments, passed as argv (never through a shell).
+    pub args: Vec<String>,
+    /// Bytes written to the command's stdin; `None` gives it an empty stdin.
+    pub stdin: Option<Vec<u8>>,
+    /// The command is killed once this much time has passed.
+    pub timeout: Duration,
+}
+
+impl CommandSpec {
+    /// A command with no arguments, no stdin and the [`DEFAULT_COMMAND_TIMEOUT`].
+    pub fn new(program: impl Into<String>) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            stdin: None,
+            timeout: DEFAULT_COMMAND_TIMEOUT,
+        }
+    }
+
+    /// Appends one argument.
+    #[must_use]
+    pub fn arg(mut self, arg: impl Into<String>) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+
+    /// Appends several arguments.
+    #[must_use]
+    pub fn args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+
+    /// Sets the bytes written to stdin.
+    #[must_use]
+    pub fn stdin(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.stdin = Some(bytes.into());
+        self
+    }
+
+    /// Overrides the timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// The full argv, program first.
+    pub fn argv(&self) -> Vec<&str> {
+        std::iter::once(self.program.as_str())
+            .chain(self.args.iter().map(String::as_str))
+            .collect()
+    }
+}
+
+/// What a finished command produced.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CommandOutput {
+    /// Whether the command exited with status 0.
+    pub success: bool,
+    /// Everything written to stdout.
+    pub stdout: Vec<u8>,
+    /// Everything written to stderr.
+    pub stderr: Vec<u8>,
+}
+
+impl CommandOutput {
+    /// A successful run that printed `stdout`.
+    pub fn ok(stdout: impl Into<Vec<u8>>) -> Self {
+        Self {
+            success: true,
+            stdout: stdout.into(),
+            stderr: Vec::new(),
+        }
+    }
+
+    /// A failed run that printed `stderr`.
+    pub fn failed(stderr: impl Into<Vec<u8>>) -> Self {
+        Self {
+            success: false,
+            stdout: Vec::new(),
+            stderr: stderr.into(),
+        }
+    }
+
+    /// stdout as (lossily decoded) text.
+    pub fn stdout_text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
+    /// stderr as (lossily decoded) text, trimmed.
+    pub fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).trim().to_string()
+    }
+}
+
+/// Why a command could not be run to completion.
+#[derive(Debug, Error)]
+pub enum RunError {
+    /// The program could not be started (usually: not installed).
+    #[error("failed to launch {program}: {source}")]
+    Spawn {
+        /// The program that failed to start.
+        program: String,
+        /// The OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// The program ran longer than its timeout and was killed.
+    #[error("{program} did not finish within {} s and was stopped", timeout.as_secs_f32())]
+    TimedOut {
+        /// The program that was killed.
+        program: String,
+        /// The timeout it exceeded.
+        timeout: Duration,
+    },
+    /// Talking to the running program failed.
+    #[error("I/O error while running {program}: {source}")]
+    Io {
+        /// The program being run.
+        program: String,
+        /// The OS error.
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// Runs external commands. Every `std::process::Command` in [`crate::terminal`] goes through
+/// this trait so tests can assert the exact argv and stdin without touching real terminals.
+pub trait CommandRunner: Send + Sync {
+    /// Runs `spec` to completion (or until its timeout) and returns its output.
+    fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError>;
+
+    /// Waits between two commands, e.g. so a pasted message is processed before Enter arrives.
+    /// Fakes override this to record the pause instead of sleeping.
+    fn pause(&self, duration: Duration) {
+        thread::sleep(duration);
+    }
+}
+
+/// The production [`CommandRunner`]: spawns real processes and kills them on timeout.
+#[derive(Debug, Clone, Copy)]
+pub struct SystemRunner {
+    poll_interval: Duration,
+}
+
+impl SystemRunner {
+    /// A runner that checks for exit every 10 ms.
+    pub const fn new() -> Self {
+        Self {
+            poll_interval: Duration::from_millis(10),
+        }
+    }
+}
+
+impl Default for SystemRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CommandRunner for SystemRunner {
+    fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError> {
+        let program = spec.program.clone();
+        let io_err = |source| RunError::Io {
+            program: program.clone(),
+            source,
+        };
+        let mut child = Command::new(&spec.program)
+            .args(&spec.args)
+            .stdin(if spec.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|source| RunError::Spawn {
+                program: program.clone(),
+                source,
+            })?;
+
+        // Write stdin and drain both pipes on helper threads, so neither side can block the
+        // timeout loop below on a full pipe.
+        let stdin_done = match (spec.stdin.clone(), child.stdin.take()) {
+            (Some(bytes), Some(mut pipe)) => Some(spawn_io(move || pipe.write_all(&bytes))),
+            _ => None,
+        };
+        let stdout = child.stdout.take().map(|pipe| spawn_io(|| read_all(pipe)));
+        let stderr = child.stderr.take().map(|pipe| spawn_io(|| read_all(pipe)));
+
+        let deadline = Instant::now() + spec.timeout;
+        let status = match self.wait_until(&mut child, deadline) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                kill_and_reap(&mut child);
+                return Err(RunError::TimedOut {
+                    program,
+                    timeout: spec.timeout,
+                });
+            }
+            Err(source) => {
+                kill_and_reap(&mut child);
+                return Err(io_err(source));
+            }
+        };
+
+        let timed_out = || RunError::TimedOut {
+            program: program.clone(),
+            timeout: spec.timeout,
+        };
+        if let Some(done) = stdin_done {
+            let written = collect(&done, deadline).ok_or_else(timed_out)?;
+            // A command that exits without reading all its stdin reports that via its status;
+            // a write error only matters when the command claims success.
+            if status.success() {
+                written.map_err(io_err)?;
+            }
+        }
+        let stdout = match stdout {
+            Some(rx) => collect(&rx, deadline)
+                .ok_or_else(timed_out)?
+                .map_err(io_err)?,
+            None => Vec::new(),
+        };
+        let stderr = match stderr {
+            Some(rx) => collect(&rx, deadline)
+                .ok_or_else(timed_out)?
+                .map_err(io_err)?,
+            None => Vec::new(),
+        };
+        Ok(CommandOutput {
+            success: status.success(),
+            stdout,
+            stderr,
+        })
+    }
+}
+
+impl SystemRunner {
+    /// Polls `child` until it exits (`Some`) or `deadline` passes (`None`).
+    fn wait_until(&self, child: &mut Child, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Some(status));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(None);
+            }
+            thread::sleep(self.poll_interval.min(deadline - now));
+        }
+    }
+}
+
+fn read_all(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    pipe.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+/// Runs `job` on a detached thread and returns a channel carrying its result.
+fn spawn_io<T: Send + 'static>(
+    job: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Receiver<io::Result<T>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        // The receiver is gone only if `run` already gave up on this command.
+        let _ = tx.send(job());
+    });
+    rx
+}
+
+/// Waits for a helper thread's result until `deadline`. `None` means it did not finish in time
+/// (e.g. a grandchild process still holds the pipe open).
+fn collect<T>(rx: &Receiver<io::Result<T>>, deadline: Instant) -> Option<io::Result<T>> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    rx.recv_timeout(remaining.max(Duration::from_millis(50)))
+        .ok()
+}
+
+fn kill_and_reap(child: &mut Child) {
+    // Both calls fail only if the child already exited and was reaped, which is the outcome
+    // we want anyway; the caller reports the timeout or I/O error that got us here.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str) -> CommandSpec {
+        CommandSpec::new("sh").arg("-c").arg(script)
+    }
+
+    #[test]
+    fn captures_stdout_stderr_and_exit_status() {
+        let out = SystemRunner::new()
+            .run(&sh("printf out; printf err >&2; exit 3"))
+            .unwrap();
+        assert!(!out.success);
+        assert_eq!(out.stdout_text(), "out");
+        assert_eq!(out.stderr_text(), "err");
+    }
+
+    #[test]
+    fn reports_success_for_zero_exit() {
+        let out = SystemRunner::new().run(&sh("true")).unwrap();
+        assert!(out.success);
+    }
+
+    #[test]
+    fn pipes_stdin_to_the_command() {
+        let spec = CommandSpec::new("cat").stdin(b"hello\r".to_vec());
+        let out = SystemRunner::new().run(&spec).unwrap();
+        assert_eq!(out.stdout, b"hello\r");
+    }
+
+    #[test]
+    fn gives_an_empty_stdin_when_none_is_set() {
+        let out = SystemRunner::new().run(&CommandSpec::new("cat")).unwrap();
+        assert!(out.success);
+        assert!(out.stdout.is_empty());
+    }
+
+    #[test]
+    fn kills_a_command_that_outlives_its_timeout() {
+        let spec = CommandSpec::new("sleep")
+            .arg("30")
+            .timeout(Duration::from_millis(100));
+        let started = Instant::now();
+        let err = SystemRunner::new().run(&spec).unwrap_err();
+        assert!(
+            matches!(err, RunError::TimedOut { ref program, .. } if program == "sleep"),
+            "{err}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn reports_a_missing_program_as_a_spawn_error() {
+        let err = SystemRunner::new()
+            .run(&CommandSpec::new("panoptes-no-such-program"))
+            .unwrap_err();
+        assert!(matches!(err, RunError::Spawn { .. }), "{err}");
+    }
+
+    #[test]
+    fn builder_records_program_args_stdin_and_timeout() {
+        let spec = CommandSpec::new("tmux")
+            .args(["send-keys", "-t"])
+            .arg("%1")
+            .stdin("x")
+            .timeout(Duration::from_secs(1));
+        assert_eq!(spec.argv(), ["tmux", "send-keys", "-t", "%1"]);
+        assert_eq!(spec.stdin.as_deref(), Some(&b"x"[..]));
+        assert_eq!(spec.timeout, Duration::from_secs(1));
+    }
+}

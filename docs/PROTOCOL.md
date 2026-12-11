@@ -1,0 +1,411 @@
+# `panoptes` Integration Protocol (`0.1.0`)
+
+This specification defines the wire contract between `panoptes` and external integrations (`panoptes-dash-protocol`, `PROTOCOL_VERSION = "0.1.0"`).
+
+The one transport is the **stdio JSON-RPC 2.0 plugin protocol**: `panoptes` spawns an external executable and exchanges newline-delimited JSON-RPC 2.0 messages over `stdin`/`stdout`. The same canonical data model is what the CLI prints with `--json` (`list`, `show`, `send`, `start`, `resume`). `panoptes` runs no network server.
+
+For internal system architecture and how components communicate inside `panoptes`, see [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
+---
+
+## 1. Versioning & Compatibility Rules
+
+- **Protocol version**: `"0.1.0"` (`panoptes_dash_protocol::PROTOCOL_VERSION`).
+- **Additive evolution**: within a protocol version, existing serialized field names and meanings are never renamed or removed; new fields are optional (`Option` or `#[serde(default)]`) so older plugins and clients continue to parse.
+- **Forward-compatible enums**: `SessionStatus`, `LinkDirection`, and `MessageRole` are `#[non_exhaustive]`. Any unrecognized wire string decodes to `"unknown"` (`#[serde(other)]`) rather than failing an entire snapshot or transcript.
+- **Breaking changes**: incompatible wire changes bump `PROTOCOL_VERSION` and are documented here.
+
+---
+
+## 2. Canonical Data Model
+
+Every type below is defined in [`crates/panoptes-dash-protocol/src/lib.rs`](../crates/panoptes-dash-protocol/src/lib.rs).
+
+### 2.1 `ProviderManifest`
+
+Identifies an agent provider (returned by `agent.handshake`, and listed in `DashboardState::providers`).
+
+| Field | Type | Required / Default | Description |
+|---|---|---|---|
+| `agent_id` | `string` | Required | Stable provider identifier (e.g. `"opencode"`, `"codex-cli"`). Sessions carry the same `agent_id`. Must be unique: a plugin claiming an id already used by a built-in provider or by an earlier plugin is shut down after its handshake and reported as a startup warning. |
+| `display_name` | `string` | Required | Human-readable agent name shown in the dashboard. |
+| `protocol_version` | `string` | Required | Protocol version spoken by the provider (currently `"0.1.0"`). |
+| `supports_poll` | `bool` | Optional (`true`) | Core may call `agent.list_sessions`, `agent.list_links`, and `agent.get_conversation`. |
+| `supports_push` | `bool` | Optional (`false`) | Provider emits asynchronous push notifications. |
+| `supports_send_message` | `bool` | Optional (`false`) | Provider implements `agent.send_message`. Core never sends messages to a provider that leaves this `false`. |
+| `supports_start_session` | `bool` | Optional (`false`) | Provider implements `agent.start_session`. Dashboard only offers providers with this flag in the `+` "Start New Session" picker. |
+| `supports_resume_session` | `bool` | Optional (`false`) | Provider implements `agent.resume_session`. Dashboard only resumes closed sessions of providers with this flag (`s` on a closed tile, `panoptes resume`). |
+
+### 2.2 `SessionStatus`
+
+Canonical lowercase status strings displayed on tiles and returned by the API.
+
+| Canonical Wire Value | Accepted Deserialization Aliases | `is_open()` | Meaning |
+|---|---|---|---|
+| `"waiting for input"` | `"waiting_for_input"`, `"waiting"` | `true` | Blocked on user confirmation, permission prompt, or input. |
+| `"working"` | `"busy"`, `"running"` | `true` | Actively generating or running tools. |
+| `"idle"` | — | `true` | Open, not currently running a turn. |
+| `"close"` | `"closed"` | `false` | Session has ended. |
+| `"unknown"` | *any unrecognized string* | `true` | Unrecognized status from a newer provider; counts toward `total` only. |
+
+Urgency order: `waiting for input` < `working` < `idle` < `close` < `unknown`.
+
+### 2.3 `SessionSnapshot`
+
+Normalized snapshot of a single coding-agent session. Only `session_id`, `agent_id`, `agent_display_name`, `title`, `status`, and `updated_at_ms` are required on the wire; unset optional fields are omitted when serialized.
+
+| Field | Type | Required / Default | Description |
+|---|---|---|---|
+| `session_id` | `string` | Required | Unique session identifier within its `agent_id`. |
+| `agent_id` | `string` | Required | Owning provider's `agent_id`. |
+| `agent_display_name` | `string` | Required | Human-readable provider name shown on the tile. |
+| `title` | `string` | Required | Short summary of what the session is doing. |
+| `status` | `SessionStatus` | Required | Current canonical status. |
+| `status_detail` | `string?` | Optional (`null`, omitted) | Extra status context (e.g. `"permission prompt"`, `"shell command"`). |
+| `cwd` | `string?` | Optional (`null`, omitted) | Session working directory. |
+| `pid` | `u32?` | Optional (`null`, omitted) | Process ID for display (`null`/omitted when closed). |
+| `started_at_ms` | `u64?` | Optional (`null`, omitted) | Session start timestamp (Unix epoch milliseconds). |
+| `updated_at_ms` | `u64` | Required | Last activity timestamp (Unix epoch milliseconds). On `agent.session_upsert`, `0` is stamped with the engine's current time. |
+| `peer_name` | `string?` | Optional (`null`, omitted) | Handle other sessions use to address this session in peer messages. |
+| `group_id` | `string?` | Optional (`null`, omitted) | Communication cluster ID assigned by the dashboard engine (`"cluster:<agent_id>/<session_id>"`). Overwritten on publish. |
+| `usage` | `SessionUsage?` | Optional (`null`, omitted) | Context size, cumulative token usage, model, and estimated USD cost. |
+| `metadata` | `map<string, any>` | Optional (`{}`, omitted when empty) | Free-form provider-specific fields (e.g. `kind`, `entrypoint`, `version`, `git_branch`). |
+
+### 2.4 `SessionUsage`
+
+| Field | Type | Required / Default | Description |
+|---|---|---|---|
+| `context_tokens` | `u64?` | Optional (`null`, omitted) | Tokens currently occupying the context window. |
+| `context_limit_tokens` | `u64?` | Optional (`null`, omitted) | Context window limit for the active model (e.g. `200000` or `1000000`). |
+| `total_tokens` | `u64` | Required | Total cumulative tokens across the session. |
+| `input_tokens` | `u64` | Optional (`0`) | Cumulative uncached input tokens. |
+| `output_tokens` | `u64` | Optional (`0`) | Cumulative output tokens. |
+| `cache_read_tokens` | `u64` | Optional (`0`) | Cumulative prompt-cache read tokens. |
+| `cache_creation_tokens` | `u64` | Optional (`0`) | Cumulative prompt-cache write tokens. |
+| `cost_usd` | `f64?` | Optional (`null`, omitted) | Estimated session spend in US dollars. |
+| `model` | `string?` | Optional (`null`, omitted) | Model identifier used for the session. |
+
+### 2.5 `SessionEndpoint`, `SessionLink`, and `SessionGroup`
+
+Sessions are always identified globally by a `SessionEndpoint` (`agent_id` + `session_id`), never by `session_id` alone.
+
+- **`SessionEndpoint`**: `{ "agent_id": string, "session_id": string }`
+- **`LinkDirection`**: `"bidirectional"`, `"source_to_target"`, or `"unknown"` (fallback for unrecognized strings; rendered as undirected/bidirectional by the engine).
+- **`SessionLink`**:
+
+| Field | Type | Required / Default | Description |
+|---|---|---|---|
+| `source` | `SessionEndpoint` | Required | Sending (or first-sending) session. |
+| `target` | `SessionEndpoint` | Required | Receiving session. |
+| `direction` | `LinkDirection` | Required | Observed message flow direction. |
+| `message_count` | `usize` | Required | Total messages observed across this pair. |
+| `last_message_summary` | `string?` | Optional (`null`, omitted) | Short summary of the most recent message. |
+| `last_activity_ms` | `u64` | Required | Timestamp of most recent message (Unix epoch ms). |
+
+- **`SessionGroup`** (connected cluster of 2+ linked sessions, computed by the dashboard engine):
+
+| Field | Type | Description |
+|---|---|---|
+| `group_id` | `string` | Stable cluster identifier: `"cluster:<smallest.agent_id>/<smallest.session_id>"`. |
+| `members` | `SessionEndpoint[]` | Cluster members, ordered hub-first (highest degree, open, oldest). |
+| `links` | `SessionLink[]` | Merged links within this cluster. |
+| `last_activity_ms` | `u64` | Most recent `last_activity_ms` among cluster links. |
+
+### 2.6 `DashboardState` & `StatusCounts`
+
+Full snapshot printed by `panoptes list --json` and shown by the TUI.
+
+```json
+{
+  "generated_at_ms": 1796253258000,
+  "sessions": [],
+  "counts": {
+    "total": 0,
+    "waiting_for_input": 0,
+    "working": 0,
+    "idle": 0,
+    "close": 0
+  },
+  "providers": [],
+  "links": [],
+  "groups": []
+}
+```
+
+- `links` and `groups` default to `[]` if omitted on older payloads.
+- `errors` (`string[]`) is omitted when empty; when present, contains one entry per failing provider/poll error or startup warning.
+- `counts.total` counts all sessions including `"unknown"` statuses (which have no dedicated counter field).
+
+### 2.7 `SessionConversation`, `ConversationMessage`, and `MessageRole`
+
+- **`MessageRole`**: `"user"`, `"assistant"`, `"tool"`, `"peer"`, `"system"`, or `"unknown"` (fallback).
+- **`ConversationMessage`**: `{ "role": MessageRole, "content": string, "timestamp_ms"?: u64, "label"?: string }` (`timestamp_ms` and `label` omitted when `null`).
+- **`SessionConversation`**: `{ "agent_id": string, "session_id": string, "messages": ConversationMessage[] }`.
+
+### 2.8 `SendMessageResult`
+
+Returned by `agent.send_message` and printed by `panoptes send --json`:
+
+```json
+{
+  "ok": true,
+  "delivery": "tmux %3"
+}
+```
+
+- `ok` (`bool`): whether delivery succeeded.
+- `delivery` (`string?`, omitted when `null`): human-readable delivery description (or failure reason when `ok` is `false`).
+
+### 2.9 `StartSessionParams` and `StartSessionResult`
+
+Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
+
+- **`StartSessionParams`**:
+
+```json
+{
+  "cwd": "/path/to/repo",
+  "prompt": "Add unit tests for the new endpoint"
+}
+```
+
+  - `cwd` (`string?`, optional, omitted when `null`): working directory for the new session. Must not contain control characters; blank strings normalize to `null` (provider default).
+  - `prompt` (`string?`, optional, omitted when `null`): initial prompt to pass when starting the session. Blank strings normalize to `null`; non-empty prompts are sanitized with the same rules as `agent.send_message` (max `16_000` chars).
+
+- **`StartSessionResult`**:
+
+```json
+{
+  "ok": true,
+  "session_id": "custom-004",
+  "launch": "tmux main:2"
+}
+```
+
+  - `ok` (`bool`): whether launching the session succeeded.
+  - `session_id` (`string?`, omitted when `null`): identifier of the new session if already known at launch time (terminal-spawned built-in sessions omit this and appear on the next poll).
+  - `launch` (`string?`, omitted when `null`): human-readable launch description (or failure reason when `ok` is `false`).
+
+### 2.10 `ResumeSessionParams` and `ResumeSessionResult`
+
+Used by `agent.resume_session` and `panoptes resume` (`--json` prints the result).
+
+- **`ResumeSessionParams`**: `{ "session_id": string }` (required): the closed session to reopen.
+- **`ResumeSessionResult`**:
+
+```json
+{
+  "ok": true,
+  "launch": "iTerm2 tab"
+}
+```
+
+  - `ok` (`bool`): whether the session was reopened.
+  - `launch` (`string?`, omitted when `null`): human-readable launch description (or failure reason when `ok` is `false`).
+
+---
+
+## 3. Stdio JSON-RPC 2.0 Plugin Protocol
+
+### 3.1 Plugin Discovery & Invocation
+
+`panoptes` starts stdio plugins from two sources at launch:
+
+1. **Auto-discovery**: every executable regular file directly inside `<config dir>/panoptes/plugins/` (sorted by path, no directory recursion) is executed **directly** with no shell and no arguments, so paths containing spaces work:
+
+   | Platform | Plugin Directory |
+   |---|---|
+   | macOS | `~/Library/Application Support/panoptes/plugins/` |
+   | Linux | `$XDG_CONFIG_HOME/panoptes/plugins/` (default `~/.config/panoptes/plugins/`) |
+   | Windows | `%APPDATA%\panoptes\plugins\` |
+
+2. **`--plugin <value>`** (repeatable, started after auto-discovered plugins):
+   - If `<value>` names an existing file or contains no whitespace, it is executed directly (looked up on `PATH` if a bare name).
+   - Any other `<value>` containing whitespace is run as a command line via `sh -c "<value>"` (e.g. `--plugin "node ./my-plugin.js --verbose"`).
+
+Plugins that fail to spawn or fail `agent.handshake` produce a startup warning and do not abort `panoptes`.
+
+### 3.2 Transport, Framing & Envelopes
+
+- **Streams**: `stdin` (core → plugin) and `stdout` (plugin → core). The plugin's `stderr` is redirected to `/dev/null` so plugin logs never corrupt TUI raw mode; plugins must log to `stderr` or a file, never `stdout`.
+- **Framing**: UTF-8, newline-delimited JSON (`\n`-terminated, one JSON object per line).
+- **Blank lines & notifications**: blank lines are ignored; JSON-RPC notifications sent to a plugin (messages without `id` and with string `method`) must not be answered. Batch arrays are not supported (`-32600`).
+
+#### Request (`JsonRpcRequest`, Core → Plugin)
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"agent.list_sessions","params":{"recent_hours":24}}
+```
+
+- `id` is an unsigned integer (`u64`), echoed in the plugin's response.
+- `params` is omitted when the method takes no parameters.
+
+#### Response (`JsonRpcResponse`, Plugin → Core)
+
+Success:
+```json
+{"jsonrpc":"2.0","id":1,"result":{"sessions":[]}}
+```
+
+Error (`JsonRpcError` with optional `data`):
+```json
+{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}
+```
+
+- Exactly one of `result` or `error` must be set.
+- `id` is `null` only for `-32700` (Parse error) or `-32600` (Invalid Request) when the request `id` could not be read.
+
+#### Push Notification (`JsonRpcNotificationEnvelope`, Plugin → Core)
+
+```json
+{"jsonrpc":"2.0","method":"agent.session_remove","params":{"agent_id":"my-agent","session_id":"s-1"}}
+```
+
+Notifications carry no `id` and expect no reply.
+
+### 3.3 Plugin Lifecycle & Timeouts
+
+```mermaid
+sequenceDiagram
+    participant Core as "Plugin Host (StdioPluginAdapter)"
+    participant Plug as "Plugin Process (stdin/stdout)"
+
+    Core->>Plug: "spawn process (stderr -> /dev/null)"
+    Core->>Plug: "agent.handshake (id: 1)"
+    Plug-->>Core: "ProviderManifest (within 3s)"
+
+    loop Every poll interval (if supports_poll == true)
+        Core->>Plug: "agent.list_sessions {recent_hours} (800ms timeout)"
+        Plug-->>Core: "{sessions: [...]}"
+        Core->>Plug: "agent.list_links (800ms timeout)"
+        Plug-->>Core: "{links: [...]}"
+    end
+
+    par Async pushes (if supports_push == true)
+        Plug-->>Core: "agent.session_upsert / sessions_snapshot / ..."
+    and On-demand actions
+        Core->>Plug: "agent.get_conversation {session_id} (1.5s timeout)"
+        Plug-->>Core: "{conversation: ...}"
+        Core->>Plug: "agent.send_message {session_id, message} (3s timeout)"
+        Plug-->>Core: "{ok: true, delivery: ...}"
+        Core->>Plug: "agent.start_session {cwd?, prompt?} (5s timeout)"
+        Plug-->>Core: "{ok: true, session_id?: ..., launch?: ...}"
+        Core->>Plug: "agent.resume_session {session_id} (5s timeout)"
+        Plug-->>Core: "{ok: true, launch?: ...}"
+    end
+
+    Core->>Plug: "agent.shutdown (250ms timeout)"
+    Plug-->>Core: "{ok: true}"
+    Note over Plug: "Plugin exits (250ms wait before SIGKILL)"
+```
+
+| Call / Phase | Timeout | Notes |
+|---|---|---|
+| `agent.handshake` | `3 s` | Failure aborts loading that plugin. |
+| `agent.list_sessions` | `800 ms` | Runs sequentially before `agent.list_links` within the engine's `850 ms` per-adapter poll budget. |
+| `agent.list_links` | `800 ms` | Must complete together with `agent.list_sessions` inside `850 ms`. |
+| `agent.get_conversation` | `1500 ms` | On-demand when opening a session detail view, or for `show`. |
+| `agent.send_message` | `3 s` | Only invoked if `supports_send_message` is `true` and the session is verified in the plugin's own poll. |
+| `agent.start_session` | `5 s` | Only invoked if `supports_start_session` is `true`. |
+| `agent.resume_session` | `5 s` | Only invoked if `supports_resume_session` is `true`, for a closed session from the plugin's own poll. |
+| `agent.shutdown` | `250 ms` RPC + `250 ms` exit wait | Process is killed (`SIGKILL`) if it does not exit in time; `kill_on_drop(true)` also cleans up on drop. |
+
+### 3.4 Core → Plugin Request Reference
+
+All method string constants live in `panoptes_dash_protocol::methods`.
+
+| Method | Gated By | Params | Result | If `-32601` (Method not found) |
+|---|---|---|---|---|
+| `agent.handshake` | Always called | None | `ProviderManifest` | Handshake fails; plugin is not registered. |
+| `agent.list_sessions` | `supports_poll` | Optional `{"recent_hours": u64}` (defaults to `0`) | `{"sessions": SessionSnapshot[]}` | Reported as poll error for that tick. |
+| `agent.list_links` | `supports_poll` | None | `{"links": SessionLink[]}` | Treated as no links (`[]`). |
+| `agent.get_conversation` | `supports_poll` | Required `{"session_id": string}` | `{"conversation": SessionConversation}` | Treated as empty transcript. |
+| `agent.send_message` | `supports_send_message` | Required `{"session_id": string, "message": string}` | `SendMessageResult` | Mapped to `SendError::Unsupported`. |
+| `agent.start_session` | `supports_start_session` | Optional `{"cwd"?: string, "prompt"?: string}` | `StartSessionResult` | Mapped to `StartSessionError::Unsupported`. |
+| `agent.resume_session` | `supports_resume_session` | Required `{"session_id": string}` | `ResumeSessionResult` | Mapped to `ResumeSessionError::Unsupported`. |
+| `agent.shutdown` | Always called | None | `{"ok": true}` | Ignored; host still waits `250 ms` then kills process. |
+
+Behavioral rules:
+- **Agent ID enforcement (`agent.list_sessions`)**: sessions with an empty `agent_id` inherit the plugin manifest's `agent_id`. Sessions claiming a different `agent_id` are ignored and reported in `DashboardState::errors`.
+- **Disappeared sessions**: if a `supports_poll` plugin stops returning a previously open session, the engine retains it as `"close"` (`pid = null`, `status_detail = "session closed"`).
+- **Message delivery (`agent.send_message`)**:
+  - Only called for sessions reported by this plugin's own poll (never for pushed-only sessions).
+  - `message` is pre-sanitized by the core (CRLF/CR normalized to `\n`, control characters other than `\n`/`\t` stripped, trailing newlines trimmed, non-blank, max `16_000` characters).
+  - Returning `{"ok": false, "delivery": "..."}` is reported as a delivery failure (`SendError::Delivery`).
+  - The core **never** types into a terminal on a plugin's behalf (it cannot verify a plugin-reported `pid`).
+- **Session launching (`agent.start_session`)**:
+  - Only called when the plugin's manifest sets `supports_start_session: true`.
+  - `cwd` is rejected if it contains control characters; `prompt` (when non-blank) is pre-sanitized by the core with the same rules as `agent.send_message`.
+  - Returning `{"ok": false, "launch": "..."}` is reported as a launch failure (`StartSessionError::Launch`).
+- **Session resuming (`agent.resume_session`)**:
+  - Only called when the plugin's manifest sets `supports_resume_session: true`, and only for a session that this plugin's own poll reported and that is `"close"` there (never for pushed-only sessions, and never for open ones: those are switched to instead).
+  - The plugin should check again that the session can still be resumed (it may have been reopened or deleted since the last poll), then reopen it, typically by running the agent CLI's resume command in a new terminal. Refuse with a JSON-RPC error to explain why it cannot be resumed.
+  - Returning `{"ok": false, "launch": "..."}` or any error other than `-32601` is reported as a resume failure (`ResumeSessionError::Launch`).
+
+### 3.5 Plugin → Core Push Notifications
+
+Notifications (`PluginNotification`) may be emitted asynchronously over `stdout`, wrapped with `"jsonrpc": "2.0"`:
+
+| Method | `params` Payload | Engine Store Effect |
+|---|---|---|
+| `agent.session_upsert` | `{"session": SessionSnapshot}` | Inserts/replaces session in the display view (`updated_at_ms == 0` is stamped with current time). Polls omitting it do not close it unless a later poll observes it. Never enters `verified` send or resume targets. |
+| `agent.session_remove` | `{"agent_id": string, "session_id": string}` | Marks matching session `"close"` and clears `pid`. No-op if unknown. |
+| `agent.sessions_snapshot` | `{"agent_id": string, "sessions": SessionSnapshot[]}` | Fills empty `agent_id` fields, upserts listed sessions, and marks any omitted open session of that `agent_id` as `"close"`. |
+| `agent.links_snapshot` | `{"agent_id": string, "links": SessionLink[]}` | Replaces all pushed links for `agent_id`. |
+| `agent.conversation_snapshot` | `{"conversation": SessionConversation}` | Stores transcript in `PushedConversations` cache (used when `supports_poll == false` or polled transcript is empty). |
+
+Any notification targeting a session the user dismissed (`d` in the TUI) is ignored for the rest of the run.
+
+### 3.6 Error Codes & Host Resilience
+
+Standard JSON-RPC 2.0 error codes (`panoptes_dash_protocol::error_codes`):
+
+| Code | Constant | Meaning |
+|---|---|---|
+| `-32700` | `PARSE_ERROR` | Line is not valid UTF-8 or not valid JSON (`"id": null`). |
+| `-32600` | `INVALID_REQUEST` | Not a valid JSON-RPC 2.0 request object (`"id": null` if `id` is unreadable). |
+| `-32601` | `METHOD_NOT_FOUND` | Method not implemented (core treats optional methods as feature disabled). |
+| `-32602` | `INVALID_PARAMS` | Missing or malformed `params`. |
+| `-32603` | `INTERNAL_ERROR` | Internal plugin error (e.g. failed to encode response). |
+| `-32000`…`-32099` | `SERVER_ERROR` (`-32000`) | Implementation-defined plugin handler failure. |
+
+Host behavior on plugin output:
+- **Malformed lines**: non-UTF-8, non-JSON, invalid response objects, or unknown notifications written to `stdout` are logged at `warn` level and skipped without crashing the plugin.
+- **Late replies**: responses arriving after their call's timeout are dropped.
+- **Backpressure**: notifications go through a bounded channel (`INGEST_CAPACITY = 1024`). When full, `RpcClient` pauses reading `stdout` until the engine drains room (notifications are never dropped, and the engine continues draining `ingest_rx` during polls so replies are not deadlocked).
+- **EOF**: when the plugin closes `stdout`, all waiting calls immediately fail with `TransportError::Closed`.
+
+### 3.7 Implementing a Plugin
+
+For a complete, step-by-step implementation playbook covering discovery, protocol mapping, templates, testing, and verification, follow [`recipes/new-protocol-implementation.md`](recipes/new-protocol-implementation.md).
+
+#### Rust SDK (`panoptes_dash_protocol::sdk`)
+
+1. Implement `PluginHandler` — only `manifest` and `list_sessions` are required; `list_links`, `get_conversation`, `send_message`, `start_session`, `resume_session`, and `on_shutdown` have default implementations.
+2. Start the stdio loop with `panoptes_dash_protocol::sdk::run_stdio_plugin(handler)`.
+3. For background pushes, obtain a `NotificationEmitter` via `stdout_emitter()` (shares the same `Mutex` writer lock as replies, so lines never interleave).
+4. Unit-test handlers with `sdk::handle_request(&mut handler, request)` or `sdk::run_plugin(handler, reader, &emitter)`.
+
+See the complete reference implementation in [`crates/panoptes-dash-protocol/examples/mock_custom_agent.rs`](../crates/panoptes-dash-protocol/examples/mock_custom_agent.rs).
+
+#### Non-Rust Plugins
+
+Any executable (Python, Node.js, Go, shell) can speak the protocol directly:
+
+1. Read `stdin` line by line (UTF-8).
+2. Answer `agent.handshake` immediately with `ProviderManifest`.
+3. Flush `stdout` after every JSON line (`\n`-terminated); never buffer `stdout` or write debug logs to `stdout` (write logs to `stderr` or a file).
+4. Keep `agent.list_sessions` + `agent.list_links` combined well under `800 ms` (or set `"supports_poll": false` and `"supports_push": true` if purely push-driven).
+5. On `agent.shutdown`, reply `{"jsonrpc":"2.0","id":<id>,"result":{"ok":true}}` and exit `0`; also exit cleanly on `stdin` EOF.
+
+Minimal wire exchange:
+
+```json
+<- {"jsonrpc":"2.0","id":1,"method":"agent.handshake"}
+-> {"jsonrpc":"2.0","id":1,"result":{"agent_id":"my-agent","display_name":"My Agent","protocol_version":"0.1.0","supports_poll":true,"supports_push":true,"supports_send_message":false,"supports_start_session":false,"supports_resume_session":false}}
+<- {"jsonrpc":"2.0","id":2,"method":"agent.list_sessions","params":{"recent_hours":24}}
+-> {"jsonrpc":"2.0","id":2,"result":{"sessions":[{"session_id":"s-1","agent_id":"my-agent","agent_display_name":"My Agent","title":"Refactor auth","status":"working","updated_at_ms":1796253258000}]}}
+-> {"jsonrpc":"2.0","method":"agent.session_upsert","params":{"session":{"session_id":"s-1","agent_id":"my-agent","agent_display_name":"My Agent","title":"Refactor auth","status":"idle","updated_at_ms":1796253260000}}}
+<- {"jsonrpc":"2.0","id":3,"method":"agent.shutdown"}
+-> {"jsonrpc":"2.0","id":3,"result":{"ok":true}}
+```

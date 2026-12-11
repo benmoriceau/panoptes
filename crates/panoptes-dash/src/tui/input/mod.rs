@@ -1,0 +1,96 @@
+//! Key and paste handling. Each interactive component owns
+//! `handle_key(&mut self, KeyEvent) -> Option<Action>`: it resolves the key against its
+//! [`keymap`](super::keymap) table, applies purely local changes itself (editing text, moving
+//! a highlight, scrolling), and returns an [`Action`] for anything the app must decide.
+
+mod assign_tab_group;
+mod composer;
+mod confirm_delete;
+mod dashboard;
+mod detail;
+mod new_session;
+mod new_tab_group;
+
+use super::action::Action;
+use super::app::App;
+use super::keymap::{GLOBAL, resolve};
+use super::state::Modal;
+use crossterm::event::KeyEvent;
+
+impl App {
+    /// Routes a key to the focused component: `Ctrl+C` quits from anywhere; otherwise the
+    /// open dialog or detail view gets it, or else the tile grid.
+    pub fn key_action(&mut self, key: KeyEvent) -> Option<Action> {
+        if resolve(GLOBAL, &key).is_some() {
+            return Some(Action::Quit);
+        }
+        match &mut self.modal {
+            Modal::None => dashboard::handle_key(key),
+            Modal::NewSession(dialog) => dialog.handle_key(key),
+            Modal::NewTabGroup(dialog) => dialog.handle_key(key),
+            Modal::AssignTabGroup(picker) => picker.handle_key(key),
+            Modal::ConfirmDelete(confirm) => confirm.handle_key(key),
+            Modal::Detail(detail) => detail.handle_key(key),
+        }
+    }
+
+    /// Inserts pasted text into the focused text input (the tab group name, the new-session
+    /// dialog, or the message composer); ignored when no text input has the focus.
+    pub fn paste(&mut self, text: &str) {
+        match &mut self.modal {
+            Modal::NewSession(dialog) => dialog.paste(text),
+            Modal::NewTabGroup(dialog) => dialog.paste(text),
+            Modal::Detail(detail) => {
+                if let Some(composer) = detail.composer.as_mut() {
+                    composer.paste(text);
+                }
+            }
+            Modal::None | Modal::AssignTabGroup(_) | Modal::ConfirmDelete(_) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tui::action::Effect;
+    use crate::tui::state::{ConfirmDeleteState, Modal};
+    use crate::tui::test_support::{WORKING_ID, sample_sessions};
+    use crate::tui::test_support::{app, ctrl, key, open_detail, press, select};
+    use crossterm::event::KeyCode;
+
+    #[test]
+    fn ctrl_c_quits_from_the_grid() {
+        assert_eq!(press(&mut app(), ctrl('c')), [Effect::Quit]);
+    }
+
+    #[test]
+    fn ctrl_c_quits_even_with_a_dialog_open() {
+        let mut app = app();
+        app.modal = Modal::ConfirmDelete(Box::new(ConfirmDeleteState {
+            session: sample_sessions()[1].clone(),
+        }));
+        assert_eq!(press(&mut app, ctrl('c')), [Effect::Quit]);
+    }
+
+    #[test]
+    fn open_dialog_blocks_grid_navigation() {
+        let mut app = app();
+        select(&mut app, 1);
+        app.modal = Modal::ConfirmDelete(Box::new(ConfirmDeleteState {
+            session: sample_sessions()[1].clone(),
+        }));
+        press(&mut app, key(KeyCode::Right));
+        assert_eq!(app.selection.index(), 1);
+        assert!(matches!(app.modal, Modal::ConfirmDelete(_)));
+    }
+
+    #[test]
+    fn paste_without_a_text_input_is_ignored() {
+        let mut app = app();
+        app.paste("hello");
+        assert!(matches!(app.modal, Modal::None));
+        open_detail(&mut app, WORKING_ID);
+        app.paste("hello");
+        assert!(app.modal.detail().unwrap().composer.is_none());
+    }
+}

@@ -1,0 +1,449 @@
+//! The adapter's synchronous core: the cache, every file-system operation, verified message
+//! delivery, and launching new or resumed `claude` sessions. Everything here blocks, and runs
+//! on Tokio's blocking pool (see `ClaudeAdapter`).
+
+use super::AGENT_ID;
+use super::conversation::ConversationState;
+use super::discovery::{
+    PidSessionRecord, find_transcript_for_cwd, list_project_transcripts, read_pid_records,
+    transcript_session_id,
+};
+use super::model_catalog::ModelCatalog;
+use super::peers::{KnownPeerAliases, PeerSession, compute_links};
+use super::process_start::process_start_ms;
+use super::resume::{resume_args, verify_resume_target};
+use super::send::verify_send_target;
+use super::snapshot::{ClosedSession, LiveSession, SessionSet};
+use super::transcript::TranscriptMetadata;
+use panoptes_dash_core::adapter::{AdapterError, AdapterResult, PollContext};
+use panoptes_dash_core::clock::{Clock, SystemClock};
+use panoptes_dash_core::error::{ResumeSessionError, SendError, StartSessionError};
+use panoptes_dash_core::provider_support::jsonl::{IncrementalFile, modified_ms, refresh_cached};
+use panoptes_dash_core::provider_support::process::is_process_alive;
+use panoptes_dash_core::provider_support::{
+    Deliver, Launch, lock_cache_or_reset, resolve_launch_cwd, system_deliver, system_launch,
+};
+use panoptes_dash_core::terminal::{CommandRunner, LaunchCommand, SanitizedMessage, SystemRunner};
+use panoptes_dash_protocol::{
+    ResumeSessionResult, SendMessageResult, SessionConversation, SessionLink, SessionSnapshot,
+    StartSessionParams, StartSessionResult,
+};
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const MS_PER_HOUR: u64 = 3_600_000;
+
+/// The provider's links to the outside world, replaced by fakes in tests.
+pub(super) struct ClaudeEnv {
+    /// Types a verified message into its session's terminal.
+    pub deliver: Deliver,
+    /// Launches an interactive `claude` CLI session, new or resumed, in a terminal.
+    pub launch: Launch,
+    /// Runs `ps` to learn when a process started.
+    pub runner: Arc<dyn CommandRunner>,
+    /// The current time.
+    pub clock: Arc<dyn Clock>,
+}
+
+impl ClaudeEnv {
+    /// Real terminals, real `ps`, the wall clock.
+    pub fn system() -> Self {
+        Self {
+            deliver: system_deliver(),
+            launch: system_launch(),
+            runner: Arc::new(SystemRunner::new()),
+            clock: Arc::new(SystemClock),
+        }
+    }
+}
+
+/// Shared state behind `ClaudeAdapter`.
+pub(super) struct ClaudeState {
+    claude_dir: PathBuf,
+    cache: Mutex<ClaudeCache>,
+    env: ClaudeEnv,
+}
+
+/// Parsed state kept between polls.
+#[derive(Default)]
+pub(super) struct ClaudeCache {
+    /// Session metadata per transcript file.
+    transcripts: HashMap<PathBuf, IncrementalFile<TranscriptMetadata>>,
+    /// Conversation per transcript file, built on demand for the detail view.
+    conversations: HashMap<PathBuf, IncrementalFile<ConversationState>>,
+    /// Transcript path per session id.
+    session_paths: HashMap<String, PathBuf>,
+    /// Peer identities per session id, kept after the session's pid file is deleted.
+    peer_aliases: HashMap<String, KnownPeerAliases>,
+    /// Loaded on first poll.
+    catalog: Option<ModelCatalog>,
+}
+
+impl ClaudeState {
+    pub fn new(claude_dir: PathBuf, env: ClaudeEnv) -> Self {
+        Self {
+            claude_dir,
+            cache: Mutex::new(ClaudeCache::default()),
+            env,
+        }
+    }
+
+    /// The current time, in ms since the Unix epoch.
+    pub fn now_ms(&self) -> u64 {
+        self.env.clock.now_ms()
+    }
+
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.claude_dir.join("sessions")
+    }
+
+    fn projects_dir(&self) -> PathBuf {
+        self.claude_dir.join("projects")
+    }
+
+    /// Locks the cache. A panic while it was held leaves it possibly inconsistent, so it is
+    /// rebuilt from disk rather than reused (or failing every later call).
+    pub fn lock_cache(&self) -> MutexGuard<'_, ClaudeCache> {
+        lock_cache_or_reset(&self.cache, "Claude")
+    }
+
+    /// Lists live sessions (from pid files) and, if `ctx.recent_hours > 0`, sessions closed
+    /// within that window (from transcripts modified since). `now_ms` is the current time.
+    pub fn poll_sessions(
+        &self,
+        ctx: PollContext,
+        now_ms: u64,
+    ) -> AdapterResult<Vec<SessionSnapshot>> {
+        let projects_dir = self.projects_dir();
+        let sessions_dir = self.sessions_dir();
+        let project_files = list_project_transcripts(&projects_dir)
+            .map_err(|err| cannot_list(&projects_dir, err))?;
+        let records =
+            read_pid_records(&sessions_dir).map_err(|err| cannot_list(&sessions_dir, err))?;
+
+        let mut guard = self.lock_cache();
+        let ClaudeCache {
+            transcripts,
+            session_paths,
+            peer_aliases,
+            catalog,
+            ..
+        } = &mut *guard;
+        for path in &project_files {
+            if let Some(session_id) = transcript_session_id(path) {
+                session_paths
+                    .entry(session_id.to_string())
+                    .or_insert_with(|| path.clone());
+            }
+        }
+        let mut pass = PollPass {
+            projects_dir: &projects_dir,
+            transcripts,
+            session_paths,
+            peer_aliases,
+            catalog: catalog.get_or_insert_with(|| ModelCatalog::load(&self.claude_dir)),
+            now_ms,
+        };
+
+        let mut found = SessionSet::default();
+        for record in &records {
+            found.offer(pass.live_session(record));
+        }
+        if ctx.recent_hours > 0 {
+            let cutoff_ms = now_ms.saturating_sub(ctx.recent_hours.saturating_mul(MS_PER_HOUR));
+            for path in &project_files {
+                if let Some(snapshot) = pass.closed_session(path, cutoff_ms, &found) {
+                    found.offer(snapshot);
+                }
+            }
+        }
+        Ok(found.into_snapshots())
+    }
+
+    /// Detects peer-messaging links between `sessions`.
+    pub fn poll_links(&self, sessions: &[SessionSnapshot]) -> Vec<SessionLink> {
+        let mut guard = self.lock_cache();
+        let ClaudeCache {
+            transcripts,
+            session_paths,
+            peer_aliases,
+            ..
+        } = &mut *guard;
+        // Bring every listed session's transcript up to date, then read them all together.
+        for session in sessions {
+            if let Some(path) = session_paths.get(&session.session_id) {
+                // Failures are logged by `refresh_cached` and leave no cache entry, so the
+                // session simply contributes no peer activity below.
+                refresh_cached(transcripts, path, "Claude");
+            }
+        }
+        let peers: Vec<PeerSession<'_>> = sessions
+            .iter()
+            .map(|session| PeerSession {
+                session_id: &session.session_id,
+                peer_name: session.peer_name.as_deref(),
+                pid: session.pid,
+                known: peer_aliases.get(&session.session_id),
+                activity: session_paths
+                    .get(&session.session_id)
+                    .and_then(|path| transcripts.get(path))
+                    .map(|file| &file.state().peers),
+            })
+            .collect();
+        compute_links(&peers)
+    }
+
+    /// The conversation of `session_id`; empty when its transcript cannot be found.
+    pub fn conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
+        let empty = || SessionConversation {
+            agent_id: AGENT_ID.to_string(),
+            session_id: session_id.to_string(),
+            messages: Vec::new(),
+        };
+        let Some(path) = self.find_transcript(session_id)? else {
+            return Ok(empty());
+        };
+
+        let mut cache = self.lock_cache();
+        let file = cache.conversations.entry(path.clone()).or_default();
+        let read = file.refresh(&path).map(|state| state.messages.clone());
+        match read {
+            Ok(messages) => Ok(SessionConversation {
+                messages,
+                ..empty()
+            }),
+            Err(err) => {
+                // Never reuse a partially applied read.
+                cache.conversations.remove(&path);
+                if err.kind() == io::ErrorKind::NotFound {
+                    Ok(empty())
+                } else {
+                    Err(AdapterError::io(
+                        format!("cannot read {}", path.display()),
+                        err,
+                    ))
+                }
+            }
+        }
+    }
+
+    /// The transcript of `session_id`: the indexed path if it still exists, else a rescan.
+    fn find_transcript(&self, session_id: &str) -> AdapterResult<Option<PathBuf>> {
+        let indexed = self.lock_cache().session_paths.get(session_id).cloned();
+        if let Some(path) = indexed.filter(|path| path.is_file()) {
+            return Ok(Some(path));
+        }
+        let projects_dir = self.projects_dir();
+        let files = list_project_transcripts(&projects_dir)
+            .map_err(|err| cannot_list(&projects_dir, err))?;
+        let found = files
+            .iter()
+            .find(|path| transcript_session_id(path) == Some(session_id))
+            .cloned();
+        let mut cache = self.lock_cache();
+        for path in files {
+            if let Some(id) = transcript_session_id(&path) {
+                let id = id.to_string();
+                cache.session_paths.entry(id).or_insert(path);
+            }
+        }
+        if let Some(path) = &found {
+            cache
+                .session_paths
+                .insert(session_id.to_string(), path.clone());
+        }
+        Ok(found)
+    }
+
+    /// Verifies `session` against its pid file (and its process's start time), then types
+    /// `message` into its terminal.
+    pub fn send(
+        &self,
+        session: &SessionSnapshot,
+        message: &SanitizedMessage,
+    ) -> Result<SendMessageResult, SendError> {
+        let process_start = |pid| process_start_ms(&*self.env.runner, pid, self.now_ms());
+        let target = verify_send_target(&self.sessions_dir(), session, &process_start)?;
+        (self.env.deliver)(&target, message)
+    }
+
+    /// Launches a new interactive `claude` session in a terminal window/tab.
+    pub fn start_session(
+        &self,
+        params: &StartSessionParams,
+    ) -> Result<StartSessionResult, StartSessionError> {
+        let cwd = resolve_launch_cwd(params.cwd.as_deref(), dirs::home_dir().as_deref(), None)?;
+        let args = match params
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(prompt) if prompt.starts_with('-') => vec!["--".to_string(), prompt.to_string()],
+            Some(prompt) => vec![prompt.to_string()],
+            None => Vec::new(),
+        };
+        let cmd = LaunchCommand {
+            program: "claude".to_string(),
+            args,
+            cwd,
+        };
+        let launch = (self.env.launch)(&cmd)?;
+        Ok(StartSessionResult {
+            ok: true,
+            session_id: None,
+            launch: Some(launch),
+        })
+    }
+
+    /// Re-verifies on disk that `session` is closed and resumable, then runs
+    /// `claude --resume=<id>` in a terminal window/tab, in the directory Claude Code filed the
+    /// session under. Refusals are typed [`ResumeSessionError`]s.
+    pub fn resume_session(&self, session: &SessionSnapshot) -> AdapterResult<ResumeSessionResult> {
+        let dir =
+            verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))?;
+        let cwd = resolve_launch_cwd(Some(&dir), dirs::home_dir().as_deref(), None)
+            .map_err(ResumeSessionError::from)?;
+        let cmd = LaunchCommand {
+            program: "claude".to_string(),
+            args: resume_args(&session.session_id),
+            cwd,
+        };
+        let launch = (self.env.launch)(&cmd).map_err(ResumeSessionError::from)?;
+        Ok(ResumeSessionResult {
+            ok: true,
+            launch: Some(launch),
+        })
+    }
+}
+
+/// The error for a directory that could not be listed.
+fn cannot_list(dir: &Path, err: io::Error) -> AdapterError {
+    AdapterError::io(format!("cannot list {}", dir.display()), err)
+}
+
+/// One poll's view of the cache, borrowed field by field.
+struct PollPass<'a> {
+    projects_dir: &'a Path,
+    transcripts: &'a mut HashMap<PathBuf, IncrementalFile<TranscriptMetadata>>,
+    session_paths: &'a mut HashMap<String, PathBuf>,
+    peer_aliases: &'a mut HashMap<String, KnownPeerAliases>,
+    catalog: &'a ModelCatalog,
+    now_ms: u64,
+}
+
+impl PollPass<'_> {
+    /// Snapshot of a session that has a pid file.
+    fn live_session(&mut self, record: &PidSessionRecord) -> SessionSnapshot {
+        let alive = is_process_alive(record.pid);
+        remember_record(
+            self.peer_aliases
+                .entry(record.session_id.clone())
+                .or_default(),
+            record,
+        );
+        let path = self.transcript_path(record);
+        let transcript = path
+            .as_deref()
+            .and_then(|path| refresh_cached(self.transcripts, path, "Claude"));
+        let snapshot = LiveSession {
+            record,
+            alive,
+            transcript,
+        }
+        .snapshot(self.catalog, self.now_ms);
+        remember_peer_name(self.peer_aliases, &snapshot);
+        snapshot
+    }
+
+    /// Snapshot of the closed session in transcript `path`, unless it was modified before
+    /// `cutoff_ms`, is already listed, or has no conversation.
+    fn closed_session(
+        &mut self,
+        path: &Path,
+        cutoff_ms: u64,
+        found: &SessionSet,
+    ) -> Option<SessionSnapshot> {
+        let mtime_ms = match fs::metadata(path) {
+            Ok(meta) => modified_ms(&meta),
+            Err(err) => {
+                // Deleted since it was listed: nothing to show.
+                tracing::debug!(path = %path.display(), %err, "skipping transcript");
+                return None;
+            }
+        };
+        let stem = transcript_session_id(path);
+        if mtime_ms < cutoff_ms || stem.is_some_and(|id| found.contains(id)) {
+            return None;
+        }
+        let transcript = refresh_cached(self.transcripts, path, "Claude")?;
+        let session_id = transcript
+            .session_id
+            .clone()
+            .or_else(|| stem.map(str::to_string))
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        if found.contains(&session_id) || !transcript.titles.has_conversation() {
+            return None;
+        }
+        let known_peer_name = self
+            .peer_aliases
+            .get(&session_id)
+            .and_then(|known| known.peer_name.clone());
+        let snapshot = ClosedSession {
+            session_id,
+            transcript,
+            known_peer_name,
+            mtime_ms,
+        }
+        .snapshot(self.catalog);
+        remember_peer_name(self.peer_aliases, &snapshot);
+        Some(snapshot)
+    }
+
+    /// The session's transcript: indexed by session id, else where Claude Code writes it
+    /// for the session's working directory.
+    fn transcript_path(&mut self, record: &PidSessionRecord) -> Option<PathBuf> {
+        let path = self
+            .session_paths
+            .get(&record.session_id)
+            .cloned()
+            .or_else(|| {
+                find_transcript_for_cwd(
+                    self.projects_dir,
+                    record.cwd.as_deref(),
+                    &record.session_id,
+                )
+            })?;
+        self.session_paths
+            .insert(record.session_id.clone(), path.clone());
+        Some(path)
+    }
+}
+
+/// Remembers a pid file's name, socket and pid for link detection after it is deleted.
+fn remember_record(known: &mut KnownPeerAliases, record: &PidSessionRecord) {
+    if record.name.is_some() {
+        known.peer_name.clone_from(&record.name);
+    }
+    if record.messaging_socket_path.is_some() {
+        known.socket_path.clone_from(&record.messaging_socket_path);
+    }
+    known.pid = Some(record.pid);
+}
+
+/// Remembers the snapshot's peer name unless one is already known.
+fn remember_peer_name(
+    peer_aliases: &mut HashMap<String, KnownPeerAliases>,
+    snapshot: &SessionSnapshot,
+) {
+    if let Some(name) = &snapshot.peer_name {
+        peer_aliases
+            .entry(snapshot.session_id.clone())
+            .or_default()
+            .peer_name
+            .get_or_insert_with(|| name.clone());
+    }
+}
