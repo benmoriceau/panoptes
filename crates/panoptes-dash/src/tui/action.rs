@@ -1,0 +1,261 @@
+//! The messages of the Elm-style loop:
+//!
+//! - an [`AppEvent`] is something that happened (a key, a dashboard update, a tick, the result
+//!   of an effect);
+//! - an [`Action`] is what the user asked for, produced by the focused component's
+//!   `handle_key`;
+//! - an [`Effect`] is I/O that [`App::update`](super::app::App::update) asks the event loop to
+//!   perform. Its outcome comes back as an [`AppEvent`].
+
+use super::layout::navigation::SpatialDir;
+use super::state::LoadTicket;
+use crate::tab_groups::TabGroupStore;
+use crossterm::event::{Event, KeyEvent, KeyEventKind};
+use panoptes_dash_protocol::{
+    DashboardState, ResumeSessionResult, SessionConversation, SessionEndpoint, SessionSnapshot,
+    StartSessionParams, StartSessionResult,
+};
+use std::time::Duration;
+
+/// A user intent, produced by a component's `handle_key`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Leave the dashboard.
+    Quit,
+    /// Move the selection to the nearest tile in a direction.
+    MoveSelection(SpatialDir),
+    /// Previous tab.
+    PrevTab,
+    /// Next tab.
+    NextTab,
+    /// Jump to the tab with this one-based number.
+    JumpToTab(usize),
+    /// Show or hide closed sessions.
+    ToggleClosed,
+    /// Cycle the status filter.
+    CycleFilter,
+    /// Toggle stable/priority sort.
+    ToggleSort,
+    /// Advance the animation frame.
+    Refresh,
+    /// Open the selected session's conversation.
+    OpenDetail,
+    /// Open the selected session's conversation with the message composer.
+    ComposeToSelected,
+    /// Focus the terminal of the selected session, or resume it if it is closed.
+    SwitchToSelected,
+    /// Ask to remove the selected session from the dashboard.
+    RequestDelete,
+    /// Open the "new tab group" dialog.
+    OpenNewTabGroup,
+    /// Open the "start new session" dialog.
+    OpenNewSession,
+    /// Launch the session configured in the "start new session" dialog.
+    SubmitNewSession,
+    /// Open the "assign to tab group" picker on the selected tile.
+    OpenAssignTabGroup,
+    /// Close the open dialog or detail view.
+    CloseModal,
+    /// Remove the session of the delete confirmation.
+    ConfirmDelete,
+    /// Create the tab group named in the "new tab group" dialog.
+    SubmitNewTabGroup,
+    /// From the picker: open the "new tab group" dialog, assigning the picker's tile.
+    NewTabGroupForTarget,
+    /// From the picker: assign its tile to a tab group, or unassign it (`None`).
+    AssignTabGroup(Option<String>),
+    /// From the picker: delete a tab group.
+    DeleteTabGroup(String),
+    /// Show or hide tool calls in the detail view.
+    ToggleTools,
+    /// Open the composer of the detail view.
+    OpenComposer,
+    /// Close the composer, keeping the detail view open.
+    CloseComposer,
+    /// Send the composer's message to the detail view's session.
+    SubmitMessage,
+    /// Focus the terminal of this session, or resume it if it is closed.
+    SwitchTo(SessionEndpoint),
+}
+
+/// I/O requested by [`App::update`](super::app::App::update), performed by the event loop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// Stop the event loop.
+    Quit,
+    /// Bring `session`'s terminal to the front; answers [`AppEvent::SwitchDone`].
+    SwitchSession {
+        /// The session (its PID locates the terminal).
+        session: Box<SessionSnapshot>,
+        /// Short label for notices.
+        label: String,
+    },
+    /// Hide a session for the rest of this run; answers [`AppEvent::DismissDone`].
+    DismissSession {
+        /// The session.
+        endpoint: SessionEndpoint,
+        /// Short label for notices.
+        label: String,
+    },
+    /// Load a conversation after `delay`; answers [`AppEvent::ConversationLoaded`].
+    LoadConversation {
+        /// Whose conversation.
+        target: SessionEndpoint,
+        /// Identifies the answer.
+        ticket: LoadTicket,
+        /// Wait this long first (zero: load now).
+        delay: Duration,
+    },
+    /// Type a sanitized message into a session's terminal; answers [`AppEvent::MessageSent`].
+    SendMessage {
+        /// Recipient.
+        target: SessionEndpoint,
+        /// Short label for notices.
+        label: String,
+        /// Sanitized message text.
+        message: String,
+    },
+    /// Reopen a closed session through its provider; answers [`AppEvent::SessionResumed`].
+    ResumeSession {
+        /// The closed session.
+        target: SessionEndpoint,
+        /// Short label for notices.
+        label: String,
+    },
+    /// Launch a new coding-agent session through a provider; answers [`AppEvent::SessionStarted`].
+    StartSession {
+        /// Target provider `agent_id`.
+        agent_id: String,
+        /// Human-readable provider name for notices.
+        display_name: String,
+        /// Validated launch parameters.
+        params: StartSessionParams,
+    },
+    /// Write the tab groups to disk; answers [`AppEvent::TabGroupsSaved`] (saves run in order,
+    /// and a save is skipped when a newer one is already waiting).
+    SaveTabGroups(TabGroupStore),
+}
+
+/// Something that happened: input, a dashboard update, the animation tick, or the result of
+/// an [`Effect`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppEvent {
+    /// A key press.
+    Key(KeyEvent),
+    /// Bracketed-paste text.
+    Paste(String),
+    /// The terminal was resized (the next frame is laid out for the new size).
+    Resize,
+    /// The engine published a new dashboard state.
+    StateUpdated(DashboardState),
+    /// Animation tick: spinner frame, notice expiry.
+    Tick,
+    /// [`Effect::SwitchSession`] finished: what was focused, or why it failed.
+    SwitchDone {
+        /// Short label of the session.
+        label: String,
+        /// Description of the focused terminal, or the error.
+        result: Result<String, String>,
+    },
+    /// [`Effect::DismissSession`] finished.
+    DismissDone {
+        /// Short label of the session.
+        label: String,
+        /// The error, if the engine could not be told.
+        result: Result<(), String>,
+    },
+    /// [`Effect::LoadConversation`] finished.
+    ConversationLoaded {
+        /// Whose conversation.
+        target: SessionEndpoint,
+        /// The ticket of the request.
+        ticket: LoadTicket,
+        /// The conversation, or the error.
+        result: Result<SessionConversation, String>,
+    },
+    /// [`Effect::SendMessage`] finished.
+    MessageSent {
+        /// Recipient.
+        target: SessionEndpoint,
+        /// Short label of the recipient.
+        label: String,
+        /// How the message was delivered (e.g. `tmux %3`), or the error.
+        result: Result<Option<String>, String>,
+    },
+    /// [`Effect::ResumeSession`] finished.
+    SessionResumed {
+        /// Short label of the session.
+        label: String,
+        /// The launch outcome, or the error.
+        result: Result<ResumeSessionResult, String>,
+    },
+    /// [`Effect::StartSession`] finished.
+    SessionStarted {
+        /// Human-readable provider name.
+        display_name: String,
+        /// The launch outcome, or the error.
+        result: Result<StartSessionResult, String>,
+    },
+    /// [`Effect::SaveTabGroups`] finished.
+    TabGroupsSaved(Result<(), String>),
+}
+
+impl AppEvent {
+    /// The event for a terminal event, if the dashboard reacts to it (key releases reported by
+    /// some terminals, focus changes and mouse events are ignored).
+    pub fn from_terminal(event: Event) -> Option<Self> {
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => Some(AppEvent::Key(key)),
+            Event::Paste(text) => Some(AppEvent::Paste(text)),
+            Event::Resize(..) => Some(AppEvent::Resize),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEventState, KeyModifiers};
+
+    #[test]
+    fn terminal_key_presses_paste_and_resize_become_events() {
+        let press = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+        assert_eq!(
+            AppEvent::from_terminal(Event::Key(press)),
+            Some(AppEvent::Key(press))
+        );
+        assert_eq!(
+            AppEvent::from_terminal(Event::Paste("x".into())),
+            Some(AppEvent::Paste("x".into()))
+        );
+        assert_eq!(
+            AppEvent::from_terminal(Event::Resize(80, 24)),
+            Some(AppEvent::Resize)
+        );
+    }
+
+    #[test]
+    fn key_releases_and_focus_changes_are_ignored() {
+        let release = KeyEvent {
+            code: KeyCode::Char('q'),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Release,
+            state: KeyEventState::NONE,
+        };
+        assert_eq!(AppEvent::from_terminal(Event::Key(release)), None);
+        assert_eq!(AppEvent::from_terminal(Event::FocusGained), None);
+    }
+
+    #[test]
+    fn key_repeats_count_as_presses() {
+        let repeat = KeyEvent {
+            kind: KeyEventKind::Repeat,
+            ..KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)
+        };
+        assert_eq!(
+            AppEvent::from_terminal(Event::Key(repeat)),
+            Some(AppEvent::Key(repeat))
+        );
+    }
+}

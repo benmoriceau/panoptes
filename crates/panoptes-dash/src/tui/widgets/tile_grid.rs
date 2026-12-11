@@ -1,0 +1,199 @@
+//! The scrollable grid of session tiles and cluster frames.
+
+use super::cluster_frame::ClusterFrame;
+use super::new_session_tile::NewSessionTile;
+use super::session_tile::{SessionTile, tab_group_badge};
+use crate::tab_groups::TabGroupStore;
+use crate::tui::layout::scene::{DashboardScene, SceneBand, SceneCell};
+use crate::tui::peers::{direct_peers, peer_labels};
+use crate::tui::theme::Theme;
+use panoptes_dash_protocol::{ProviderManifest, SessionLink, SessionSnapshot};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::widgets::Widget;
+
+/// Renders a laid-out [`DashboardScene`] onto an off-screen canvas and shows the window
+/// starting at `scroll_y`.
+#[derive(Debug, Clone, Copy)]
+pub struct TileGrid<'a> {
+    /// Layout of the tiles (computed by the layout step for this width).
+    pub scene: &'a DashboardScene,
+    /// Visible sessions, indexed like the scene's tiles.
+    pub sessions: &'a [SessionSnapshot],
+    /// Registered providers, for the trailing `+` "New Session" tile.
+    pub providers: &'a [ProviderManifest],
+    /// Communication links, for peer highlighting and labels.
+    pub links: &'a [SessionLink],
+    /// Tab groups, for tile badges.
+    pub groups: &'a TabGroupStore,
+    /// Selected visible index.
+    pub selected: usize,
+    /// First canvas row shown.
+    pub scroll_y: u16,
+    /// Spinner animation frame.
+    pub spinner_frame: usize,
+    /// Current time, for relative ages.
+    pub now_ms: u64,
+    /// Colours.
+    pub theme: &'a Theme,
+}
+
+impl TileGrid<'_> {
+    fn draw_canvas(&self, canvas: &mut Buffer) {
+        let selected = self.sessions.get(self.selected);
+        let highlighted = selected
+            .map(|s| direct_peers(s, self.links))
+            .unwrap_or_default();
+        let node_numbers = self.scene.node_number_refs();
+
+        for band in &self.scene.bands {
+            match band {
+                SceneBand::Cluster {
+                    cluster_index,
+                    group,
+                    rect,
+                    layout,
+                } => {
+                    ClusterFrame {
+                        cluster_index: *cluster_index,
+                        layout,
+                        message_count: group.links.iter().map(|l| l.message_count).sum(),
+                        theme: self.theme,
+                    }
+                    .render(*rect, canvas);
+                    for node in &layout.nodes {
+                        let session = &self.sessions[node.visible_idx];
+                        let peers = peer_labels(session, self.sessions, self.links, &node_numbers);
+                        self.tile(
+                            session,
+                            node.visible_idx,
+                            Some(node.member_idx + 1),
+                            &peers,
+                            &highlighted,
+                        )
+                        .render(self.scene.tile_rects[node.visible_idx], canvas);
+                    }
+                }
+                SceneBand::Row { cells } => {
+                    for &(cell, rect) in cells {
+                        match cell {
+                            SceneCell::Session(visible_idx) => {
+                                let session = &self.sessions[visible_idx];
+                                self.tile(session, visible_idx, None, &[], &highlighted)
+                                    .render(rect, canvas);
+                            }
+                            SceneCell::NewSession => {
+                                NewSessionTile {
+                                    providers: self.providers,
+                                    selected: self.selected == self.sessions.len(),
+                                    theme: self.theme,
+                                }
+                                .render(rect, canvas);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn tile<'b>(
+        &'b self,
+        session: &'b SessionSnapshot,
+        visible_idx: usize,
+        node_num: Option<usize>,
+        peers: &'b [String],
+        highlighted: &std::collections::HashSet<(&str, &str)>,
+    ) -> SessionTile<'b> {
+        SessionTile {
+            session,
+            theme: self.theme,
+            selected: visible_idx == self.selected,
+            peer_highlight: highlighted
+                .contains(&(session.agent_id.as_str(), session.session_id.as_str())),
+            node_num,
+            peers,
+            tab_group_badge: tab_group_badge(self.groups, self.theme, session),
+            spinner_frame: self.spinner_frame,
+            now_ms: self.now_ms,
+        }
+    }
+}
+
+impl Widget for TileGrid<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        if self.scene.bands.is_empty() || area.height == 0 || area.width == 0 {
+            return;
+        }
+        let canvas_height = self.scene.total_height.max(area.height);
+        let mut canvas = Buffer::empty(Rect::new(0, 0, area.width, canvas_height));
+        self.draw_canvas(&mut canvas);
+
+        for dy in 0..area.height {
+            let src_y = self.scroll_y.saturating_add(dy);
+            if src_y >= canvas_height {
+                break;
+            }
+            for dx in 0..area.width {
+                buf[(area.x + dx, area.y + dy)] = canvas[(dx, src_y)].clone();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::layout::scene::build_scene;
+    use crate::tui::test_support::{FIXED_NOW_MS, buffer_text, render_widget, sample_dashboard};
+
+    fn grid<'a>(
+        scene: &'a DashboardScene,
+        state: &'a panoptes_dash_protocol::DashboardState,
+        groups: &'a TabGroupStore,
+        theme: &'a Theme,
+        scroll_y: u16,
+    ) -> TileGrid<'a> {
+        TileGrid {
+            scene,
+            sessions: &state.sessions,
+            providers: &state.providers,
+            links: &state.links,
+            groups,
+            selected: 3,
+            scroll_y,
+            spinner_frame: 0,
+            now_ms: FIXED_NOW_MS,
+            theme,
+        }
+    }
+
+    #[test]
+    fn renders_two_columns_of_tiles() {
+        let state = sample_dashboard();
+        let (theme, groups) = (Theme::default(), TabGroupStore::new_in_memory());
+        let scene = build_scene(&state, &state.sessions, 2, 100, 3, false);
+        let buf = render_widget(grid(&scene, &state, &groups, &theme, 0), 100, 18);
+        insta::assert_snapshot!(buffer_text(&buf));
+    }
+
+    #[test]
+    fn scroll_offset_shows_lower_rows() {
+        let state = sample_dashboard();
+        let (theme, groups) = (Theme::default(), TabGroupStore::new_in_memory());
+        let scene = build_scene(&state, &state.sessions, 1, 60, 3, false);
+        let buf = render_widget(grid(&scene, &state, &groups, &theme, 27), 60, 9);
+        let text = buffer_text(&buf);
+        assert!(text.contains("Multiplayer army attacks"), "{text}");
+        assert!(!text.contains("Build minesweeper"));
+    }
+
+    #[test]
+    fn empty_scene_draws_nothing() {
+        let state = sample_dashboard();
+        let (theme, groups) = (Theme::default(), TabGroupStore::new_in_memory());
+        let scene = DashboardScene::default();
+        let buf = render_widget(grid(&scene, &state, &groups, &theme, 0), 20, 3);
+        assert_eq!(buffer_text(&buf), "\n\n\n");
+    }
+}

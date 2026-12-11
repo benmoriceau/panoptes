@@ -1,0 +1,714 @@
+//! End-to-end tests of `ClaudeAdapter` over a temporary `~/.claude` directory.
+
+use super::test_support::{
+    ClaudeHome, DEAD_PID, PidJson, RecordingDelivery, append_line, live_pid, session_snapshot,
+    set_mtime,
+};
+use super::*;
+use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, PollContext};
+use panoptes_dash_core::engine::DashboardEngine;
+use panoptes_dash_core::error::{AdapterError, ResumeSessionError, SendError};
+use panoptes_dash_core::terminal::CommandOutput;
+use panoptes_dash_core::terminal::testing::FakeRunner;
+use panoptes_dash_protocol::{LinkDirection, MessageRole, SessionEndpoint, SessionStatus};
+use serde_json::json;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
+
+const RECENT: PollContext = PollContext { recent_hours: 24 };
+
+async fn poll(adapter: &ClaudeAdapter) -> Vec<SessionSnapshot> {
+    adapter.poll_sessions(&RECENT).await.unwrap()
+}
+
+fn find<'a>(sessions: &'a [SessionSnapshot], session_id: &str) -> &'a SessionSnapshot {
+    sessions
+        .iter()
+        .find(|s| s.session_id == session_id)
+        .unwrap_or_else(|| panic!("session {session_id} not listed"))
+}
+
+fn waiting_session_home() -> ClaudeHome {
+    let home = ClaudeHome::new();
+    home.write_pid_file(
+        &PidJson::new(live_pid(), "sess-wait")
+            .set("cwd", "/Users/test/minesweeper")
+            .set("startedAt", 1_700_000_000_000u64)
+            .set("kind", "interactive")
+            .set("name", "minesweeper-b0")
+            .set("nameSource", "derived")
+            .set("status", "waiting")
+            .set("waitingFor", "permission prompt")
+            .set("statusUpdatedAt", 1_700_000_005_000u64),
+    );
+    home.write_transcript(
+        "-Users-test-minesweeper",
+        "sess-wait",
+        include_str!("testdata/status_waiting.jsonl"),
+    );
+    home
+}
+
+#[tokio::test]
+async fn waiting_session_reports_its_prompt_and_live_pid() {
+    let home = waiting_session_home();
+    let sessions = poll(&home.adapter()).await;
+    let session = find(&sessions, "sess-wait");
+    assert_eq!(session.status, SessionStatus::WaitingForInput);
+    assert_eq!(session.status_detail.as_deref(), Some("permission prompt"));
+    assert_eq!(session.pid, Some(live_pid()));
+}
+
+#[tokio::test]
+async fn title_ignores_a_slash_command_last_prompt() {
+    let home = waiting_session_home();
+    let sessions = poll(&home.adapter()).await;
+    assert_eq!(
+        find(&sessions, "sess-wait").title,
+        "create a commandline minesweeper game"
+    );
+}
+
+#[tokio::test]
+async fn session_with_a_dead_pid_is_closed_without_pid() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(
+        &PidJson::new(DEAD_PID, "sess-dead")
+            .set("status", "busy")
+            .set("name", "dead-session"),
+    );
+    let sessions = poll(&home.adapter()).await;
+    let session = find(&sessions, "sess-dead");
+    assert_eq!(session.status, SessionStatus::Close);
+    assert_eq!(session.pid, None);
+}
+
+#[tokio::test]
+async fn status_follows_pid_file_updates() {
+    let home = ClaudeHome::new();
+    let adapter = home.adapter();
+    let mut statuses = Vec::new();
+    for status in ["busy", "shell", "idle"] {
+        home.write_pid_file(&PidJson::new(live_pid(), "s").set("status", status));
+        let session = poll(&adapter).await.remove(0);
+        statuses.push((session.status, session.status_detail));
+    }
+    assert_eq!(
+        statuses,
+        [
+            (SessionStatus::Working, None),
+            (SessionStatus::Working, Some("shell command".into())),
+            (SessionStatus::Idle, None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn title_picks_up_an_appended_ai_title() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "sess-snake").set("cwd", "/Users/test/snake"));
+    let transcript = home.write_transcript(
+        "-Users-test-snake",
+        "sess-snake",
+        include_str!("testdata/snake_initial.jsonl"),
+    );
+    let adapter = home.adapter();
+    assert_eq!(poll(&adapter).await[0].title, "Create a snake CLI");
+
+    append_line(
+        &transcript,
+        &json!({ "type": "ai-title", "aiTitle": "Snake game CLI tool" }),
+    );
+
+    assert_eq!(poll(&adapter).await[0].title, "Snake game CLI tool");
+}
+
+#[tokio::test]
+async fn lists_recently_closed_sessions_from_transcripts() {
+    let home = ClaudeHome::new();
+    home.write_transcript(
+        "-Users-test-roblox",
+        "7808a74b-030a-41d1-8605-783572bf682c",
+        include_str!("testdata/closed_roblox.jsonl"),
+    );
+    let sessions = poll(&home.adapter()).await;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].status, SessionStatus::Close);
+    assert_eq!(
+        sessions[0].title,
+        "Multiplayer army attacks between kingdoms"
+    );
+}
+
+#[tokio::test]
+async fn history_scan_is_off_with_zero_recent_hours() {
+    let home = ClaudeHome::new();
+    home.write_transcript("p", "closed", include_str!("testdata/closed_roblox.jsonl"));
+    let sessions = home
+        .adapter()
+        .poll_sessions(&PollContext { recent_hours: 0 })
+        .await
+        .unwrap();
+    assert!(sessions.is_empty());
+}
+
+#[test]
+fn transcripts_older_than_the_window_are_not_listed() {
+    let home = ClaudeHome::new();
+    let path = home.write_transcript("p", "closed", include_str!("testdata/closed_roblox.jsonl"));
+    let modified = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    set_mtime(&path, modified);
+    let modified_ms = 1_800_000_000_000u64;
+    let hour_ms = 3_600_000;
+    let adapter = home.adapter();
+
+    let listed_at = |now_ms| adapter.state.poll_sessions(RECENT, now_ms).unwrap().len();
+
+    assert_eq!(listed_at(modified_ms + 23 * hour_ms), 1);
+    assert_eq!(listed_at(modified_ms + 25 * hour_ms), 0);
+}
+
+#[tokio::test]
+async fn closed_transcripts_without_a_conversation_are_not_listed() {
+    let home = ClaudeHome::new();
+    home.write_transcript("p", "empty", include_str!("testdata/empty_closed.jsonl"));
+    assert!(poll(&home.adapter()).await.is_empty());
+}
+
+#[tokio::test]
+async fn duplicate_pid_files_prefer_the_live_process() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(
+        &PidJson::new(DEAD_PID, "dup")
+            .set("status", "idle")
+            .set("statusUpdatedAt", 9_000_000_000u64),
+    );
+    home.write_pid_file(
+        &PidJson::new(live_pid(), "dup")
+            .set("status", "working")
+            .set("statusUpdatedAt", 1_000_000_000u64),
+    );
+    let sessions = poll(&home.adapter()).await;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].status, SessionStatus::Working);
+    assert_eq!(sessions[0].pid, Some(live_pid()));
+}
+
+#[tokio::test]
+async fn ignores_background_malformed_and_non_pid_files() {
+    let home = ClaudeHome::new();
+    home.write_raw_session_file("notes.json", "{}");
+    home.write_raw_pid_file(111, "{not-json");
+    home.write_pid_file(&PidJson::new(222, "daemon-s").set("kind", "daemon"));
+    home.write_pid_file(&PidJson::new(333, "spare-s").set("spare", true));
+    assert!(poll(&home.adapter()).await.is_empty());
+}
+
+#[tokio::test]
+async fn unreadable_sessions_directory_is_an_error() {
+    let home = ClaudeHome::new();
+    home.write_file("sessions", "not a directory");
+    assert!(home.adapter().poll_sessions(&RECENT).await.is_err());
+}
+
+#[tokio::test]
+async fn usage_deduplicates_streaming_and_ignores_synthetic_turns() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "usage").set("cwd", "/Users/test/app"));
+    home.write_transcript(
+        "-Users-test-app",
+        "usage",
+        include_str!("testdata/usage_streaming.jsonl"),
+    );
+    let sessions = poll(&home.adapter()).await;
+    let usage = sessions[0].usage.clone().expect("usage populated");
+
+    assert_eq!(usage.context_tokens, Some(16_056));
+    assert_eq!(usage.context_limit_tokens, Some(1_000_000));
+    assert_eq!(
+        [
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+            usage.cache_creation_tokens
+        ],
+        [1_010, 600, 10_000, 2_000]
+    );
+    assert_eq!(usage.total_tokens, 13_610);
+    // Opus 5.5: (10*4 + 100*20 + 10000*0.2 + 2000*8) / 1e6 = 0.02004
+    // Haiku 5.5 sidechain: (1000*0.1 + 500*0.5) / 1e6 = 0.00035
+    let cost = usage.cost_usd.unwrap();
+    assert!((cost - 0.02039).abs() < 1e-9, "unexpected cost: {cost}");
+}
+
+#[tokio::test]
+async fn usage_fuses_a_cost_state_checkpoint_with_later_turns() {
+    let home = ClaudeHome::new();
+    home.write_transcript(
+        "-Users-test-app",
+        "usage-closed",
+        include_str!("testdata/usage_cost_state.jsonl"),
+    );
+    let sessions = poll(&home.adapter()).await;
+    let usage = sessions[0].usage.clone().expect("closed session usage");
+
+    assert_eq!(
+        [
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+            usage.cache_creation_tokens
+        ],
+        [2_050, 51_000, 8_100_000, 200_000]
+    );
+    assert_eq!(usage.total_tokens, 8_353_050);
+    assert_eq!(usage.context_tokens, Some(101_050));
+    assert_eq!(usage.context_limit_tokens, Some(1_000_000));
+    // 4.50 + m2 ((50*4 + 1000*20 + 100000*0.2) / 1e6 = 0.0402)
+    let cost = usage.cost_usd.unwrap();
+    assert!(
+        (cost - 4.5402).abs() < 1e-9,
+        "unexpected fused cost: {cost}"
+    );
+}
+
+#[tokio::test]
+async fn open_session_without_transcript_uses_the_catalog_default_model() {
+    let home = ClaudeHome::new();
+    home.write_file(
+        "cache/model-catalog/prod-cc.json",
+        include_str!("testdata/model_catalog.json"),
+    );
+    home.write_file("settings.json", r#"{ "model": "next" }"#);
+    home.write_pid_file(&PidJson::new(live_pid(), "cat-sess").set("status", "idle"));
+
+    let sessions = poll(&home.adapter()).await;
+    let usage = sessions[0].usage.clone().unwrap();
+    assert_eq!(usage.model.as_deref(), Some("next"));
+    assert_eq!(usage.context_limit_tokens, Some(750_000));
+}
+
+fn peers_home() -> ClaudeHome {
+    let home = ClaudeHome::new();
+    home.write_pid_file(
+        &PidJson::new(live_pid(), "snake-id")
+            .set("cwd", "/Users/test/snake")
+            .set("name", "snake-c9")
+            .set("messagingSocketPath", "/tmp/cc-socks/99901.sock")
+            .set("status", "idle"),
+    );
+    home.write_transcript(
+        "-Users-test-snake",
+        "snake-id",
+        include_str!("testdata/peers_snake.jsonl"),
+    );
+    home.write_transcript(
+        "-Users-test-minesweeper",
+        "mine-id",
+        include_str!("testdata/peers_minesweeper.jsonl"),
+    );
+    home
+}
+
+#[tokio::test]
+async fn detects_a_bidirectional_link_counting_each_message_once() {
+    let home = peers_home();
+    let adapter = home.adapter();
+    let sessions = poll(&adapter).await;
+    assert_eq!(sessions.len(), 2);
+
+    let links = adapter.poll_links(&RECENT, &sessions).await.unwrap();
+
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].direction, LinkDirection::Bidirectional);
+    // One message from snake, one reply from minesweeper; the failed send is ignored.
+    assert_eq!(links[0].message_count, 2);
+}
+
+#[tokio::test]
+async fn conversation_shows_sent_and_received_peer_messages() {
+    let home = peers_home();
+    let conversation = home.adapter().get_conversation("snake-id").await.unwrap();
+    let labels: Vec<_> = conversation
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Peer)
+        .map(|m| m.label.as_deref())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            Some("to missing-id"),
+            Some("to minesweeper-b0"),
+            Some("from minesweeper-b0")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn detects_a_one_way_link_to_a_closed_session() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "dup-sess").set("name", "sender-peer"));
+    home.write_transcript(
+        "-send",
+        "dup-sess",
+        include_str!("testdata/one_way_sender.jsonl"),
+    );
+    home.write_transcript(
+        "-recv",
+        "recv-sess",
+        include_str!("testdata/one_way_receiver.jsonl"),
+    );
+    let adapter = home.adapter();
+    let sessions = poll(&adapter).await;
+
+    let links = adapter.poll_links(&RECENT, &sessions).await.unwrap();
+
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].direction, LinkDirection::SourceToTarget);
+    assert_eq!(links[0].source.session_id, "dup-sess");
+    assert_eq!(links[0].target.session_id, "recv-sess");
+    assert_eq!(links[0].message_count, 1);
+}
+
+#[tokio::test]
+async fn conversation_picks_up_appended_turns() {
+    let home = ClaudeHome::new();
+    let path = home.write_transcript(
+        "-Users-test-snake",
+        "conv-1",
+        include_str!("testdata/conversation_basic.jsonl"),
+    );
+    let adapter = home.adapter();
+    assert_eq!(
+        adapter
+            .get_conversation("conv-1")
+            .await
+            .unwrap()
+            .messages
+            .len(),
+        6
+    );
+
+    append_line(
+        &path,
+        &json!({
+            "type": "assistant",
+            "message": { "id": "msg_2", "role": "assistant", "content": [
+                { "type": "text", "text": "Snake game is ready." }
+            ]}
+        }),
+    );
+
+    let messages = adapter.get_conversation("conv-1").await.unwrap().messages;
+    assert_eq!(messages.len(), 7);
+    assert_eq!(messages[6].content, "Snake game is ready.");
+}
+
+#[tokio::test]
+async fn unknown_session_has_an_empty_conversation() {
+    let home = ClaudeHome::new();
+    let conversation = home.adapter().get_conversation("unknown-id").await.unwrap();
+    assert_eq!(conversation.agent_id, AGENT_ID);
+    assert!(conversation.messages.is_empty());
+}
+
+#[tokio::test]
+async fn send_delivers_to_the_session_as_read_from_disk() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "s1").set("status", "busy"));
+    let (adapter, delivery) = home.recording_adapter();
+
+    let result = adapter
+        .send_message(&session_snapshot("s1", Some(live_pid())), &hello())
+        .await
+        .unwrap();
+
+    assert!(result.ok);
+    let delivered = delivery.delivered();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].text, "hello");
+    assert_eq!(delivered[0].session.status, SessionStatus::Working);
+}
+
+fn hello() -> SanitizedMessage {
+    panoptes_dash_core::terminal::sanitize_message("hello").unwrap()
+}
+
+async fn refusal(home: &ClaudeHome, session: &SessionSnapshot) -> SendError {
+    refusal_with(home.recording_adapter(), session).await
+}
+
+async fn refusal_with(
+    (adapter, delivery): (ClaudeAdapter, RecordingDelivery),
+    session: &SessionSnapshot,
+) -> SendError {
+    let err = adapter.send_message(session, &hello()).await.unwrap_err();
+    assert!(delivery.delivered().is_empty(), "nothing may be typed");
+    match err {
+        AdapterError::Send(err) => err,
+        other => panic!("untyped send error: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn send_refuses_a_pid_reused_since_the_pid_file_was_written() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "s1").set("startedAt", 1_700_000_000_000u64));
+    // The process now running under that pid started five seconds ago.
+    let ps = FakeRunner::new().on_prefix(
+        &["ps", "-o", "etime=", "-p", &live_pid().to_string()],
+        CommandOutput::ok("00:05\n"),
+    );
+    let session = session_snapshot("s1", Some(live_pid()));
+    assert_eq!(
+        refusal_with(home.recording_adapter_with_ps(ps), &session).await,
+        SendError::Closed
+    );
+}
+
+#[tokio::test]
+async fn send_refuses_a_session_that_started_waiting_since_the_last_poll() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(
+        &PidJson::new(live_pid(), "s1")
+            .set("status", "waiting")
+            .set("waitingFor", "permission prompt"),
+    );
+    let stale_idle = session_snapshot("s1", Some(live_pid()));
+    assert_eq!(
+        refusal(&home, &stale_idle).await,
+        SendError::WaitingForInput {
+            detail: "permission prompt".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn send_refuses_a_pid_that_belongs_to_another_session() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "real-session"));
+    let forged = session_snapshot("forged", Some(live_pid()));
+    assert_eq!(refusal(&home, &forged).await, SendError::NotFound);
+}
+
+#[tokio::test]
+async fn send_refuses_a_pid_without_a_pid_file() {
+    let home = ClaudeHome::new();
+    let unregistered = session_snapshot("s1", Some(live_pid()));
+    assert_eq!(refusal(&home, &unregistered).await, SendError::Closed);
+}
+
+/// A poll blocked on the file system must not stall the async runtime: with a single
+/// runtime thread, another task still runs while the poll waits.
+#[test]
+fn polling_never_blocks_the_async_runtime() {
+    let home = ClaudeHome::new();
+    let adapter = home.adapter();
+    let state = Arc::clone(&adapter.state);
+    // Hold the cache so the poll's blocking work cannot finish until we let it.
+    let held = state.lock_cache();
+
+    let (progress_tx, progress_rx) = std::sync::mpsc::channel();
+    let runtime_thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let poll = tokio::spawn(async move { adapter.poll_sessions(&RECENT).await });
+            tokio::task::yield_now().await;
+            let other = tokio::spawn(async { "other task ran" }).await.unwrap();
+            progress_tx.send(other).unwrap();
+            poll.await.unwrap()
+        })
+    });
+
+    // The timeout only bounds a failing run; a passing run returns immediately.
+    let progress = progress_rx.recv_timeout(Duration::from_secs(30));
+    drop(held);
+    assert_eq!(progress, Ok("other task ran"));
+    assert!(runtime_thread.join().unwrap().unwrap().is_empty());
+}
+
+#[test]
+fn a_panic_while_holding_the_cache_does_not_break_later_polls() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "s1"));
+    let adapter = home.adapter();
+    let state = Arc::clone(&adapter.state);
+    let panicked = std::thread::spawn(move || {
+        let _guard = state.lock_cache();
+        panic!("simulated parser bug");
+    })
+    .join();
+    assert!(panicked.is_err());
+
+    let sessions = adapter.state.poll_sessions(RECENT, 0).unwrap();
+    assert_eq!(sessions.len(), 1);
+}
+
+#[tokio::test]
+async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
+    let home = ClaudeHome::new();
+    let (adapter, launcher) = home.launching_adapter();
+    assert!(adapter.manifest().supports_start_session);
+
+    let res = adapter
+        .start_session(&panoptes_dash_protocol::StartSessionParams {
+            cwd: Some(home.path().display().to_string()),
+            prompt: Some("Audit tests".into()),
+        })
+        .await
+        .unwrap();
+    assert!(res.ok);
+    assert_eq!(res.launch.as_deref(), Some("recorded-terminal"));
+
+    // Leading dash prompt is guarded with `--` so it cannot be interpreted as a CLI flag.
+    adapter
+        .start_session(&panoptes_dash_protocol::StartSessionParams {
+            cwd: Some(home.path().display().to_string()),
+            prompt: Some("-p not-a-flag".into()),
+        })
+        .await
+        .unwrap();
+
+    // Blank prompt launches interactive `claude` with no arguments.
+    adapter
+        .start_session(&panoptes_dash_protocol::StartSessionParams {
+            cwd: Some(home.path().display().to_string()),
+            prompt: None,
+        })
+        .await
+        .unwrap();
+
+    let launched = launcher.launched();
+    assert_eq!(launched.len(), 3);
+    assert_eq!(launched[0].program, "claude");
+    assert_eq!(launched[0].args, ["Audit tests"]);
+    assert_eq!(launched[0].cwd, home.path());
+    assert_eq!(launched[1].args, ["--", "-p not-a-flag"]);
+    assert!(launched[2].args.is_empty());
+}
+
+#[tokio::test]
+async fn start_session_refuses_nonexistent_directory() {
+    let home = ClaudeHome::new();
+    let (adapter, launcher) = home.launching_adapter();
+    let missing = home.path().join("does-not-exist");
+
+    let err = adapter
+        .start_session(&panoptes_dash_protocol::StartSessionParams {
+            cwd: Some(missing.display().to_string()),
+            prompt: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::StartSession(panoptes_dash_core::error::StartSessionError::InvalidCwd(_))
+    ));
+    assert!(launcher.launched().is_empty());
+}
+
+/// A closed session that started in `project` and was last working in `project/sub`.
+fn closed_session_in(home: &ClaudeHome, session_id: &str, project: &Path) {
+    let line = |cwd: &Path, role: &str| {
+        json!({
+            "type": role,
+            "sessionId": session_id,
+            "cwd": cwd,
+            "timestamp": "2026-12-02T12:00:00Z",
+            "message": { "role": role, "content": "Fix the build" },
+        })
+    };
+    let jsonl = format!(
+        "{}\n{}\n",
+        line(project, "user"),
+        line(&project.join("sub"), "assistant")
+    );
+    let project_dir = project.display().to_string().replace(['/', '\\'], "-");
+    home.write_transcript(&project_dir, session_id, &jsonl);
+}
+
+#[tokio::test]
+async fn closed_session_is_resumed_with_claude_in_its_project_directory() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(project.join("sub")).unwrap();
+    closed_session_in(&home, "resume-me", &project);
+    let (adapter, launcher) = home.launching_adapter();
+    assert!(adapter.manifest().supports_resume_session);
+
+    let mut registry = AdapterRegistry::new();
+    registry.register(Arc::new(adapter));
+    let mut engine = DashboardEngine::new(registry, RECENT, Duration::from_secs(1));
+    let state = engine.tick_once().await;
+    let session = find(&state.sessions, "resume-me");
+    assert_eq!(session.status, SessionStatus::Close);
+    assert_eq!(session.cwd, Some(project.join("sub").display().to_string()));
+
+    let endpoint = SessionEndpoint {
+        agent_id: AGENT_ID.into(),
+        session_id: "resume-me".into(),
+    };
+    let res = engine
+        .conversation_service()
+        .resume_session(&endpoint)
+        .await
+        .unwrap();
+
+    assert!(res.ok);
+    assert_eq!(res.launch.as_deref(), Some("recorded-terminal"));
+    let launched = launcher.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].program, "claude");
+    assert_eq!(launched[0].args, ["--resume=resume-me"]);
+    assert_eq!(launched[0].cwd, project);
+}
+
+#[tokio::test]
+async fn session_reopened_since_the_last_poll_is_not_resumed_twice() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    closed_session_in(&home, "reopened", &project);
+    let (adapter, launcher) = home.launching_adapter();
+    let session = find(&poll(&adapter).await, "reopened").clone();
+    assert_eq!(session.status, SessionStatus::Close);
+
+    home.write_pid_file(&PidJson::new(live_pid(), "reopened"));
+    let err = adapter.resume_session(&session).await.unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            AdapterError::ResumeSession(ResumeSessionError::StillOpen)
+        ),
+        "{err:?}"
+    );
+    assert!(launcher.launched().is_empty());
+}
+
+#[tokio::test]
+async fn session_whose_project_was_deleted_is_not_resumed_elsewhere() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(project.join("sub")).unwrap();
+    closed_session_in(&home, "orphan", &project);
+    let (adapter, launcher) = home.launching_adapter();
+    let session = find(&poll(&adapter).await, "orphan").clone();
+    fs::remove_dir_all(&project).unwrap();
+
+    let err = adapter.resume_session(&session).await.unwrap_err();
+
+    assert!(
+        matches!(
+            &err,
+            AdapterError::ResumeSession(ResumeSessionError::NotResumable(reason))
+                if reason.contains("working directory")
+        ),
+        "{err:?}"
+    );
+    assert!(launcher.launched().is_empty());
+}

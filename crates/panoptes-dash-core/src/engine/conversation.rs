@@ -1,0 +1,287 @@
+//! Read access to conversation transcripts, sending messages, starting new sessions, and
+//! resuming closed ones.
+
+use super::send::{self, SendTargets};
+use super::{resume, start};
+use crate::adapter::{AdapterError, AdapterRegistry};
+use crate::error::{ResumeSessionError, SendError, StartSessionError};
+use panoptes_dash_protocol::{
+    ResumeSessionResult, SendMessageResult, SessionConversation, SessionEndpoint, SessionSnapshot,
+    StartSessionParams, StartSessionResult,
+};
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError, RwLock};
+use tokio::sync::watch;
+
+/// Conversations pushed through `ConversationSnapshot` notifications, shared between the
+/// engine (writer) and every [`ConversationService`] (readers).
+#[derive(Clone, Default)]
+pub(super) struct PushedConversations(Arc<RwLock<HashMap<SessionEndpoint, SessionConversation>>>);
+
+impl PushedConversations {
+    pub(super) fn get(&self, endpoint: &SessionEndpoint) -> Option<SessionConversation> {
+        // A poisoned lock only means a writer panicked mid-insert; the map is still usable.
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(endpoint)
+            .cloned()
+    }
+
+    pub(super) fn insert(&self, endpoint: SessionEndpoint, conversation: SessionConversation) {
+        self.0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(endpoint, conversation);
+    }
+
+    pub(super) fn remove(&self, endpoint: &SessionEndpoint) {
+        self.0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(endpoint);
+    }
+}
+
+/// Shared handle for reading conversation transcripts and sending messages to sessions.
+///
+/// Cheap to clone; obtained from [`super::DashboardEngine::conversation_service`].
+#[derive(Clone)]
+pub struct ConversationService {
+    registry: AdapterRegistry,
+    pushed: PushedConversations,
+    targets: watch::Receiver<Arc<SendTargets>>,
+}
+
+impl ConversationService {
+    pub(super) fn new(
+        registry: AdapterRegistry,
+        pushed: PushedConversations,
+        targets: watch::Receiver<Arc<SendTargets>>,
+    ) -> Self {
+        Self {
+            registry,
+            pushed,
+            targets,
+        }
+    }
+
+    /// Returns the transcript of `agent_id/session_id`.
+    ///
+    /// Asks the session's polling provider first; when it has no messages, falls back to a
+    /// pushed `ConversationSnapshot`; otherwise returns an empty conversation.
+    ///
+    /// # Errors
+    /// The provider's [`AdapterError`] when it fails to read the transcript.
+    pub async fn get_conversation(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+    ) -> Result<SessionConversation, AdapterError> {
+        if let Some(adapter) = self.registry.find(agent_id)
+            && adapter.manifest().supports_poll
+        {
+            let conversation = adapter.get_conversation(session_id).await?;
+            if !conversation.messages.is_empty() {
+                return Ok(conversation);
+            }
+        }
+
+        let endpoint = SessionEndpoint {
+            agent_id: agent_id.to_string(),
+            session_id: session_id.to_string(),
+        };
+        Ok(self
+            .pushed
+            .get(&endpoint)
+            .unwrap_or_else(|| SessionConversation {
+                agent_id: agent_id.to_string(),
+                session_id: session_id.to_string(),
+                messages: Vec::new(),
+            }))
+    }
+
+    /// Sends `message` to the session identified by `session`'s agent and session ids.
+    ///
+    /// Only the endpoint of `session` is used: the delivery target is re-resolved from the
+    /// engine's own polled state (see [`Self::send_to`]).
+    ///
+    /// # Errors
+    /// As [`Self::send_to`].
+    pub async fn send_message(
+        &self,
+        session: &SessionSnapshot,
+        message: &str,
+    ) -> Result<SendMessageResult, SendError> {
+        let endpoint = SessionEndpoint {
+            agent_id: session.agent_id.clone(),
+            session_id: session.session_id.clone(),
+        };
+        self.send_to(&endpoint, message).await
+    }
+
+    /// Sends `message` to `endpoint`.
+    ///
+    /// The message is sanitized and length-checked, then delivered through the registered
+    /// provider for `endpoint.agent_id`, which must declare `supports_send_message`, to the
+    /// session exactly as that provider last reported it. Sessions known only from push
+    /// notifications (plugins' `session_upsert`) never receive messages.
+    ///
+    /// # Errors
+    /// - [`SendError::InvalidMessage`]: blank or over-long after sanitizing.
+    /// - [`SendError::Unsupported`]: no registered provider for the agent can send.
+    /// - [`SendError::NotFound`]: the provider has not reported this session.
+    /// - [`SendError::Closed`] / [`SendError::WaitingForInput`]: the session cannot take input.
+    /// - [`SendError::Delivery`]: the provider tried and failed.
+    pub async fn send_to(
+        &self,
+        endpoint: &SessionEndpoint,
+        message: &str,
+    ) -> Result<SendMessageResult, SendError> {
+        let targets = Arc::clone(&self.targets.borrow());
+        send::deliver(&self.registry, &targets, endpoint, message).await
+    }
+
+    /// Starts a new session through the registered provider for `agent_id`.
+    ///
+    /// The provider must declare `supports_start_session`. Optional `cwd` and `prompt` values
+    /// are validated and sanitized before reaching the provider.
+    ///
+    /// # Errors
+    /// - [`StartSessionError::InvalidCwd`]: working directory contains control characters or
+    ///   does not exist.
+    /// - [`StartSessionError::InvalidPrompt`]: initial prompt is too long after sanitizing.
+    /// - [`StartSessionError::Unsupported`]: no registered provider for `agent_id` supports
+    ///   starting sessions.
+    /// - [`StartSessionError::Launch`]: the provider tried and failed.
+    pub async fn start_session(
+        &self,
+        agent_id: &str,
+        params: &StartSessionParams,
+    ) -> Result<StartSessionResult, StartSessionError> {
+        start::launch(&self.registry, agent_id, params).await
+    }
+
+    /// Reopens the closed session `endpoint`, through the registered provider for its agent.
+    ///
+    /// The provider must declare `supports_resume_session`, and the session must be one that
+    /// provider's own poll reported as closed: sessions known only from push notifications are
+    /// never resumed. The provider receives its own copy of the session, not the caller's.
+    ///
+    /// # Errors
+    /// - [`ResumeSessionError::Unsupported`]: no registered provider for the agent can resume.
+    /// - [`ResumeSessionError::NotFound`]: the provider has not reported this session.
+    /// - [`ResumeSessionError::StillOpen`]: the session is running; switch to it instead.
+    /// - [`ResumeSessionError::NotResumable`]: the provider cannot resume this session.
+    /// - [`ResumeSessionError::Launch`]: the provider tried and failed.
+    pub async fn resume_session(
+        &self,
+        endpoint: &SessionEndpoint,
+    ) -> Result<ResumeSessionResult, ResumeSessionError> {
+        let targets = Arc::clone(&self.targets.borrow());
+        resume::resume(&self.registry, &targets, endpoint).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::adapter::{AdapterRegistry, PollContext};
+    use crate::engine::DashboardEngine;
+    use crate::test_support::{FakeAdapter, conversation, lock};
+    use panoptes_dash_protocol::PluginNotification;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    async fn engine_with(adapters: Vec<Arc<FakeAdapter>>) -> DashboardEngine {
+        let mut registry = AdapterRegistry::new();
+        for adapter in adapters {
+            registry.register(adapter);
+        }
+        DashboardEngine::new(registry, PollContext::default(), Duration::from_secs(60))
+    }
+
+    async fn push(engine: &mut DashboardEngine, agent_id: &str, session_id: &str, text: &str) {
+        engine
+            .ingest_sender()
+            .try_send(PluginNotification::ConversationSnapshot {
+                conversation: conversation(agent_id, session_id, text),
+            })
+            .unwrap();
+        engine.tick_once().await;
+    }
+
+    #[tokio::test]
+    async fn provider_transcript_wins_over_a_pushed_one() {
+        let adapter = Arc::new(FakeAdapter::new("poller").with_conversation(conversation(
+            "poller",
+            "s1",
+            "from adapter",
+        )));
+        let mut engine = engine_with(vec![adapter]).await;
+        push(&mut engine, "poller", "s1", "pushed shadow").await;
+
+        let conv = engine
+            .conversation_service()
+            .get_conversation("poller", "s1")
+            .await
+            .unwrap();
+        assert_eq!(conv.messages[0].content, "from adapter");
+    }
+
+    #[tokio::test]
+    async fn empty_provider_transcript_falls_back_to_the_pushed_one() {
+        let mut engine = engine_with(vec![Arc::new(FakeAdapter::new("poller"))]).await;
+        push(&mut engine, "poller", "s1", "from pushed fallback").await;
+
+        let conv = engine
+            .conversation_service()
+            .get_conversation("poller", "s1")
+            .await
+            .unwrap();
+        assert_eq!(conv.messages[0].content, "from pushed fallback");
+    }
+
+    #[tokio::test]
+    async fn push_only_provider_is_not_asked_for_transcripts() {
+        let adapter = Arc::new(
+            FakeAdapter::new("push-only")
+                .push_only()
+                .with_conversation(conversation("push-only", "s1", "should be ignored")),
+        );
+        let mut engine = engine_with(vec![adapter]).await;
+        push(&mut engine, "push-only", "s1", "from push-only").await;
+
+        let conv = engine
+            .conversation_service()
+            .get_conversation("push-only", "s1")
+            .await
+            .unwrap();
+        assert_eq!(conv.messages[0].content, "from push-only");
+    }
+
+    #[tokio::test]
+    async fn unknown_session_has_an_empty_transcript() {
+        let engine = engine_with(vec![]).await;
+        let conv = engine
+            .conversation_service()
+            .get_conversation("unknown", "missing")
+            .await
+            .unwrap();
+        assert_eq!(conv.agent_id, "unknown");
+        assert_eq!(conv.session_id, "missing");
+        assert!(conv.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn provider_transcript_errors_propagate() {
+        let adapter = Arc::new(FakeAdapter::new("poller"));
+        *lock(&adapter.conversation_error) = Some("boom".into());
+        let engine = engine_with(vec![adapter]).await;
+        let err = engine
+            .conversation_service()
+            .get_conversation("poller", "s1")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("boom"));
+    }
+}

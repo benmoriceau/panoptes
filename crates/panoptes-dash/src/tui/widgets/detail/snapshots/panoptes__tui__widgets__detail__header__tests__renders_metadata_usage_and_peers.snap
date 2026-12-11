@@ -1,0 +1,9 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/detail/header.rs
+expression: "buffer_text(&render_widget(header, 120, 5))"
+---
+⠋ working  │  Group: [Core]  │  ID: e440dcda-14c0-41ef-8f02-e2a601b17da6  │  PID: 75177
+Title: Snake game CLI tool  │  /tmp/snake  │  12 msgs · [LIVE]
+Usage: Ctx: 159.4k/1M (16%) · Tok: 5.08M · $5.46  ·  demo-model-pro
+Peers: ⇄ minesweeper-b0
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

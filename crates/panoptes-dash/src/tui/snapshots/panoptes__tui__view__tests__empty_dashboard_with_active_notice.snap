@@ -1,0 +1,24 @@
+---
+source: crates/panoptes-dash/src/tui/view.rs
+expression: rendered
+---
+ ⚡ PANOPTES  │ Total: 0  ◆ waiting for input: 0  ⚙ working: 0  ● idle: 0  ○ close: 0
+ Providers: none  │  Filter: all  │  Sort: stable  │  Updated 00:00:00 · every 500ms
+  1: All (0)   2: Ungrouped (0)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭ Sessions · All ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│No matching agent sessions right now (filter: all, hide_closed: false).                                                                                       │
+│                                                                                                                                                              │
+│Start a coding-agent session with '+' or in another terminal tab, or attach a 3rd-party plugin via --plugin.                                                  │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • d: Delete • c: Close • f: Filter • o: Sort • +: Start  │  Switched to peer

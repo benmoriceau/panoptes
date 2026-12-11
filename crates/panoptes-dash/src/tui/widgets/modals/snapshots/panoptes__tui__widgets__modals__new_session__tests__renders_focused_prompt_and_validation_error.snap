@@ -1,0 +1,18 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/new_session.rs
+expression: out
+---
+
+    ╔ + Start New Session ═════════════════════════════════════════════╗
+    ║Launch a new coding-agent session:                                ║
+    ║                                                                  ║
+    ║  Agent:   [1:○ Agent Alpha]    [2:● Agent Beta]                  ║
+    ║                                                                  ║
+    ║  Folder: /tmp/repo                                               ║
+    ║                                                                  ║
+    ║▶ Prompt: Fix tests                                               ║
+    ║                                                                  ║
+    ║invalid working directory: missing                                ║
+    ║[Enter] Start    [Tab] Field    [Esc] Cancel                      ║
+    ║                                                                  ║
+    ╚══════════════════════════════════════════════════════════════════╝

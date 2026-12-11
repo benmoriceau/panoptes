@@ -1,0 +1,2 @@
+{"type":"user","message":{"role":"user","content":"Receive one-way"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t0","content":"This session is recv-peer [xyz]"}]}}

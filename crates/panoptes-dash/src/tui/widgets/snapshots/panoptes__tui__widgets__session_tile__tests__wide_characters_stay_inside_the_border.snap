@@ -1,0 +1,13 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/session_tile.rs
+expression: buffer_text(&buf)
+---
+╭ Agent Alpha ───────────────╮
+│● idle                      │
+│日本語のタイトル🦀がとても… │
+│                            │
+│ID: sess-idle-001           │
+│C:61.0k • T:1.09M • $0.75   │
+│/tmp/audit • pid:80001 • ju…│
+│                            │
+╰────────────────────────────╯

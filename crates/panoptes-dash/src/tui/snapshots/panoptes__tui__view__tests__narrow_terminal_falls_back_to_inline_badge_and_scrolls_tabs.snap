@@ -1,0 +1,28 @@
+---
+source: crates/panoptes-dash/src/tui/view.rs
+expression: rendered
+---
+ ⚡ PANOPTES  │ Total: 4  ◆ waiting fo
+ Providers: Agent Alpha, Agent Beta  │
+‹  3: Frontend (1)   4: Backend (0)  ›
+──────────────────────────────────────
+┏ ▶ Agent Alpha (minesweeper-b0) ━━━━┓
+┃◆ waiting for input · [Frontend] · p┃
+┃Build minesweeper CLI game          ┃
+┃                                    ┃
+┃ID: b9df1f32-01ad-4…43c-b00097219f1e┃
+┃Ctx: 175.8k/1M • Tok: 3.96M • $4.34 ┃
+┃/tmp/minesweeper • pid:75076 • just…┃
+┃                                    ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+╭ New Session ───────────────────────╮
+│                  │                 │
+│                ──┼──               │
+│                  │                 │
+│         + Start new session        │
+│      Agent Alpha · Agent Beta      │
+│          Press Enter or +          │
+│                                    │
+╰────────────────────────────────────╯
+
+ q: Quit • hjkl: Move • Enter: Open

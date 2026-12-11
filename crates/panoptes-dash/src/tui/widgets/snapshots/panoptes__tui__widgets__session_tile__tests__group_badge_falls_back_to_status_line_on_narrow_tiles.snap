@@ -1,0 +1,13 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/session_tile.rs
+expression: buffer_text(&buf)
+---
+╭ Agent Alpha (minesweeper-b0) ────╮
+│◆ waiting for input · [Frontend] ·│
+│Build minesweeper CLI game        │
+│                                  │
+│ID: b9df1f32-01ad-…3c-b00097219f1e│
+│Ctx: 175.8k • Tok: 3.96M • $4.34  │
+│/tmp/minesweeper • pid:75076 • ju…│
+│                                  │
+╰──────────────────────────────────╯

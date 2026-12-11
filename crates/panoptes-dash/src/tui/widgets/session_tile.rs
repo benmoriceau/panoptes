@@ -1,0 +1,361 @@
+//! One session tile: bordered card with status, title, id, usage and location.
+
+use super::status_badge::StatusBadge;
+use super::usage_line::UsageLine;
+use crate::format::{format_relative_age, shorten_home_path};
+use crate::tab_groups::TabGroupStore;
+use crate::text::{display_width, fit_session_id, truncate_end, wrap_two_lines};
+use crate::tui::layout::graph::GRAPH_TILE_HEIGHT;
+use crate::tui::theme::Theme;
+use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
+
+/// Smallest inner size that still shows the tile's content lines.
+const MIN_INNER: (u16, u16) = (8, 4);
+
+/// The tab group a tile belongs to, shown as `[name]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabGroupBadge<'a> {
+    /// Tab group name.
+    pub name: &'a str,
+    /// Badge colour.
+    pub color: Color,
+}
+
+/// The tab group badge of `session`, if it is assigned to a tab group.
+pub fn tab_group_badge<'a>(
+    groups: &'a TabGroupStore,
+    theme: &Theme,
+    session: &SessionSnapshot,
+) -> Option<TabGroupBadge<'a>> {
+    groups
+        .group_for(&session.agent_id, &session.session_id)
+        .map(|name| TabGroupBadge {
+            name,
+            color: groups
+                .group_index(name)
+                .map_or(theme.badge_fallback, |idx| theme.tab_group_color(idx)),
+        })
+}
+
+/// A session card in the tile grid.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionTile<'a> {
+    /// Session shown.
+    pub session: &'a SessionSnapshot,
+    /// Colours.
+    pub theme: &'a Theme,
+    /// Whether the tile is selected.
+    pub selected: bool,
+    /// Whether the tile is a direct peer of the selected tile.
+    pub peer_highlight: bool,
+    /// Node number inside a linked cluster.
+    pub node_num: Option<usize>,
+    /// Peer link labels (shown only on tall tiles).
+    pub peers: &'a [String],
+    /// Tab group badge.
+    pub tab_group_badge: Option<TabGroupBadge<'a>>,
+    /// Spinner animation frame.
+    pub spinner_frame: usize,
+    /// Current time, for the relative age.
+    pub now_ms: u64,
+}
+
+impl SessionTile<'_> {
+    fn title(&self) -> String {
+        let s = self.session;
+        let node = self.node_num.map(|n| format!("#{n} ")).unwrap_or_default();
+        let peer = s
+            .peer_name
+            .as_deref()
+            .map(|p| format!(" ({p})"))
+            .unwrap_or_default();
+        let marker = if self.selected {
+            "▶ "
+        } else if self.peer_highlight {
+            "⇄ Peer "
+        } else {
+            ""
+        };
+        format!(" {marker}{node}{}{peer} ", s.agent_display_name)
+    }
+
+    fn accent(&self) -> Option<Color> {
+        if self.selected {
+            Some(self.theme.accent)
+        } else if self.peer_highlight {
+            Some(self.theme.peer)
+        } else {
+            None
+        }
+    }
+
+    /// The frame, plus the group badge if it did not fit into the top border.
+    fn block(&self, width: u16) -> (Block<'static>, Option<TabGroupBadge<'_>>) {
+        let t = self.theme;
+        let title = self.title();
+        let border_style = match self.accent() {
+            Some(color) => t.bold(color),
+            None => t.fg(t.status_color(self.session.status)),
+        };
+        let title_style = t.bold(self.accent().unwrap_or(t.text_dim));
+        let avail_top = usize::from(width).saturating_sub(2 + display_width(&title) + 1);
+        let mut block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(if self.selected {
+                BorderType::Thick
+            } else {
+                BorderType::Rounded
+            })
+            .border_style(border_style)
+            .title(Span::styled(title, title_style));
+        let mut fallback = None;
+        if let Some(badge) = self.tab_group_badge {
+            if avail_top >= 5 {
+                let label = format!(" [{}] ", truncate_end(badge.name, avail_top - 4));
+                block = block.title_top(
+                    Line::from(Span::styled(label, t.bold(badge.color))).right_aligned(),
+                );
+            } else {
+                fallback = Some(badge);
+            }
+        }
+        (block, fallback)
+    }
+
+    fn status_line(&self, fallback: Option<TabGroupBadge<'_>>) -> Line<'static> {
+        let t = self.theme;
+        let mut spans = vec![StatusBadge::new(self.session.status, self.spinner_frame, t).span()];
+        if let Some(badge) = fallback {
+            spans.push(Span::styled(
+                format!(" · [{}]", badge.name),
+                t.bold(badge.color),
+            ));
+        }
+        if let Some(detail) = &self.session.status_detail {
+            spans.push(Span::styled(format!(" · {detail}"), t.dim()));
+        }
+        Line::from(spans)
+    }
+
+    fn meta_line(&self, width: usize) -> Line<'static> {
+        let s = self.session;
+        let age = format_relative_age(self.now_ms, s.updated_at_ms);
+        let dir = s
+            .cwd
+            .as_deref()
+            .map_or_else(|| "-".to_string(), shorten_home_path);
+        let pid = match (s.status, s.pid) {
+            (SessionStatus::Close, _) => "closed".to_string(),
+            (_, Some(pid)) => format!("pid:{pid}"),
+            (_, None) => "pid:-".to_string(),
+        };
+        let meta = truncate_end(&format!("{dir} • {pid} • {age}"), width);
+        Line::from(Span::styled(meta, self.theme.muted()))
+    }
+
+    fn id_line(&self, width: usize) -> Line<'static> {
+        let prefix = "ID: ";
+        let id = fit_session_id(&self.session.session_id, width.saturating_sub(prefix.len()));
+        Line::from(vec![
+            Span::styled(prefix, self.theme.muted()),
+            Span::styled(id, self.theme.fg(self.theme.accent)),
+        ])
+    }
+
+    fn title_lines(&self, width: usize) -> (Line<'static>, Line<'static>) {
+        let style: Style = if self.session.status == SessionStatus::Close {
+            self.theme.dim()
+        } else {
+            self.theme.bold(self.theme.text)
+        };
+        let (first, second) = wrap_two_lines(&self.session.title, width);
+        (
+            Line::from(Span::styled(first, style)),
+            Line::from(Span::styled(second, style)),
+        )
+    }
+}
+
+impl Widget for SessionTile<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let (block, fallback_badge) = self.block(area.width);
+        let inner = block.inner(area);
+        block.render(area, buf);
+        if inner.width < MIN_INNER.0 || inner.height < MIN_INNER.1 {
+            return;
+        }
+
+        let width = usize::from(inner.width);
+        let status = self.status_line(fallback_badge);
+        let (title1, title2) = self.title_lines(width);
+        let id = self.id_line(width);
+        let usage = UsageLine::new(self.session, self.theme).line(width);
+        let mut lines = match inner.height {
+            h if h >= 6 => vec![status, title1, title2, id, usage, self.meta_line(width)],
+            5 => vec![status, title1, id, usage, self.meta_line(width)],
+            _ => vec![status, title1, id, usage],
+        };
+
+        if inner.height >= 7 && !self.peers.is_empty() && inner.height < GRAPH_TILE_HEIGHT {
+            let peers = truncate_end(&format!("⇄ Peers: {}", self.peers.join(", ")), width);
+            lines.push(Line::from(Span::styled(
+                peers,
+                self.theme.bold(self.theme.peer),
+            )));
+        }
+
+        Paragraph::new(Text::from(lines)).render(inner, buf);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::test_support::{FIXED_NOW_MS, buffer_text, render_widget, sample_sessions};
+    use panoptes_dash_protocol::SessionStatus;
+    use rstest::rstest;
+
+    fn tile<'a>(session: &'a SessionSnapshot, theme: &'a Theme) -> SessionTile<'a> {
+        SessionTile {
+            session,
+            theme,
+            selected: false,
+            peer_highlight: false,
+            node_num: None,
+            peers: &[],
+            tab_group_badge: None,
+            spinner_frame: 0,
+            now_ms: FIXED_NOW_MS,
+        }
+    }
+
+    #[rstest]
+    #[case::waiting(0)]
+    #[case::working(1)]
+    #[case::idle(2)]
+    #[case::closed(3)]
+    fn renders_each_status(#[case] index: usize) {
+        let theme = Theme::default();
+        let session = &sample_sessions()[index];
+        let buf = render_widget(tile(session, &theme), 60, 9);
+        insta::assert_snapshot!(
+            format!("session_tile_{:?}", session.status),
+            buffer_text(&buf)
+        );
+    }
+
+    #[test]
+    fn selected_tile_has_marker_and_thick_border() {
+        let theme = Theme::default();
+        let session = &sample_sessions()[2];
+        let buf = render_widget(
+            SessionTile {
+                selected: true,
+                ..tile(session, &theme)
+            },
+            48,
+            9,
+        );
+        insta::assert_snapshot!(buffer_text(&buf));
+    }
+
+    #[test]
+    fn peer_tile_with_node_number_and_group_badge() {
+        let theme = Theme::default();
+        let session = &sample_sessions()[1];
+        let buf = render_widget(
+            SessionTile {
+                peer_highlight: true,
+                node_num: Some(2),
+                tab_group_badge: Some(TabGroupBadge {
+                    name: "Backend",
+                    color: theme.tab_group_color(1),
+                }),
+                ..tile(session, &theme)
+            },
+            60,
+            8,
+        );
+        insta::assert_snapshot!(buffer_text(&buf));
+    }
+
+    #[test]
+    fn group_badge_falls_back_to_status_line_on_narrow_tiles() {
+        let theme = Theme::default();
+        let session = &sample_sessions()[0];
+        let buf = render_widget(
+            SessionTile {
+                tab_group_badge: Some(TabGroupBadge {
+                    name: "Frontend",
+                    color: theme.tab_group_color(0),
+                }),
+                ..tile(session, &theme)
+            },
+            36,
+            9,
+        );
+        insta::assert_snapshot!(buffer_text(&buf));
+    }
+
+    #[test]
+    fn wide_characters_stay_inside_the_border() {
+        let theme = Theme::default();
+        let mut session = sample_sessions()[2].clone();
+        session.title = "日本語のタイトル🦀がとても長いのでボーダーを越えないこと".into();
+        let buf = render_widget(tile(&session, &theme), 30, 9);
+        insta::assert_snapshot!(buffer_text(&buf));
+        for y in 1..8 {
+            assert_eq!(
+                buf[(29, y)].symbol(),
+                "│",
+                "row {y} overflowed the right border"
+            );
+        }
+    }
+
+    #[test]
+    fn tiny_tile_draws_only_the_frame() {
+        let theme = Theme::default();
+        let session = &sample_sessions()[2];
+        let buf = render_widget(tile(session, &theme), 9, 5);
+        insta::assert_snapshot!(buffer_text(&buf));
+    }
+
+    #[test]
+    fn group_badge_lookup_uses_group_palette() {
+        let theme = Theme::default();
+        let mut groups = TabGroupStore::new_in_memory();
+        groups.create_group("A").unwrap();
+        groups.create_group("B").unwrap();
+        let session = &sample_sessions()[0];
+        groups
+            .assign_session(&session.agent_id, &session.session_id, Some("B"))
+            .unwrap();
+        let badge = tab_group_badge(&groups, &theme, session).unwrap();
+        assert_eq!(
+            badge,
+            TabGroupBadge {
+                name: "B",
+                color: theme.tab_group_color(1)
+            }
+        );
+        assert!(tab_group_badge(&groups, &theme, &sample_sessions()[1]).is_none());
+    }
+
+    #[test]
+    fn closed_status_shows_closed_instead_of_pid() {
+        let theme = Theme::default();
+        let session = SessionSnapshot {
+            status: SessionStatus::Close,
+            pid: Some(1),
+            ..sample_sessions()[3].clone()
+        };
+        let text = buffer_text(&render_widget(tile(&session, &theme), 60, 9));
+        assert!(text.contains("closed • 1h ago"));
+    }
+}

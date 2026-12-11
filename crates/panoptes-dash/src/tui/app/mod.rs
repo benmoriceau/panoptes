@@ -1,0 +1,237 @@
+//! The dashboard's model and its pure update functions (the Elm architecture):
+//!
+//! - [`App::handle_event`] takes an [`AppEvent`]: keys go to the focused component, which turns
+//!   them into an [`Action`](super::action::Action); everything else (dashboard updates, ticks,
+//!   effect results) is applied directly.
+//! - [`App::update`] applies an [`Action`](super::action::Action).
+//!
+//! Both only change the model and return the [`Effect`]s to perform; nothing here touches the
+//! terminal, the disk or the engine, so every behaviour is testable without a terminal.
+
+mod events;
+#[cfg(test)]
+mod tests;
+mod update;
+
+use super::action::{AppEvent, Effect};
+use super::state::{
+    ActiveTab, AppInfo, GridView, LoadTicket, Modal, Notice, Selection, TabSummary, ViewOptions,
+    tab_index, tab_summaries, visible_sessions,
+};
+use super::theme::SPINNER_FRAMES;
+use crate::tab_groups::TabGroupStore;
+use panoptes_dash_protocol::{DashboardState, ProviderManifest, SessionSnapshot};
+
+/// Everything the dashboard knows.
+#[derive(Debug, Clone)]
+pub struct App {
+    /// Latest dashboard snapshot from the engine.
+    pub state: DashboardState,
+    /// The user's tab groups.
+    pub tab_groups: TabGroupStore,
+    /// Filters, sort order and detail-view preferences.
+    pub view: ViewOptions,
+    /// Active tab.
+    pub active_tab: ActiveTab,
+    /// Selected tile, anchored to its session.
+    pub selection: Selection,
+    /// Grid scroll and tile geometry of the last frame.
+    pub grid: GridView,
+    /// The open dialog or detail view.
+    pub modal: Modal,
+    /// Current transient notice.
+    pub notice: Option<Notice>,
+    /// Animation frame counter.
+    pub spinner_idx: usize,
+    /// Header and footer information fixed at startup.
+    pub info: AppInfo,
+    /// Time of the event being handled, in Unix milliseconds.
+    pub now_ms: u64,
+    /// Ticket of the next conversation load.
+    next_ticket: u64,
+}
+
+impl App {
+    /// A dashboard showing `state`, with nothing selected or open yet.
+    pub fn new(info: AppInfo, state: DashboardState, tab_groups: TabGroupStore) -> Self {
+        let mut app = Self {
+            state,
+            tab_groups,
+            view: ViewOptions::default(),
+            active_tab: ActiveTab::All,
+            selection: Selection::default(),
+            grid: GridView::default(),
+            modal: Modal::None,
+            notice: None,
+            spinner_idx: 0,
+            info,
+            now_ms: 0,
+            next_ticket: 0,
+        };
+        app.sync_selection();
+        app
+    }
+
+    /// Handles one event at `now_ms` and returns the effects to perform.
+    pub fn handle_event(&mut self, event: AppEvent, now_ms: u64) -> Vec<Effect> {
+        self.now_ms = now_ms;
+        match event {
+            AppEvent::Key(key) => match self.key_action(key) {
+                Some(action) => self.update(action),
+                None => Vec::new(),
+            },
+            AppEvent::Paste(text) => {
+                self.paste(&text);
+                Vec::new()
+            }
+            AppEvent::Resize => Vec::new(),
+            AppEvent::StateUpdated(state) => self.on_state(state),
+            AppEvent::Tick => {
+                self.on_tick();
+                Vec::new()
+            }
+            AppEvent::SwitchDone { label, result } => {
+                self.on_switch_done(&label, result);
+                Vec::new()
+            }
+            AppEvent::DismissDone { label, result } => {
+                self.on_dismiss_done(&label, result);
+                Vec::new()
+            }
+            AppEvent::ConversationLoaded {
+                target,
+                ticket,
+                result,
+            } => self.on_conversation_loaded(&target, ticket, result),
+            AppEvent::MessageSent {
+                target,
+                label,
+                result,
+            } => self.on_message_sent(&target, &label, result),
+            AppEvent::SessionResumed { label, result } => {
+                self.on_session_resumed(&label, result);
+                Vec::new()
+            }
+            AppEvent::SessionStarted {
+                display_name,
+                result,
+            } => {
+                self.on_session_started(&display_name, result);
+                Vec::new()
+            }
+            AppEvent::TabGroupsSaved(result) => {
+                self.on_tab_groups_saved(result);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Providers that declare `supports_start_session`.
+    pub fn launchable_providers(&self) -> Vec<ProviderManifest> {
+        self.state
+            .providers
+            .iter()
+            .filter(|p| p.supports_start_session)
+            .cloned()
+            .collect()
+    }
+
+    /// Whether the trailing `+` "New Session" tile is shown in the grid.
+    pub fn has_new_session_tile(&self) -> bool {
+        self.state
+            .providers
+            .iter()
+            .any(|p| p.supports_start_session)
+    }
+
+    /// Whether the trailing `+` "New Session" tile is currently selected.
+    pub fn is_new_session_selected(&self) -> bool {
+        let visible = self.visible_sessions();
+        let has_new = self.has_new_session_tile();
+        has_new
+            && self
+                .selection
+                .resolve(&visible, true)
+                .is_some_and(|index| index == visible.len())
+    }
+
+    /// Sessions shown on the active tab, in display order.
+    pub fn visible_sessions(&self) -> Vec<SessionSnapshot> {
+        visible_sessions(&self.state, &self.view, &self.active_tab, &self.tab_groups)
+    }
+
+    /// The selected session (the anchored one, or the one now at the selection's position),
+    /// or `None` when the `+` tile is selected or no session is visible.
+    pub fn selected_session(&self) -> Option<SessionSnapshot> {
+        let mut visible = self.visible_sessions();
+        let index = self
+            .selection
+            .resolve(&visible, self.has_new_session_tile())?;
+        (index < visible.len()).then(|| visible.swap_remove(index))
+    }
+
+    /// Re-derives the selection's index after the visible list may have changed.
+    pub fn sync_selection(&mut self) {
+        let visible = self.visible_sessions();
+        self.selection.sync(&visible, self.has_new_session_tile());
+    }
+
+    /// Per-tab session counts.
+    pub fn tab_summaries(&self) -> Vec<TabSummary> {
+        tab_summaries(&self.state, &self.view, &self.tab_groups)
+    }
+
+    /// Index of the active tab in the tab bar.
+    pub fn active_tab_index(&self) -> usize {
+        tab_index(&self.tab_groups, &self.active_tab)
+    }
+
+    /// Switches tab, selecting its first tile and scrolling to the top when it changes.
+    pub fn set_active_tab(&mut self, tab: ActiveTab) {
+        if self.active_tab != tab {
+            self.active_tab = tab;
+            self.selection.reset();
+            self.grid.clear();
+            self.sync_selection();
+        }
+    }
+
+    /// Falls back to `All` when the active tab group was deleted.
+    pub fn ensure_valid_active_tab(&mut self) {
+        if !self.active_tab.exists_in(&self.tab_groups) {
+            self.set_active_tab(ActiveTab::All);
+        }
+    }
+
+    /// Advances the spinner animation by one frame.
+    pub fn advance_spinner(&mut self) {
+        self.spinner_idx = (self.spinner_idx + 1) % SPINNER_FRAMES.len();
+    }
+
+    /// Shows an informational notice for `ttl_ms`.
+    fn inform(&mut self, text: impl Into<String>, ttl_ms: u64) {
+        self.notice = Some(Notice::info(text, self.now_ms, ttl_ms));
+    }
+
+    /// Shows an error notice for `ttl_ms`.
+    fn warn(&mut self, text: impl Into<String>, ttl_ms: u64) {
+        self.notice = Some(Notice::error(text, self.now_ms, ttl_ms));
+    }
+
+    /// Allocates the ticket of a conversation load.
+    fn take_ticket(&mut self) -> LoadTicket {
+        let ticket = LoadTicket(self.next_ticket);
+        self.next_ticket += 1;
+        ticket
+    }
+
+    /// The ticket the next conversation load will get.
+    fn peek_ticket(&self) -> LoadTicket {
+        LoadTicket(self.next_ticket)
+    }
+
+    /// Effect saving the tab groups as they are now.
+    fn save_tab_groups(&self) -> Effect {
+        Effect::SaveTabGroups(self.tab_groups.clone())
+    }
+}

@@ -1,0 +1,467 @@
+# `panoptes` System Architecture
+
+This document describes the internal architecture of `panoptes`: crate boundaries, runtime topology, how components communicate across async tasks, blocking thread pools, and stdio pipes, and how the subsystems work internally.
+
+For the wire-level contract spoken by 3rd-party plugins, see [`PROTOCOL.md`](PROTOCOL.md).
+
+---
+
+## 1. Workspace & Crate Boundaries
+
+The workspace is split into four crates with strictly one-way dependencies:
+
+```mermaid
+flowchart LR
+    P["panoptes-dash-protocol (wire types, JSON-RPC envelopes, plugin SDK)"]
+    C["panoptes-dash-core (interfaces, engine, provider_support, plugin host, terminal)"]
+    R["panoptes-dash-providers (built-in coding agent providers)"]
+    B["panoptes-dash (CLI, bootstrap, subcommands, Ratatui Elm TUI)"]
+
+    P --> C --> R --> B
+    P --> B
+    C --> B
+```
+
+| Crate | Responsibility | Boundary Rules |
+|---|---|---|
+| `panoptes-dash-protocol` | Canonical data model (`DashboardState`, `SessionSnapshot`, `SessionLink`, `SessionGroup`, `SessionConversation`), JSON-RPC 2.0 envelopes, and the `sdk` module for plugin authors. | Zero internal workspace dependencies; stable external contract with 3rd-party plugins. |
+| `panoptes-dash-core` | `AgentAdapter` trait, `DashboardEngine`, `provider_support` (`jsonl`, `text`, `process`, `run_blocking`, `Deliver`, `Launch`), `StdioPluginAdapter` host, and `terminal` focus/delivery/launch layer. | Library only: no stdout/stderr printing, no `anyhow`, no CLI concerns. Returns typed `thiserror` enums (`AdapterError`, `SendError`, `StartSessionError`, `ResumeSessionError`, `PluginHostError`, `TerminalError`). |
+| `panoptes-dash-providers` | Built-in `AgentAdapter` implementations plus `register_builtin_providers`. | Library only: depends on `panoptes-dash-protocol` and `panoptes-dash-core`, keeping provider-specific discovery/parsing isolated from the core engine. |
+| `panoptes-dash` | `clap` CLI (`panoptes`), startup wiring (`bootstrap`), one-shot subcommands (`list`, `show`, `send`, `start`, `resume`), `TabGroupStore`, `tracing` setup, and the interactive `ratatui` TUI. | Owns all user-facing output, process signals, and terminal raw mode. |
+
+### Technology Choices
+
+`panoptes` is built in Rust (`tokio` + `ratatui` + `crossterm`):
+
+- **Sub-second TUI responsiveness**: immediate-mode rendering with negligible CPU/RAM overhead, no GC pauses, and single-binary distribution.
+- **No server**: the TUI, the polling engine and the plugin host share one Tokio runtime and talk over in-process channels; `panoptes` opens no network port.
+- **Shared typed schema**: `panoptes-dash-protocol` guarantees that the TUI, CLI `--json` output, built-in providers, and Rust plugins speak identical wire types.
+
+---
+
+## 2. Component Communication & Runtime Topology
+
+At runtime, `panoptes` coordinates multiple concurrent tasks and OS process boundaries inside a single Tokio runtime:
+
+```mermaid
+flowchart TD
+    subgraph External["External Processes & Files"]
+        ProviderFiles["Built-in provider state directories"]
+        PluginProc["Plugin Child Process (stdin/stdout NDJSON; stderr to /dev/null)"]
+        Terminals["Host Terminals (tmux, Terminal.app, iTerm2, WezTerm, kitty)"]
+        UserTTY["User TTY (crossterm input / ratatui frames)"]
+        GroupsFile["groups.json"]
+    end
+
+    subgraph Providers["Providers & Plugin Host"]
+        Builtins["Built-in AgentAdapters (blocking work via spawn_blocking)"]
+        Plugin["StdioPluginAdapter + RpcClient (stdin Mutex writer + stdout read_loop)"]
+        Relay["forward_notifications task"]
+    end
+
+    subgraph Engine["DashboardEngine Task"]
+        Store["SessionStore (sessions, verified SendTargets, pushed, dismissed)"]
+        LinkCluster["links + clustering"]
+        PushedConv["PushedConversations (Arc RwLock)"]
+        ConvSvc["ConversationService"]
+    end
+
+    subgraph TUI["Interactive TUI (tui::event_loop)"]
+        Loop["Event Loop (tokio::select!)"]
+        App["App (pure Elm model + update)"]
+        Effects["EffectRunner (background tasks)"]
+    end
+
+    ProviderFiles <-->|"spawn_blocking file/DB reads"| Builtins
+    Builtins -->|"spawn_blocking ps + paste + launch"| Terminals
+    Plugin <-->|"NDJSON stdin/stdout pipes"| PluginProc
+    Plugin -->|"plugin_tx mpsc(1024)"| Relay
+    Relay -->|"ingest_tx mpsc(1024)"| Store
+
+    Store <-->|"poll_sessions / poll_links"| Builtins
+    Store <-->|"poll_sessions / poll_links"| Plugin
+    Store --> LinkCluster
+    Store -->|"ConversationSnapshot"| PushedConv
+
+    Store -->|"targets_tx watch"| ConvSvc
+    LinkCluster -->|"state_tx watch"| Loop
+
+    ConvSvc -->|"get_conversation / send_to / start_session / resume_session"| Builtins
+    ConvSvc -->|"get_conversation / send_to / start_session / resume_session"| Plugin
+    PushedConv --> ConvSvc
+
+    UserTTY <-->|"events / frames"| Loop
+    Loop <-->|"AppEvent / Vec of Effect"| App
+    App --> Effects
+    Effects -->|"results_tx unbounded"| Loop
+    Effects -->|"dismiss_tx unbounded"| Store
+    Effects --> ConvSvc
+    Effects -->|"spawn_blocking focus_session"| Terminals
+    Effects -->|"TabGroupSaver coalesce"| GroupsFile
+```
+
+### Channel & Synchronization Inventory
+
+| Mechanism | Type & Capacity | Producer(s) → Consumer(s) | Semantics & Backpressure |
+|---|---|---|---|
+| Plugin pipe (`stdin` / `stdout`) | OS pipes (UTF-8 NDJSON) | `RpcClient` ↔ child plugin | `RpcClient` serializes writes with `tokio::sync::Mutex`; a dedicated `read_loop` task splits `stdout` on `\n`. `stderr` goes to `/dev/null`. |
+| `Pending` map | `std::sync::Mutex<Option<HashMap<u64, oneshot::Sender>>>` | `RpcClient::call` ↔ `read_loop` | Matches replies by `id`. Timeouts remove the entry; `stdout` EOF closes the map and wakes all callers with `TransportError::Closed`. |
+| `plugin_tx` / `plugin_rx` | `tokio::sync::mpsc` (`1024`) | `StdioPluginAdapter` (`read_loop`) → `forward_notifications` | Awaits room when full; stalls `read_loop` rather than dropping plugin notifications. |
+| `ingest_tx` / `ingest_rx` | `tokio::sync::mpsc` (`1024`, `INGEST_CAPACITY`) | `forward_notifications` → `DashboardEngine` | Relay awaits room (`send`), which pauses the plugin's `read_loop`. Engine also drains `ingest_rx` during `poll_while_ingesting()`. |
+| `dismiss_tx` / `dismiss_rx` | `tokio::sync::mpsc::unbounded` | TUI `EffectRunner` → `DashboardEngine` | Drained immediately after `ingest_rx` so user dismissals win over simultaneous pushes. |
+| `shutdown_tx` / `shutdown_rx` | `tokio::sync::watch<bool>` | `EngineTask::stop` → `DashboardEngine::run` | Triggers clean shutdown: closes `ingest_rx` first, then calls `shutdown()` on every registered adapter. |
+| `targets_tx` / `targets_rx` | `tokio::sync::watch<Arc<SendTargets>>` | `DashboardEngine` → `ConversationService` | Provider-verified polled session snapshots (send and resume targets). Updated **before** `state_tx` on every publish so clients reacting to state can immediately send or resume. |
+| `state_tx` / `state_rx` | `tokio::sync::watch<DashboardState>` | `DashboardEngine` → TUI event loop | Latest snapshot; coalesces intermediate states if a consumer is busy. |
+| `PushedConversations` | `Arc<RwLock<HashMap<SessionEndpoint, SessionConversation>>>` | `SessionStore` (writer) → `ConversationService` (readers) | Stores `agent.conversation_snapshot` transcripts; used as fallback when polling produces no messages. |
+| TUI `results_tx` / `results_rx` | `tokio::sync::mpsc::unbounded` | `EffectRunner` tasks → `tui::event_loop` | Delivers `AppEvent` results (`ConversationLoaded`, `MessageSent`, `SessionStarted`, `SessionResumed`, `SwitchDone`, `DismissDone`, `TabGroupsSaved`). |
+| `TabGroupSaver` channel | `tokio::sync::mpsc::unbounded` | `EffectRunner` → `TabGroupSaver` task | Coalesces queued `TabGroupStore` snapshots with `try_recv` so only the newest state is written to disk; flushed up to `2s` on exit. |
+
+---
+
+## 3. End-to-End Communication Flows
+
+### 3.1 Poll, Push & State Publication
+
+```mermaid
+sequenceDiagram
+    participant Tick as "Interval / Push"
+    participant Eng as "DashboardEngine"
+    participant Ad as "AgentAdapter(s)"
+    participant Store as "SessionStore"
+    participant Watch as "targets_tx / state_tx"
+
+    alt Periodic tick (default 1000ms)
+        Tick->>Eng: "ticker.tick()"
+        Eng->>Store: "drain ingest_rx, then dismiss_rx"
+        par Concurrent adapter poll (850ms timeout each)
+            Eng->>Ad: "poll_sessions(&ctx) then poll_links(&ctx, &sessions)"
+            Ad-->>Eng: "sessions + links (or error/timeout)"
+        and Keep draining ingest_rx
+            Eng->>Store: "apply_notification(notification)"
+        end
+        Eng->>Store: "apply_polls(polls, now)"
+    else Immediate push or dismissal
+        Tick->>Eng: "ingest_rx / dismiss_rx ready"
+        Eng->>Store: "apply_notification / dismiss + drain_queues"
+    end
+
+    Eng->>Eng: "merge_valid_links -> build_clusters -> order_sessions"
+    Eng->>Watch: "targets_tx.send_replace(verified)"
+    Eng->>Watch: "state_tx.send_replace(state)"
+```
+
+Draining `ingest_rx` inside `poll_while_ingesting()` is essential for stdio plugins: a plugin shares a single `stdout` pipe for both async notifications and RPC poll replies. If `ingest_rx` filled up while `RpcClient::read_loop` waited to forward a notification, the plugin's poll reply behind it would stall. Consuming `ingest_rx` concurrently during the poll guarantees forward progress.
+
+### 3.2 Verified Message Delivery & Trust Policy
+
+```mermaid
+sequenceDiagram
+    participant Caller as "TUI / CLI send"
+    participant Svc as "ConversationService"
+    participant Send as "engine::send::deliver"
+    participant Targets as "SendTargets (verified)"
+    participant Ad as "Registered Adapter"
+    participant Term as "Host Terminal"
+
+    Caller->>Svc: "send_to(endpoint, raw)"
+    Svc->>Send: "deliver(&registry, &targets, endpoint, raw)"
+    Send->>Send: "sanitize_message(raw) [max 16,000 chars]"
+    Send->>Send: "require adapter with supports_send_message == true"
+    Send->>Targets: "targets.get(endpoint)"
+    alt Not in verified polled map (e.g. pushed-only)
+        Send-->>Caller: "Err(SendError::NotFound)"
+    else Verified session found
+        Send->>Send: "ensure_sendable(target)"
+        Send->>Ad: "adapter.send_message(target, &sanitized)"
+        alt Built-in Provider (spawn_blocking)
+            Ad->>Ad: "re-read <pid>.json, check kill(pid,0), ps etime vs startedAt, WaitingForInput"
+            Ad->>Term: "deliver_message (bracketed paste + Enter, no focus steal)"
+            Ad-->>Caller: "SendMessageResult"
+        else StdioPluginAdapter
+            Ad->>Ad: "agent.send_message RPC (3s timeout)"
+            Ad-->>Caller: "SendMessageResult"
+        end
+    end
+```
+
+Key trust invariant: `SessionSnapshot` values pushed via stdio plugin notifications write only to the display `sessions` map — **never** to `SendTargets` (`verified`). A pushed payload can never spoof a PID, redirect terminal keystrokes, or get a session resumed.
+
+### 3.3 Conversation Transcript Lookup
+
+```mermaid
+sequenceDiagram
+    participant Caller as "TUI / CLI show"
+    participant Svc as "ConversationService"
+    participant Ad as "Registered Adapter"
+    participant Cache as "PushedConversations"
+
+    Caller->>Svc: "get_conversation(agent_id, session_id)"
+    alt Adapter exists and supports_poll == true
+        Svc->>Ad: "adapter.get_conversation(session_id)"
+        Ad-->>Svc: "SessionConversation"
+        alt messages is non-empty
+            Svc-->>Caller: "SessionConversation (from adapter)"
+        else messages is empty
+            Svc->>Cache: "get(endpoint)"
+            Cache-->>Svc: "Option<SessionConversation>"
+            Svc-->>Caller: "pushed transcript or empty"
+        end
+    else No polling adapter
+        Svc->>Cache: "get(endpoint)"
+        Svc-->>Caller: "pushed transcript or empty"
+    end
+```
+
+### 3.4 Starting a New Session
+
+```mermaid
+sequenceDiagram
+    participant Caller as "TUI (+ tile) / CLI start"
+    participant Svc as "ConversationService"
+    participant Start as "engine::start::launch"
+    participant Ad as "Registered Adapter"
+    participant Term as "Host Terminal (launch_in_terminal)"
+
+    Caller->>Svc: "start_session(agent_id, params)"
+    Svc->>Start: "launch(&registry, agent_id, params)"
+    Start->>Start: "validate cwd (no control chars) & sanitize prompt"
+    Start->>Start: "require adapter with supports_start_session == true"
+    Start->>Ad: "adapter.start_session(&normalized)"
+    alt Built-in Provider (spawn_blocking)
+        Ad->>Ad: "resolve_launch_cwd (expand ~, verify dir exists)"
+        Ad->>Term: "launch_in_terminal (tmux / WezTerm / kitty / iTerm2 / Terminal.app)"
+        Term-->>Caller: "StartSessionResult { ok: true, launch }"
+    else StdioPluginAdapter
+        Ad->>Ad: "agent.start_session RPC (5s timeout)"
+        Ad-->>Caller: "StartSessionResult { ok, session_id?, launch? }"
+    end
+```
+
+Once a built-in provider's CLI starts in the new terminal tab/window, its normal presence/state files are picked up automatically on the next 1-second poll.
+
+### 3.5 Resuming a Closed Session
+
+```mermaid
+sequenceDiagram
+    participant Caller as "TUI (s on a closed tile) / CLI resume"
+    participant Svc as "ConversationService"
+    participant Resume as "engine::resume::resume"
+    participant Targets as "SendTargets (verified)"
+    participant Ad as "Registered Adapter"
+    participant Term as "Host Terminal (launch_in_terminal)"
+
+    Caller->>Svc: "resume_session(endpoint)"
+    Svc->>Resume: "resume(&registry, &targets, endpoint)"
+    Resume->>Resume: "require adapter with supports_resume_session == true"
+    Resume->>Targets: "targets.get(endpoint)"
+    alt Not in verified polled map (e.g. pushed-only, dismissed)
+        Resume-->>Caller: "Err(ResumeSessionError::NotFound)"
+    else Session is still open
+        Resume-->>Caller: "Err(ResumeSessionError::StillOpen)"
+    else Verified closed session
+        Resume->>Ad: "adapter.resume_session(target)"
+        alt Built-in Provider (spawn_blocking)
+            Ad->>Ad: "re-check on disk: still closed, still stored, resumable kind, workspace exists"
+            Ad->>Term: "launch_in_terminal (agent CLI resume command)"
+            Ad-->>Caller: "ResumeSessionResult { ok: true, launch }"
+        else StdioPluginAdapter
+            Ad->>Ad: "agent.resume_session RPC (5s timeout)"
+            Ad-->>Caller: "ResumeSessionResult { ok, launch? }"
+        end
+    end
+```
+
+In the TUI, `s` (switch) on a closed session whose provider declares `supports_resume_session` emits `Effect::ResumeSession` instead of `Effect::SwitchSession`, and the footer hint reads `s: Resume`. Closed sessions of other providers are refused with a notice. The Claude Code provider runs `claude --resume=<id>` after checking that no live process holds the session (pid files in `~/.claude/sessions/`, background processes included) and that its transcript still exists. Claude Code files a session under the directory it started in and only finds it again from there, while the transcript's `cwd` follows the session into subdirectories, so the command runs in the closest ancestor of that `cwd` whose project name is the transcript's directory name. The Antigravity provider resumes only Antigravity CLI conversations (`agy --conversation=<id>`, run in the conversation's workspace); IDE conversations are refused.
+
+### 3.6 Graceful Shutdown
+
+```mermaid
+sequenceDiagram
+    participant Stop as "TUI Quit / SIGINT / SIGTERM"
+    participant Loop as "tui::event_loop"
+    participant EngTask as "EngineTask"
+    participant Eng as "DashboardEngine"
+    participant Plug as "StdioPluginAdapter"
+
+    Stop->>Loop: "Exit requested"
+    opt TUI mode
+        Loop->>Loop: "EffectRunner::shutdown (flush TabGroupSaver up to 2s) + restore TTY"
+    end
+    Loop->>EngTask: "stop() -> shutdown_tx.send_replace(true)"
+    EngTask->>Eng: "break run() loop"
+    Eng->>Eng: "ingest_rx.close() (unblock waiting plugins)"
+    loop For each registered adapter
+        Eng->>Plug: "adapter.shutdown()"
+        Plug->>Plug: "agent.shutdown RPC (250ms) -> wait (250ms) -> kill()"
+    end
+    EngTask-->>Loop: "engine task joined"
+```
+
+---
+
+## 4. Process Modes (`panoptes` Entry Points)
+
+`crates/panoptes-dash/src/main.rs` parses CLI flags via `Cli::parse()`, initializes logging, calls `Runtime::start(&global)` (`crates/panoptes-dash/src/bootstrap.rs`), and wires components differently per mode:
+
+| Mode | Engine Lifecycle | Primary I/O |
+|---|---|---|
+| **Dashboard** (no subcommand) | `EngineTask::spawn` background loop | Full-screen `ratatui` TUI on TTY; logs to `panoptes.log` (`info` default) |
+| **`list`** | Single `engine.tick_once().await` | Table or `DashboardState` JSON on stdout; warnings/logs on stderr |
+| **`show`** | Single `engine.tick_once().await` + `get_conversation` | Transcript or `SessionConversation` JSON on stdout; warnings/logs on stderr |
+| **`send`** | Single `engine.tick_once().await` + `send_message` | Receipt or `SendMessageResult` JSON on stdout; errors on stderr, exit `1` on failure |
+| **`start`** | Direct `start_session` via registered provider | Receipt or `StartSessionResult` JSON on stdout; errors on stderr, exit `1` on failure |
+| **`resume`** | Single `engine.tick_once().await` + `resume_session` | Receipt or `ResumeSessionResult` JSON on stdout; errors on stderr, exit `1` on failure |
+
+Startup order in `Runtime::start`:
+1. Register built-in providers (`panoptes_dash_providers::register_builtin_providers`).
+2. Discover plugin executables in `<config dir>/panoptes/plugins/` (sorted by path), followed by explicit `--plugin` arguments.
+3. Spawn each plugin and wait for `agent.handshake`; failed plugins become non-fatal startup warnings. A plugin claiming an `agent_id` that is already registered (a built-in provider's or an earlier plugin's) is shut down and also reported as a warning, since `AdapterRegistry::find` would otherwise always resolve that id to the first adapter.
+4. Construct `DashboardEngine` and spawn `forward_notifications` to relay `plugin_rx` → `engine.ingest_sender()`.
+
+---
+
+## 5. Subsystem Internals
+
+### 5.1 Dashboard Engine (`crates/panoptes-dash-core/src/engine/`)
+
+- **`SessionStore` (`store.rs`)**:
+  - Maintains `sessions` (merged display view), `verified` (provider-polled copies only), `pushed` (endpoints written by push notifications not yet observed in a poll), `dismissed` (ignored for the remainder of the run), `polled_links`, and `pushed_links`.
+  - When a `supports_poll` provider stops reporting a previously open non-pushed session, `SessionStore` retains it with `status = SessionStatus::Close`, `pid = None`, and `status_detail = Some("session closed")`.
+  - Polled sessions with an empty `agent_id` inherit the adapter's `agent_id`; sessions claiming another `agent_id` are dropped and reported in `DashboardState::errors`.
+  - `SessionUpsert` with `updated_at_ms == 0` is stamped with the engine's current clock (`now_ms()`).
+- **Link Merging (`links.rs`)**:
+  - Collects raw links from all polled and pushed sources, drops self-loops and links referencing unknown sessions, treats `LinkDirection::Unknown` as `Bidirectional`, and collapses each unordered endpoint pair into a single `SessionLink` (upgrading opposite or bidirectional observations to `Bidirectional` with normalized `(low, high)` endpoints, keeping max `message_count` and `last_activity_ms`, and preserving the most recent non-empty summary). Sorted by `last_activity_ms` descending.
+- **Clustering & Ordering (`clustering.rs`)**:
+  - Computes undirected connected components of size ≥ 2 over merged links.
+  - Each cluster gets a stable ID `cluster:<smallest.agent_id>/<smallest.session_id>` (derived from membership rather than rank so activity reordering never renames a cluster) and tags every member's `SessionSnapshot::group_id`.
+  - Members inside a cluster sort hub-first (highest link degree → open → oldest `started_at_ms` → endpoint).
+  - Published `DashboardState::sessions` order: clustered sessions first (clusters with an open member before closed-only clusters, then by `last_activity_ms` desc), then unclustered open sessions (newest first), then unclustered closed sessions (most recently updated first).
+
+### 5.2 Built-in Providers (`crates/panoptes-dash-providers/`)
+
+Built-in providers live in `crates/panoptes-dash-providers/` and are registered via `register_builtin_providers(&mut registry, &provider_dirs)` (with optional per-provider state directory overrides passed via `--provider-dir <AGENT_ID>=<DIR>`).
+
+Each built-in provider follows the same architecture:
+- **Offload blocking work**: wraps its internal state behind an `Arc<Mutex<...>>` and dispatches all disk I/O, incremental JSONL reads (`panoptes_dash_core::provider_support::jsonl`), process inspection, and terminal commands onto Tokio's blocking pool (`provider_support::run_blocking`).
+- **Incremental transcript reading**: caches file offsets/lengths/mtimes so unchanged files are skipped in `O(1)` and appended transcripts read only new bytes.
+- **Send-time target re-verification**: immediately before typing into a terminal via `panoptes_dash_core::terminal::deliver_message`, re-verifies process liveness, PID ownership, and prompt readiness so keystrokes never reach a dead, recycled, or prompt-blocked process.
+- **Terminal session launching**: providers with `supports_start_session: true` validate the requested working directory and invoke `panoptes_dash_core::terminal::launch_in_terminal`.
+- **Resume-time re-verification**: providers with `supports_resume_session: true` re-check a closed session on disk (not reopened since the last poll, still stored, of a resumable kind, workspace still present) before launching the agent CLI's resume command through the same `launch_in_terminal`.
+
+See the module-level `//!` docs inside `crates/panoptes-dash-providers/src/` for provider-specific discovery, usage, link-parsing, and send-verification details.
+
+### 5.3 Plugin Host (`crates/panoptes-dash-core/src/plugin_host/`)
+
+- `discovery.rs`: scans `<config dir>/panoptes/plugins/` for executable regular files.
+- `process.rs`: spawns discovered executables directly (`PluginCommand::Executable`, no shell) and spawns whitespace `--plugin` strings via `sh -c` (`PluginCommand::Shell`). Pipes `stdin`/`stdout`, sets `stderr` to `/dev/null`, and enables `kill_on_drop(true)`.
+- `rpc.rs`: `RpcClient` assigns monotonically increasing `u64` request IDs, enforces per-call timeouts, matches responses by `id`, logs/skips malformed `stdout` lines, drops late replies, and forwards `PluginNotification`s to the bounded `plugin_tx` channel.
+- `mod.rs`: `StdioPluginAdapter` implements `AgentAdapter`, performs `agent.handshake` on startup, maps `-32601` (*Method not found*) on optional methods to empty results / `SendError::Unsupported` / `StartSessionError::Unsupported` / `ResumeSessionError::Unsupported`, forwards `agent.start_session` and `agent.resume_session` when `supports_start_session` / `supports_resume_session` are set, and handles `agent.shutdown` + `child.kill()` fallback.
+
+### 5.4 Terminal Interaction Layer (`crates/panoptes-dash-core/src/terminal/`)
+
+- **`CommandRunner` (`runner.rs`)**: every external command (`ps`, `tmux`, `osascript`, `wezterm`, `kitty`) executes via `CommandSpec` (program + argv + optional stdin + timeout, `DEFAULT_COMMAND_TIMEOUT = 10s`) with no shell interpolation. Tests inject `FakeRunner` to verify exact argv/stdin without touching real terminals.
+- **Host detection (`process.rs`, `host.rs`)**: walks the parent PID chain via `ps` to identify the outermost terminal host (`Terminal.app`, `iTerm2`, `WezTerm`, `kitty`, or macOS `.app` bundle) and whether `tmux` sits between the session and its host.
+- **Backends (`backends/`)**: dedicated implementations for `tmux`, `Terminal.app`, `iTerm2`, `WezTerm`, `kitty`, generic macOS apps (`macos_app`), and fallback `tty`. AppleScript backends pass untrusted values as argv rather than splicing them into script text (`osascript.rs`).
+- **Session launching (`launch.rs`)**: detects the current `panoptes` process's own terminal host (`inspect_process_chain` + `detect_host_terminal`) and opens a new tab/pane/window running the provider's CLI (`tmux new-window -c <cwd> -- <program> <args…>`, `wezterm cli spawn`, `kitty @ launch --type=tab`, or iTerm2/Terminal.app `osascript` with strictly POSIX single-quoted command strings passed via `argv`, falling back to Terminal.app on macOS).
+- **Safety (`message.rs`)**: `sanitize_message` normalizes CRLF/CR to `\n`, strips control characters except `\n` and `\t` (preventing bracketed-paste breakout such as `ESC [201~`), trims trailing newlines, and caps length at `MAX_MESSAGE_CHARS = 16_000`. `ensure_sendable` blocks closed sessions and prompt-blocked sessions (`WaitingForInput` with a non-empty `status_detail`).
+
+### 5.5 Interactive TUI (`crates/panoptes-dash/src/tui/`)
+
+The TUI strictly follows the Elm architecture:
+
+```mermaid
+flowchart LR
+    Inputs["Keys / StateUpdated / Tick / AppEvent"] -->|"keymap + input"| Action["Action"]
+    Action -->|"pure App::update"| State["App State + Vec of Effect"]
+    State -->|"EffectRunner (async / blocking)"| Results["AppEvent (results_tx)"]
+    Results --> Inputs
+    State -->|"each frame: layout::update"| Layout["FrameLayout"]
+    Layout --> View["DashboardScreen + Widgets + Theme (read-only)"]
+```
+
+Key design invariants:
+- **Pure state transitions**: `App::handle_event` and `App::update` never perform I/O, `.await`, or terminal calls; slow operations (`LoadConversation`, `SendMessage`, `StartSession`, `ResumeSession`, `SwitchSession`, `SaveTabGroups`, `DismissSession`) are emitted as `Effect` variants and executed by `EffectRunner`.
+- **Layout-render separation**: `layout::update` is the sole place writing frame geometry (grid rects, selection index, scroll offsets, wrapped conversation cache) back to `App`. `view.rs` and `tui/widgets/` are read-only and source all colors/icons from `Theme`.
+- **Single source of truth for keys**: `tui/keymap.rs` defines all bindings and derives footer/tab-bar/modal key hints automatically.
+- **Single `Modal` enum, `+` tile & anchored selection**: overlays live in `state::modal::Modal` (`NewSession`, `NewTabGroup`, `AssignTabGroup`, `ConfirmDelete`, `Detail`; at most one active). When any registered provider declares `supports_start_session`, `scene::build_scene` appends a trailing `SceneCell::NewSession` (`widgets/new_session_tile.rs`) that participates in spatial navigation and scrolling; selection tracks `SelectionAnchor` (`Session(SessionEndpoint)` or `NewSession` in `state/selection.rs`) so background reorders never jump focus.
+- **Cluster Graph Rendering (`tui/layout/graph/`)**: connected clusters are laid out via a Sugiyama-style pipeline (`edges` → `layering` → `crossing` minimization → `placement` & `tracks` → `routing`, `ports`, and `draw` onto a `wire_canvas`) using orthogonal Unicode box-drawing characters and message-count badges.
+- **Tab Groups vs. Clusters**: user-created tabs (`TabGroupStore` in `crates/panoptes-dash/src/tab_groups.rs`, persisted atomically to `groups.json`) organize tiles independently of engine-detected communication *clusters* (`DashboardState::groups`).
+
+---
+
+## 6. Extending `panoptes`
+
+| Approach | Best For | Language | Message Sending / Session Launch & Resume |
+|---|---|---|---|
+| **Built-in `AgentAdapter`** | Deep local inspection (files, pricing, terminal PID verification) shipped inside `panoptes-dash-providers` | Rust | Full send (with target verification), launch & resume (`terminal::launch_in_terminal`) |
+| **Stdio JSON-RPC 2.0 Plugin** | Independent agents (OpenCode, Codex CLI, custom runners) distributed separately | Any (Rust SDK provided) | `agent.send_message` / `agent.start_session` / `agent.resume_session` when declared in manifest |
+
+### Adding a Built-in Coding Agent Provider
+
+1. Create `crates/panoptes-dash-providers/src/<agent>/` (or `<agent>.rs`) implementing `panoptes_dash_core::adapter::AgentAdapter` using `panoptes_dash_core::provider_support`, offloading blocking disk/process I/O to `tokio::task::spawn_blocking`:
+
+   ```rust
+   use panoptes_dash_core::adapter::{AdapterResult, AgentAdapter, PollContext};
+   use panoptes_dash_protocol::{PROTOCOL_VERSION, ProviderManifest, SessionSnapshot};
+   use async_trait::async_trait;
+
+   pub struct OpenCodeAdapter;
+
+   #[async_trait]
+   impl AgentAdapter for OpenCodeAdapter {
+       fn manifest(&self) -> ProviderManifest {
+           ProviderManifest {
+               agent_id: "opencode".to_string(),
+               display_name: "OpenCode".to_string(),
+               protocol_version: PROTOCOL_VERSION.to_string(),
+               supports_poll: true,
+               supports_push: false,
+               supports_send_message: false, // enable only with send-time target verification
+               supports_start_session: false, // enable if the adapter can launch new sessions safely
+               supports_resume_session: false, // enable if it can re-verify and resume closed sessions
+           }
+       }
+
+       async fn poll_sessions(&self, _ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>> {
+           tokio::task::spawn_blocking(|| {
+               // Read local session state without blocking the Tokio runtime.
+               Ok(Vec::new())
+           })
+           .await
+           .map_err(|source| panoptes_dash_core::error::AdapterError::TaskFailed {
+               task: "OpenCode session poll".to_string(),
+               source,
+           })?
+       }
+   }
+   ```
+
+2. Register the adapter in `crates/panoptes-dash-providers/src/lib.rs` inside `register_builtin_providers`.
+3. Test against a temporary directory (never the user's real home directory).
+
+For the complete end-to-end playbook (discovery, protocol mapping, templates, testing matrix, and CI checks), follow [`recipes/new-protocol-implementation.md`](recipes/new-protocol-implementation.md). For external integrations via Stdio JSON-RPC 2.0, see [`PROTOCOL.md`](PROTOCOL.md).
+
+---
+
+## 7. Security Boundaries, Runtime Files & Logging
+
+### Security Summary
+
+- **No network surface**: `panoptes` opens no listening socket; the only inputs are the user's keys and CLI arguments, provider state files, and the stdout of plugins the user installed or named.
+- **No unverified terminal injection**: messages sent via the TUI or CLI only reach sessions reported by a `supports_send_message` provider's own poll. Pushed sessions are display-only, and plugin sessions are never typed into by the core. Session launches validate working directories against control characters, sanitize prompts, and route strictly through providers declaring `supports_start_session`.
+- **Verified resumes**: only closed sessions reported by a `supports_resume_session` provider's own poll can be resumed, through that provider, which re-checks the session on disk before launching anything. Pushed sessions are never resumed.
+- **PID & prompt safety**: built-in providers re-verify process liveness, PID ownership (against PID reuse), and prompt status before typing `SanitizedMessage` without stealing focus.
+
+### Platform Runtime Files
+
+| File | macOS | Linux | Windows |
+|---|---|---|---|
+| **Auto-discovered plugins** | `~/Library/Application Support/panoptes/plugins/` | `$XDG_CONFIG_HOME/panoptes/plugins/` (else `~/.config/panoptes/plugins/`) | `%APPDATA%\panoptes\plugins\` |
+| **TUI tab groups** | `~/Library/Application Support/panoptes/groups.json` | `$XDG_CONFIG_HOME/panoptes/groups.json` (else `~/.config/panoptes/groups.json`) | `%APPDATA%\panoptes\groups.json` |
+| **Dashboard default log** | `~/Library/Caches/panoptes/panoptes.log` | `$XDG_STATE_HOME/panoptes/panoptes.log` (else `~/.local/state/panoptes/panoptes.log`) | `%LOCALAPPDATA%\panoptes\panoptes.log` |
+
+### Logging (`crates/panoptes-dash/src/bootstrap/logging.rs`)
+
+- **Destination**: `--log-file <path>` when passed; otherwise the interactive dashboard appends to `panoptes.log` in the per-user state directory (because the TUI owns the terminal), while `list`, `show`, `send`, `start`, and `resume` log to `stderr`.
+- **Filter level**: `PANOPTES_LOG`, falling back to `RUST_LOG` (`tracing-subscriber` `EnvFilter` directive syntax, e.g. `debug` or `panoptes_dash_core=debug,info`). Defaults to `info` for log files and `warn` for `stderr`.
+- **Properties**: log files are created with mode `0600` on Unix, appended to without rotation, and contain no ANSI color codes. Invalid filters fall back to the default level and unwritable log paths disable logging cleanly — both surface as startup warnings rather than aborting execution. Message contents sent to sessions are never logged.

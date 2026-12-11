@@ -1,0 +1,19 @@
+---
+source: crates/panoptes-dash/src/commands/show.rs
+expression: "render(&session(\"s1\").build(), &conversation(messages))"
+---
+Agent Alpha | s1 | status: idle
+Title: Task s1
+Dir:   /tmp/proj
+================================================================================================
+
+[You]
+Prompt
+
+[Agent Alpha]
+Reply
+  * [Bash] ls
+
+[⇄ Peer from p1]
+Hi
+  * [System] Done

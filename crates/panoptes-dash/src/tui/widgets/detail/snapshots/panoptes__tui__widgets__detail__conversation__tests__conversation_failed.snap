@@ -1,0 +1,5 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/detail/conversation.rs
+expression: "render(transcript, session, 0, 2)"
+---
+Failed to load conversation: disk error

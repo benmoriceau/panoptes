@@ -1,0 +1,18 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/assign_tab_group.rs
+expression: "render(&state(1), &groups, 16)"
+---
+
+
+   ╔ Assign Tile to Group ════════════════════════════════════════╗
+   ║Tile: minesweeper-b0 · Build minesweeper CLI game             ║
+   ║Current: [Ops]                                                ║
+   ║                                                              ║
+   ║  [0/u] (No group / Ungrouped)                                ║
+   ║▶ [1] [Core]                                                  ║
+   ║  [2] [Ops] ✓                                                 ║
+   ║  [n]   + Create new group…                                   ║
+   ║                                                              ║
+   ║                                                              ║
+   ║[jk/↓↑] Select  [Enter] Apply  [n] New  [d] Del  [Esc] Cancel ║
+   ╚══════════════════════════════════════════════════════════════╝

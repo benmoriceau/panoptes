@@ -1,0 +1,22 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/tile_grid.rs
+expression: buffer_text(&buf)
+---
+╭ Agent Alpha (minesweeper-b0) ──────────────────╮╭ Agent Alpha (snake-c9) ────────────────────────╮
+│◆ waiting for input · permission prompt         ││⠋ working                                       │
+│Build minesweeper CLI game                      ││Snake game CLI tool                             │
+│                                                ││                                                │
+│ID: b9df1f32-01ad-4527-a43c-b00097219f1e        ││ID: e440dcda-14c0-41ef-8f02-e2a601b17da6        │
+│Ctx: 175.8k/1M (18%) • Tok: 3.96M • $4.34       ││Ctx: 159.4k/1M (16%) • Tok: 5.08M • $5.46       │
+│/tmp/minesweeper • pid:75076 • just now         ││/tmp/snake • pid:75177 • just now               │
+│                                                ││                                                │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭ Agent Alpha ───────────────────────────────────╮┏ ▶ Agent Alpha ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+│● idle                                          │┃○ close                                         ┃
+│Audit security rules                            │┃Multiplayer army attacks                        ┃
+│                                                │┃                                                ┃
+│ID: sess-idle-001                               │┃ID: sess-closed-001                             ┃
+│Ctx: 61.0k/1M (6%) • Tok: 1.09M • $0.75         │┃Ctx: 353.7k/1M (35%) • Tok: 30.1M • $11.57      ┃
+│/tmp/audit • pid:80001 • just now               │┃/tmp/roblox • closed • 1h ago                   ┃
+│                                                │┃                                                ┃
+╰────────────────────────────────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
