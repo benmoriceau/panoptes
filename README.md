@@ -4,8 +4,6 @@ A real-time (1-second refresh) terminal monitoring dashboard for active and rece
 
 ![The panoptes dashboard: two linked Claude Code sessions grouped in a cluster, with status, context usage, tokens and cost on each tile](docs/images/dashboard.png)
 
-Supported platforms: **macOS** and **Linux**.
-
 ## Installation
 
 ### Homebrew (macOS & Linux)
