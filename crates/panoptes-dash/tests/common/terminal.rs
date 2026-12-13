@@ -7,7 +7,7 @@
 //! else on `PATH`, no real terminal, `osascript` or agent CLI can be reached even if the
 //! launcher chose another backend.
 
-use super::{make_executable, sh_quote};
+use super::{sh_quote, write_executable};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -62,6 +62,5 @@ impl FakeTerminal {
 }
 
 fn write_script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-    make_executable(path);
+    write_executable(path, &format!("#!/bin/sh\n{body}"));
 }

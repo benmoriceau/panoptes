@@ -88,8 +88,7 @@ impl FakePlugin {
     /// Writes the script as an executable file at `path` (parent directories are created).
     pub(super) fn install(self, path: &Path) -> PathBuf {
         std::fs::create_dir_all(path.parent().expect("script path has a parent")).unwrap();
-        std::fs::write(path, self.script()).unwrap();
-        make_executable(path);
+        write_executable(path, &self.script());
         path.to_path_buf()
     }
 
@@ -182,11 +181,37 @@ fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// Writes `contents` to `path` as an executable (mode 755) file. A `sh` child does the writing,
+/// so this process never holds the file open for writing.
+///
+/// Tests run in parallel threads. On Linux, a child that another test spawns keeps a copy of
+/// every descriptor open at that moment until it execs. If one is this file, still open for
+/// writing, running the script fails with `ETXTBSY` ("Text file busy").
 #[cfg(unix)]
-fn make_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+fn write_executable(path: &Path, contents: &str) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(contents.as_bytes())
+        .unwrap();
+    let status = writer.wait().unwrap();
+    assert!(
+        status.success(),
+        "writing {} failed: {status}",
+        path.display()
+    );
 }
 
 #[cfg(not(unix))]
-fn make_executable(_path: &Path) {}
+fn write_executable(path: &Path, contents: &str) {
+    std::fs::write(path, contents).unwrap();
+}

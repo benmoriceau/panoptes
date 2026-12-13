@@ -5,6 +5,36 @@ use panoptes_dash_protocol::{
 };
 use std::collections::BTreeMap;
 
+/// Writes `contents` to `path` as an executable (mode 755) script. A `sh` child does the
+/// writing, so this process never holds the file open for writing.
+///
+/// Tests run in parallel threads. On Linux, a child that another test spawns keeps a copy of
+/// every descriptor open at that moment until it execs. If one is this script, still open for
+/// writing, running it fails with `ETXTBSY` ("Text file busy").
+#[cfg(unix)]
+pub fn write_executable(path: &std::path::Path, contents: &str) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(contents.as_bytes())
+        .unwrap();
+    let status = writer.wait().unwrap();
+    assert!(
+        status.success(),
+        "writing {} failed: {status}",
+        path.display()
+    );
+}
+
 /// Agent ID used by every builder in this module.
 pub const AGENT_ID: &str = "agent-alpha";
 

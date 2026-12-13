@@ -182,6 +182,8 @@ impl EngineTask {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::test_support::write_executable;
     use tempfile::TempDir;
 
     fn remove_notification(session_id: &str) -> PluginNotification {
@@ -189,13 +191,6 @@ mod tests {
             agent_id: "a".into(),
             session_id: session_id.into(),
         }
-    }
-
-    #[cfg(unix)]
-    fn write_executable(path: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn explicit(command: &str) -> PluginSource {
@@ -235,8 +230,8 @@ mod tests {
         let cfg = TempDir::new().unwrap();
         let dir = cfg.path().join("Application Support/panoptes/plugins");
         std::fs::create_dir_all(&dir).unwrap();
-        write_executable(&dir.join("b agent"));
-        write_executable(&dir.join("a-agent"));
+        write_executable(&dir.join("b agent"), "#!/bin/sh\n");
+        write_executable(&dir.join("a-agent"), "#!/bin/sh\n");
         std::fs::write(dir.join("README"), "not executable").unwrap();
 
         let sources = plugin_sources(Some(&dir), &["explicit".to_string()]);
@@ -264,7 +259,6 @@ mod tests {
     /// `<path>.shutdown` and exits.
     #[cfg(unix)]
     fn write_handshake_plugin(path: &Path, agent_id: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let script = r#"#!/bin/sh
 while IFS= read -r line; do
   id=${line#*\"id\":}
@@ -282,8 +276,7 @@ done
 "#
         .replace("AGENT_ID", agent_id);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, script).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(path, &script);
     }
 
     #[cfg(unix)]
