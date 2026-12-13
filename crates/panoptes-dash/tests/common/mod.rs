@@ -119,13 +119,38 @@ pub fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// Marks the script at `path` executable.
+/// Writes `contents` to `path` as an executable (mode 755) script. A `sh` child does the
+/// writing, so this process never holds the file open for writing.
+///
+/// Tests run in parallel threads. On Linux, a child that another test spawns keeps a copy of
+/// every descriptor open at that moment until it execs. If one is this script, still open for
+/// writing, running it fails with `ETXTBSY` ("Text file busy").
 #[cfg(unix)]
-pub fn make_executable(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+pub fn write_executable(path: &std::path::Path, contents: &str) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(contents.as_bytes())
+        .unwrap();
+    let status = writer.wait().unwrap();
+    assert!(
+        status.success(),
+        "writing {} failed: {status}",
+        path.display()
+    );
 }
 
 /// Scripts are only run on Unix.
 #[cfg(not(unix))]
-pub fn make_executable(_path: &std::path::Path) {}
+pub fn write_executable(path: &std::path::Path, contents: &str) {
+    fs::write(path, contents).unwrap();
+}

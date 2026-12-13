@@ -1,7 +1,7 @@
 //! Scripted stdio plugins: POSIX `sh` scripts answering the JSON-RPC protocol with canned
 //! replies. Every request is appended to `<script>.requests`, one JSON line each.
 
-use super::{ALPHA, BETA, DEAD, LIVE, live_pid, make_executable, sh_quote};
+use super::{ALPHA, BETA, DEAD, LIVE, live_pid, sh_quote, write_executable};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -290,8 +290,7 @@ fn write_script(path: &Path, arms: &[(&str, String, &str)]) -> PathBuf {
     ));
 
     std::fs::create_dir_all(path.parent().expect("plugin path has a parent")).unwrap();
-    std::fs::write(path, script).unwrap();
-    make_executable(path);
+    write_executable(path, &script);
     path.to_path_buf()
 }
 

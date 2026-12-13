@@ -241,6 +241,11 @@ Shared builders live in each crate's `test_support.rs`; reuse them instead of bu
 Tests never touch the real environment: no real user state, config, or plugin directories, no
 typing into a real terminal, no network beyond loopback. They must pass on Linux and macOS.
 
+A test that writes a script and then runs it writes it with its crate's `write_executable`
+helper, never with `fs::write` followed by `chmod`. On Linux, a process that a parallel test
+spawns at the wrong moment keeps the file open for writing, and the exec then fails with
+`ETXTBSY` ("Text file busy").
+
 Snapshots: after an intentional UI change, regenerate them with
 `INSTA_UPDATE=always cargo test -p panoptes-dash` (or `cargo insta review` if `cargo-insta` is
 installed), then read the `.snap` diff in `git diff` before committing. A snapshot change you
