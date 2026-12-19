@@ -21,7 +21,6 @@ mod discovery;
 mod line;
 mod model_catalog;
 mod peers;
-mod pricing;
 mod process_start;
 mod resume;
 mod send;

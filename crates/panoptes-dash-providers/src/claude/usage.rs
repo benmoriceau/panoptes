@@ -8,9 +8,9 @@
 
 use super::line::{RawApiRequestParams, RawMessageUsage, RawModelUsage};
 use super::model_catalog::{ModelCatalog, clean_model_name, has_1m_marker};
-use super::pricing::{cost_of, rates_for_model, web_search_cost_usd};
+use crate::pricing::{cost_of, rates_for_model, web_search_cost_usd};
 use panoptes_dash_protocol::SessionUsage;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Token counts and cost, as summed over turns or reported by a checkpoint.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -69,7 +69,12 @@ impl From<&RawModelUsage> for UsageTotals {
 /// Usage of one assistant turn (one API response).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct TurnUsage {
+    /// Explicit model reported on this turn, if any.
     pub model: Option<String>,
+    /// Fallback model from the session's `last_model`, used only while `model` is `None`.
+    pub fallback_model: Option<String>,
+    /// Latest timestamp observed across streamed copies of this turn.
+    pub timestamp_ms: Option<u64>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -81,9 +86,15 @@ pub(super) struct TurnUsage {
 
 impl TurnUsage {
     /// Reads the `usage` object of an assistant message.
-    pub fn from_raw(raw: &RawMessageUsage, model: Option<String>) -> Self {
+    pub fn from_raw(
+        raw: &RawMessageUsage,
+        model: Option<String>,
+        timestamp_ms: Option<u64>,
+    ) -> Self {
         Self {
             model,
+            fallback_model: None,
+            timestamp_ms,
             input_tokens: raw.input_tokens.unwrap_or(0),
             output_tokens: raw.output_tokens.unwrap_or(0),
             cache_read_tokens: raw.cache_read_input_tokens.unwrap_or(0),
@@ -101,6 +112,11 @@ impl TurnUsage {
         }
     }
 
+    /// Model used for pricing: explicit turn model first, else the fallback.
+    pub fn effective_model(&self) -> Option<&str> {
+        self.model.as_deref().or(self.fallback_model.as_deref())
+    }
+
     /// Tokens this turn put in the context window: everything sent plus the reply.
     pub fn context_tokens(&self) -> u64 {
         self.input_tokens
@@ -110,11 +126,19 @@ impl TurnUsage {
     }
 
     /// Folds in another streamed copy of the same turn: counts only ever grow, so keep the
-    /// per-field maximum; keep the first known model.
+    /// per-field maximum; keep the first explicit model (allowing an explicit model on a later
+    /// chunk to override an earlier fallback); keep the latest timestamp.
     fn merge(&mut self, other: &Self) {
-        if self.model.is_none() {
+        if self.model.is_none() && other.model.is_some() {
             self.model.clone_from(&other.model);
         }
+        if self.fallback_model.is_none() && other.fallback_model.is_some() {
+            self.fallback_model.clone_from(&other.fallback_model);
+        }
+        self.timestamp_ms = match (self.timestamp_ms, other.timestamp_ms) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
         self.input_tokens = self.input_tokens.max(other.input_tokens);
         self.output_tokens = self.output_tokens.max(other.output_tokens);
         self.cache_read_tokens = self.cache_read_tokens.max(other.cache_read_tokens);
@@ -125,7 +149,7 @@ impl TurnUsage {
 
     /// Estimated list-price cost in USD.
     pub fn estimated_cost_usd(&self) -> f64 {
-        let rates = rates_for_model(self.model.as_deref());
+        let rates = rates_for_model(self.effective_model());
         let cache_1h = self.cache_1h_tokens.min(self.cache_creation_tokens);
         let cache_5m = self.cache_creation_tokens.saturating_sub(cache_1h);
         cost_of(self.input_tokens, rates.input)
@@ -147,17 +171,36 @@ impl TurnUsage {
     }
 }
 
+/// Key identifying a turn within a ledger. Only [`TurnKey::Named`] participates in cross-ledger
+/// deduplication so anonymous turns in distinct subagent files never collide.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum TurnKey {
+    Named(String),
+    Anon(usize),
+}
+
 /// A `cost-state` checkpoint and the per-turn totals at the moment it was written.
 #[derive(Debug, Clone, Copy)]
 struct CostCheckpoint {
     reported: UsageTotals,
     turns_before: UsageTotals,
+    timestamp_ms: Option<u64>,
+}
+
+/// Aggregated subagent contributions folded into a parent session.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct SubagentFold {
+    /// Subagent totals eligible to be added on top of the parent's `session_totals()`.
+    pub eligible: UsageTotals,
+    /// Total estimated USD cost across all deduplicated subagent turns.
+    pub total_cost_usd: f64,
 }
 
 /// Usage accumulated from one transcript.
 #[derive(Debug, Default)]
 pub(super) struct UsageLedger {
-    turns: HashMap<String, TurnUsage>,
+    turns: HashMap<TurnKey, TurnUsage>,
+    next_anon: usize,
     turn_totals: UsageTotals,
     checkpoint: Option<CostCheckpoint>,
     /// Current context size in tokens: from the latest main-chain turn or compaction.
@@ -173,26 +216,36 @@ impl UsageLedger {
     ///
     /// `key` identifies the turn across streamed copies (message id, else request id, else
     /// line uuid). Main-chain turns (not `sidechain`, i.e. not subagents) also set the
-    /// current context size and model; every turn counts towards totals.
+    /// current context size (computed from the merged turn) and model; every turn counts
+    /// towards totals.
     pub fn record_turn(&mut self, key: Option<String>, mut turn: TurnUsage, sidechain: bool) {
-        if !sidechain {
-            let context = turn.context_tokens();
-            if context > 0 {
-                self.context_tokens = Some(context);
-            }
-            if let Some(model) = &turn.model {
-                self.last_model = Some(model.clone());
-            }
-        }
         if turn.model.is_none() {
-            turn.model.clone_from(&self.last_model);
+            turn.fallback_model.clone_from(&self.last_model);
         }
 
-        let key = key.unwrap_or_else(|| format!("anon-{}", self.turns.len()));
+        let key = match key {
+            Some(name) => TurnKey::Named(name),
+            None => {
+                let id = self.next_anon;
+                self.next_anon += 1;
+                TurnKey::Anon(id)
+            }
+        };
         let entry = self.turns.entry(key).or_default();
         let before = entry.totals();
         entry.merge(&turn);
-        self.turn_totals = self.turn_totals.minus(before).plus(entry.totals());
+        let after = entry.totals();
+        self.turn_totals = self.turn_totals.minus(before).plus(after);
+
+        if !sidechain {
+            let context = entry.context_tokens();
+            if context > 0 {
+                self.context_tokens = Some(context);
+            }
+            if let Some(model) = &entry.model {
+                self.last_model = Some(model.clone());
+            }
+        }
     }
 
     /// Records a compaction: the context now holds `post_tokens`.
@@ -217,6 +270,7 @@ impl UsageLedger {
         &mut self,
         total_cost_usd: Option<f64>,
         model_usage: Option<&BTreeMap<String, RawModelUsage>>,
+        timestamp_ms: Option<u64>,
     ) {
         let mut reported = UsageTotals::default();
         for (raw_model, usage) in model_usage.into_iter().flatten() {
@@ -234,6 +288,7 @@ impl UsageLedger {
         self.checkpoint = Some(CostCheckpoint {
             reported,
             turns_before: self.turn_totals,
+            timestamp_ms,
         });
     }
 
@@ -244,6 +299,49 @@ impl UsageLedger {
             Some(cp) => cp.reported.plus(self.turn_totals.minus(cp.turns_before)),
             None => self.turn_totals,
         }
+    }
+
+    /// Folds `subagents` into this parent ledger, deduplicating named turn keys against the
+    /// parent's own turns and across subagent files.
+    ///
+    /// Without a parent `cost-state` checkpoint, every deduplicated subagent turn is eligible.
+    /// With a checkpoint at `cp_ts`, only subagent turns with `timestamp_ms > cp_ts` are
+    /// eligible (a checkpoint without a timestamp gates out subagent turns to prevent
+    /// double-counting).
+    pub fn fold_subagents(&self, subagents: &[&UsageLedger]) -> SubagentFold {
+        let mut seen: HashSet<&str> = self
+            .turns
+            .keys()
+            .filter_map(|k| match k {
+                TurnKey::Named(name) => Some(name.as_str()),
+                TurnKey::Anon(_) => None,
+            })
+            .collect();
+
+        let mut fold = SubagentFold::default();
+        for sub in subagents {
+            for (key, turn) in &sub.turns {
+                if let TurnKey::Named(name) = key
+                    && !seen.insert(name.as_str())
+                {
+                    continue;
+                }
+                let totals = turn.totals();
+                fold.total_cost_usd += totals.cost_usd;
+
+                let eligible = match &self.checkpoint {
+                    None => true,
+                    Some(cp) => match (cp.timestamp_ms, turn.timestamp_ms) {
+                        (Some(cp_ts), Some(turn_ts)) => turn_ts > cp_ts,
+                        _ => false,
+                    },
+                };
+                if eligible {
+                    fold.eligible = fold.eligible.plus(totals);
+                }
+            }
+        }
+        fold
     }
 
     /// Whether anything usage-related was recorded.
@@ -264,16 +362,19 @@ fn heaviest_model(model_usage: &BTreeMap<String, RawModelUsage>) -> Option<Strin
         .map(|(_, name)| name)
 }
 
-/// Builds the [`SessionUsage`] shown on a tile.
+/// Builds the [`SessionUsage`] shown on a tile plus the total estimated subagent cost in USD.
 ///
-/// `ledger` is `None` when the session has no transcript yet. Closed sessions without any
-/// usage data get `None`; open sessions always get a value (zeros, and the default model
-/// from settings when no model has been seen).
+/// `ledger` is `None` when the session has no transcript yet. Parent `context_tokens`,
+/// `context_limit_tokens`, and `model` come strictly from the parent main chain, while
+/// cumulative token counts and `cost_usd` include eligible turns from `subagents`. Closed
+/// sessions without any usage data get `None`; open sessions always get a value (zeros, and
+/// the default model from settings when no model has been seen).
 pub(super) fn build_session_usage(
     ledger: Option<&UsageLedger>,
+    subagents: &[&UsageLedger],
     catalog: &ModelCatalog,
     is_open: bool,
-) -> Option<SessionUsage> {
+) -> (Option<SessionUsage>, f64) {
     let empty;
     let ledger = match ledger {
         Some(ledger) => ledger,
@@ -282,11 +383,13 @@ pub(super) fn build_session_usage(
             &empty
         }
     };
-    if !ledger.has_data() && !is_open {
-        return None;
+    let has_data = ledger.has_data() || subagents.iter().any(|sub| sub.has_data());
+    if !has_data && !is_open {
+        return (None, 0.0);
     }
 
-    let totals = ledger.session_totals();
+    let fold = ledger.fold_subagents(subagents);
+    let totals = ledger.session_totals().plus(fold.eligible);
     let default_model = catalog.default_model();
     let model = ledger.last_model.clone().or_else(|| {
         default_model
@@ -296,7 +399,7 @@ pub(super) fn build_session_usage(
     let has_1m = ledger.has_1m_beta
         || (ledger.last_model.is_none() && default_model.is_some_and(|spec| spec.has_1m));
 
-    Some(SessionUsage {
+    let usage = SessionUsage {
         context_tokens: ledger.context_tokens.or(is_open.then_some(0)),
         context_limit_tokens: catalog.context_limit_tokens(model.as_deref(), has_1m),
         total_tokens: totals.total_tokens(),
@@ -306,7 +409,8 @@ pub(super) fn build_session_usage(
         cache_creation_tokens: totals.cache_creation,
         cost_usd: Some(totals.cost_usd),
         model,
-    })
+    };
+    (Some(usage), fold.total_cost_usd)
 }
 
 #[cfg(test)]
@@ -490,7 +594,7 @@ mod tests {
             false,
         );
         let usage = model_usage(&[("claude-opus-5-5", 2_000, 1.0)]);
-        ledger.record_cost_state(Some(4.5), Some(&usage));
+        ledger.record_cost_state(Some(4.5), Some(&usage), Some(1_000));
 
         let totals = ledger.session_totals();
         assert_eq!(totals.input, 2_000);
@@ -501,7 +605,7 @@ mod tests {
     fn turns_after_a_checkpoint_are_added_to_it() {
         let mut ledger = UsageLedger::default();
         let usage = model_usage(&[("claude-opus-5-5", 2_000, 4.5)]);
-        ledger.record_cost_state(None, Some(&usage));
+        ledger.record_cost_state(None, Some(&usage), Some(1_000));
         ledger.record_turn(
             Some("b".into()),
             turn("claude-opus-5-5", 1_000_000, 0, 0, 0),
@@ -520,7 +624,7 @@ mod tests {
     fn invalid_checkpoint_cost_falls_back_to_the_model_sum(#[case] total: Option<f64>) {
         let mut ledger = UsageLedger::default();
         let usage = model_usage(&[("claude-opus-5-5", 1, 1.25), ("claude-haiku-5-5", 1, 0.5)]);
-        ledger.record_cost_state(total, Some(&usage));
+        ledger.record_cost_state(total, Some(&usage), Some(1_000));
         assert_close(ledger.session_totals().cost_usd, 1.75);
     }
 
@@ -531,7 +635,7 @@ mod tests {
             ("claude-haiku-5-5", 10, 0.0),
             ("claude-opus-5-5[1m]", 900, 0.0),
         ]);
-        ledger.record_cost_state(None, Some(&usage));
+        ledger.record_cost_state(None, Some(&usage), Some(1_000));
         assert_eq!(ledger.last_model.as_deref(), Some("claude-opus-5-5[1m]"));
         assert!(ledger.has_1m_beta);
     }
@@ -539,17 +643,19 @@ mod tests {
     #[test]
     fn closed_session_without_transcript_has_no_usage() {
         let catalog = ModelCatalog::from_parts(&[], &[], Some("claude-sonnet-4-5[1m]"));
-        assert_eq!(build_session_usage(None, &catalog, false), None);
+        assert_eq!(build_session_usage(None, &[], &catalog, false), (None, 0.0));
     }
 
     #[test]
     fn open_session_without_transcript_uses_the_default_model() {
         let catalog = ModelCatalog::from_parts(&[], &[], Some("claude-sonnet-4-5[1m]"));
-        let usage = build_session_usage(None, &catalog, true).unwrap();
+        let (usage, sub_cost) = build_session_usage(None, &[], &catalog, true);
+        let usage = usage.unwrap();
         assert_eq!(usage.context_tokens, Some(0));
         assert_eq!(usage.context_limit_tokens, Some(ONE_MILLION_TOKENS));
         assert_eq!(usage.model.as_deref(), Some("claude-sonnet-4-5"));
         assert_eq!(usage.cost_usd, Some(0.0));
+        assert_close(sub_cost, 0.0);
     }
 
     #[rstest]
@@ -557,7 +663,7 @@ mod tests {
     #[case::open(true, true)]
     fn empty_ledger_has_usage_only_while_open(#[case] is_open: bool, #[case] expected: bool) {
         let ledger = UsageLedger::default();
-        let usage = build_session_usage(Some(&ledger), &ModelCatalog::default(), is_open);
+        let (usage, _) = build_session_usage(Some(&ledger), &[], &ModelCatalog::default(), is_open);
         assert_eq!(usage.is_some(), expected);
     }
 
@@ -571,8 +677,143 @@ mod tests {
             false,
         );
 
-        let usage = build_session_usage(Some(&ledger), &catalog, false).unwrap();
+        let (usage, _) = build_session_usage(Some(&ledger), &[], &catalog, false);
+        let usage = usage.unwrap();
         assert_eq!(usage.model.as_deref(), Some("claude-3-5-sonnet"));
         assert_eq!(usage.context_limit_tokens, Some(200_000));
+    }
+
+    #[test]
+    fn later_streamed_chunk_explicit_model_overrides_fallback() {
+        let mut ledger = UsageLedger::default();
+        // Main chain establishes Opus 4.6 ($5/M input).
+        ledger.record_turn(
+            Some("main_1".into()),
+            turn("claude-opus-4-6", 100, 0, 0, 0),
+            false,
+        );
+        // Sidechain chunk 1 omits model -> temporarily falls back to Opus 4.6.
+        ledger.record_turn(
+            Some("side_1".into()),
+            TurnUsage {
+                model: None,
+                input_tokens: 1_000_000,
+                ..TurnUsage::default()
+            },
+            true,
+        );
+        // Sidechain chunk 2 supplies explicit Haiku 4.5 ($1/M input, $5/M output).
+        ledger.record_turn(
+            Some("side_1".into()),
+            TurnUsage {
+                model: Some("claude-haiku-4-5".into()),
+                input_tokens: 1_000_000,
+                output_tokens: 200_000,
+                ..TurnUsage::default()
+            },
+            true,
+        );
+
+        // Main: 100 * $5/M = $0.0005. Side: 1M * $1/M + 0.2M * $5/M = $2.00.
+        assert_close(ledger.session_totals().cost_usd, 2.0005);
+        assert_eq!(ledger.last_model.as_deref(), Some("claude-opus-4-6"));
+    }
+
+    #[test]
+    fn context_tokens_come_from_merged_turn_not_raw_chunk() {
+        let mut ledger = UsageLedger::default();
+        ledger.record_turn(
+            Some("m1".into()),
+            turn("claude-opus-4-6", 1_000, 10, 5_000, 500),
+            false,
+        );
+        // A later chunk that only carries the final output count must not shrink context_tokens.
+        ledger.record_turn(
+            Some("m1".into()),
+            turn("claude-opus-4-6", 0, 250, 0, 0),
+            false,
+        );
+        assert_eq!(ledger.context_tokens, Some(1_000 + 5_000 + 500 + 250));
+    }
+
+    #[test]
+    fn subagent_folding_prices_each_model_deduplicates_and_respects_checkpoints() {
+        let mut parent = UsageLedger::default();
+        parent.record_turn(
+            Some("p1".into()),
+            TurnUsage {
+                timestamp_ms: Some(1_000),
+                ..turn("claude-opus-4-6", 1_000_000, 0, 0, 0)
+            },
+            false,
+        );
+        // Legacy inline sidechain line in parent with key "dup".
+        parent.record_turn(
+            Some("dup".into()),
+            TurnUsage {
+                timestamp_ms: Some(1_500),
+                ..turn("claude-haiku-4-5", 100_000, 0, 0, 0)
+            },
+            true,
+        );
+
+        let mut sub_haiku = UsageLedger::default();
+        sub_haiku.record_turn(
+            Some("dup".into()),
+            TurnUsage {
+                timestamp_ms: Some(1_500),
+                ..turn("claude-haiku-4-5", 100_000, 0, 0, 0)
+            },
+            true,
+        );
+        sub_haiku.record_turn(
+            Some("s_before".into()),
+            TurnUsage {
+                timestamp_ms: Some(2_000),
+                ..turn("claude-haiku-4-5", 1_000_000, 0, 0, 0)
+            },
+            true,
+        );
+        sub_haiku.record_turn(
+            Some("s_after".into()),
+            TurnUsage {
+                timestamp_ms: Some(3_000),
+                ..turn("claude-sonnet-4-6", 1_000_000, 0, 0, 0)
+            },
+            true,
+        );
+
+        // Without checkpoint: dup is skipped; s_before ($1) + s_after ($3) = $4 added.
+        let (usage, sub_cost) =
+            build_session_usage(Some(&parent), &[&sub_haiku], &ModelCatalog::default(), true);
+        let usage = usage.unwrap();
+        assert_eq!(usage.context_tokens, Some(1_000_000));
+        assert_eq!(usage.model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(usage.input_tokens, 3_100_000);
+        // Parent p1 ($5) + dup ($0.1) + s_before ($1) + s_after ($3) = $9.1
+        assert_close(usage.cost_usd.unwrap(), 9.1);
+        assert_close(sub_cost, 4.0);
+
+        // With checkpoint at ts=2_000: s_before (<= 2_000) is already in checkpoint; only s_after (> 2_000) is added.
+        let cp_usage = model_usage(&[("claude-opus-4-6", 2_100_000, 6.1)]);
+        parent.record_cost_state(Some(6.1), Some(&cp_usage), Some(2_000));
+        let (usage, sub_cost) =
+            build_session_usage(Some(&parent), &[&sub_haiku], &ModelCatalog::default(), true);
+        let usage = usage.unwrap();
+        assert_eq!(usage.input_tokens, 3_100_000);
+        assert_close(usage.cost_usd.unwrap(), 9.1);
+        assert_close(sub_cost, 4.0);
+    }
+
+    #[test]
+    fn anonymous_turns_do_not_collide_between_parent_and_subagent() {
+        let mut parent = UsageLedger::default();
+        parent.record_turn(None, turn("claude-opus-4-6", 100, 0, 0, 0), false);
+        let mut sub = UsageLedger::default();
+        sub.record_turn(None, turn("claude-haiku-4-5", 200, 0, 0, 0), true);
+
+        let (usage, _) =
+            build_session_usage(Some(&parent), &[&sub], &ModelCatalog::default(), false);
+        assert_eq!(usage.unwrap().input_tokens, 300);
     }
 }

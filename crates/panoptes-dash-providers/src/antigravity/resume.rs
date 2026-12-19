@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 const IDE_RESUME_REFUSAL: &str = "only Antigravity CLI (agy) conversations can be resumed from \
                                   the dashboard; reopen Antigravity IDE conversations in the IDE";
 
+const SUBAGENT_RESUME_REFUSAL: &str = "subagent conversations cannot be resumed directly";
+
 const MISSING_CONVERSATION: &str = "the conversation is no longer on disk";
 
 /// Checks that `session` is a closed Antigravity CLI conversation that `agy` can resume now.
@@ -31,9 +33,29 @@ pub(super) fn verify_resume_target(
     if session.agent_id != AGENT_ID || !is_valid_session_id(id) || id.starts_with('-') {
         return Err(ResumeSessionError::NotFound);
     }
+    if session.status.is_open() {
+        return Err(ResumeSessionError::StillOpen);
+    }
     let surface = session.metadata.get("surface").and_then(|v| v.as_str());
     if surface != Some(Surface::Cli.surface_slug()) {
         return Err(ResumeSessionError::NotResumable(IDE_RESUME_REFUSAL.into()));
+    }
+    if let Some(parent_id) = session
+        .metadata
+        .get("parent_session_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if app_dirs
+            .iter()
+            .any(|dir| is_lock_held(&presence_lock_path(&dir.path, parent_id)))
+        {
+            return Err(ResumeSessionError::StillOpen);
+        }
+        return Err(ResumeSessionError::NotResumable(
+            SUBAGENT_RESUME_REFUSAL.into(),
+        ));
     }
     if app_dirs
         .iter()
@@ -224,5 +246,50 @@ mod tests {
     #[test]
     fn resume_args_keep_the_id_attached_to_its_flag() {
         assert_eq!(resume_args(ID), [format!("--conversation={ID}")]);
+    }
+
+    #[test]
+    fn a_subagent_conversation_is_not_resumable() {
+        let home = AntigravityHome::new();
+        write_store(&home, "antigravity-cli", &format!("{ID}.db"));
+        let mut child = closed("cli");
+        child
+            .metadata
+            .insert("parent_session_id".into(), Value::String("parent-1".into()));
+        let err = verify_resume_target(&app_dirs(&home), &child).unwrap_err();
+        assert!(
+            matches!(&err, ResumeSessionError::NotResumable(reason) if reason.contains("subagent")),
+            "{err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_subagent_whose_parent_lock_is_held_is_still_open() {
+        let home = AntigravityHome::new();
+        write_store(&home, "antigravity-cli", &format!("{ID}.db"));
+        let _parent_lock = home.hold_lock("antigravity-cli", "parent-1");
+        let mut child = closed("cli");
+        child
+            .metadata
+            .insert("parent_session_id".into(), Value::String("parent-1".into()));
+        assert_eq!(
+            verify_resume_target(&app_dirs(&home), &child),
+            Err(ResumeSessionError::StillOpen)
+        );
+    }
+
+    #[test]
+    fn an_open_session_is_still_open_even_without_a_lock() {
+        let home = AntigravityHome::new();
+        write_store(&home, "antigravity-cli", &format!("{ID}.db"));
+        let open = SessionSnapshot {
+            status: SessionStatus::Working,
+            ..closed("cli")
+        };
+        assert_eq!(
+            verify_resume_target(&app_dirs(&home), &open),
+            Err(ResumeSessionError::StillOpen)
+        );
     }
 }

@@ -1,28 +1,12 @@
 //! Model names, context-window sizes and the locally cached Claude Code model catalog.
 
+pub(super) use crate::pricing::{ONE_MILLION_TOKENS, has_1m_marker};
+use crate::pricing::{claude_family_context_limit, normalize_model_id};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
-
-/// Context window of models with the 1M-token window (or the `context-1m` beta).
-pub(super) const ONE_MILLION_TOKENS: u64 = 1_000_000;
-
-/// Context window of other Claude models.
-const DEFAULT_CLAUDE_CONTEXT_TOKENS: u64 = 200_000;
-
-/// Model families whose default context window is 1M tokens.
-const ONE_MILLION_CONTEXT_PREFIXES: &[&str] = &[
-    "claude-opus-5",
-    "claude-sonnet-5",
-    "claude-haiku-5",
-    "claude-fable-5",
-    "claude-opus-4-6",
-    "claude-opus-4-7",
-    "claude-opus-4-8",
-    "claude-sonnet-4-6",
-];
 
 /// A model name split from its optional `[1m]` context-window suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +25,6 @@ impl<'a> ModelSpec<'a> {
             has_1m: has_1m_marker(raw),
         }
     }
-}
-
-/// Whether a model name carries the `[1m]` marker, in any case.
-pub(super) fn has_1m_marker(raw: &str) -> bool {
-    raw.to_ascii_lowercase().contains("[1m]")
 }
 
 /// The trimmed model name, or `None` for blanks and the `<synthetic>` placeholder Claude Code
@@ -150,16 +129,11 @@ impl ModelCatalog {
         if let Some(&limit) = self.limits.get(canonical).or_else(|| self.limits.get(&id)) {
             return Some(limit);
         }
-        if ONE_MILLION_CONTEXT_PREFIXES
-            .iter()
-            .any(|prefix| canonical.starts_with(prefix))
-        {
-            Some(ONE_MILLION_TOKENS)
-        } else if canonical.starts_with("claude-") {
-            Some(DEFAULT_CLAUDE_CONTEXT_TOKENS)
-        } else {
-            None
+        let normalized = normalize_model_id(canonical);
+        if let Some(&limit) = self.limits.get(&normalized) {
+            return Some(limit);
         }
+        claude_family_context_limit(&normalized)
     }
 }
 
@@ -259,6 +233,22 @@ mod tests {
     #[case::opus_4_7(Some("claude-opus-4-7"), false, Some(ONE_MILLION_TOKENS))]
     #[case::opus_4_8(Some("claude-opus-4-8"), false, Some(ONE_MILLION_TOKENS))]
     #[case::sonnet_4_6(Some("claude-sonnet-4-6"), false, Some(ONE_MILLION_TOKENS))]
+    #[case::bedrock_opus_4_6(
+        Some("us.anthropic.claude-opus-4-6-v1:0"),
+        false,
+        Some(ONE_MILLION_TOKENS)
+    )]
+    #[case::bedrock_sonnet_4_6(
+        Some("global.anthropic.claude-sonnet-4-6-v1:0"),
+        false,
+        Some(ONE_MILLION_TOKENS)
+    )]
+    #[case::bedrock_haiku_4_5(
+        Some("anthropic.claude-haiku-4-5-20251001-v1:0"),
+        false,
+        Some(200_000)
+    )]
+    #[case::vertex_opus_4_6(Some("claude-opus-4-6@20250101"), false, Some(ONE_MILLION_TOKENS))]
     #[case::older_claude(Some("claude-3-5-sonnet"), false, Some(200_000))]
     #[case::not_claude(Some("gpt-5"), false, None)]
     #[case::no_model(None, false, None)]

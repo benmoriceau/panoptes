@@ -3,7 +3,7 @@
 use super::discovery::{LiveStatus, PidSessionRecord};
 use super::model_catalog::ModelCatalog;
 use super::transcript::{TitleSources, TranscriptMetadata};
-use super::usage::build_session_usage;
+use super::usage::{UsageLedger, build_session_usage};
 use super::{AGENT_DISPLAY_NAME, AGENT_ID};
 use panoptes_dash_core::provider_support::text::clean_non_empty;
 use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
@@ -14,11 +14,23 @@ use std::path::Path;
 /// Title used when nothing better is known.
 const UNTITLED: &str = "Untitled session";
 
+/// Subagent transcript data folded into a parent session snapshot.
+#[derive(Default)]
+pub(super) struct SubagentData<'a> {
+    /// Number of discovered subagent transcript files.
+    pub count: usize,
+    /// Usage ledgers parsed from those subagent transcripts.
+    pub ledgers: Vec<&'a UsageLedger>,
+    /// Latest timestamp or mtime across subagent transcripts.
+    pub latest_activity_ms: Option<u64>,
+}
+
 /// A session found through its pid file (running, or exited without cleaning up).
 pub(super) struct LiveSession<'a> {
     pub record: &'a PidSessionRecord,
     pub alive: bool,
     pub transcript: Option<&'a TranscriptMetadata>,
+    pub subagents: SubagentData<'a>,
 }
 
 impl LiveSession<'_> {
@@ -28,6 +40,22 @@ impl LiveSession<'_> {
         let rec = self.record;
         let tr = self.transcript;
         let LiveStatus { status, detail } = rec.live_status(self.alive);
+        let (usage, subagent_cost_usd) = build_session_usage(
+            tr.map(|t| &t.usage),
+            &self.subagents.ledgers,
+            catalog,
+            status.is_open(),
+        );
+        let base_updated = rec
+            .status_updated_at
+            .or(rec.updated_at)
+            .or_else(|| tr.and_then(|t| t.updated_at_ms));
+        let updated_at_ms = match (base_updated, self.subagents.latest_activity_ms) {
+            (Some(a), Some(b)) => a.max(b),
+            (a, b) => a.or(b).unwrap_or(now_ms),
+        };
+        let mut metadata = live_metadata(rec, tr);
+        insert_subagent_metadata(&mut metadata, self.subagents.count, subagent_cost_usd);
         SessionSnapshot {
             session_id: rec.session_id.clone(),
             agent_id: AGENT_ID.to_string(),
@@ -38,18 +66,14 @@ impl LiveSession<'_> {
             cwd: rec.cwd.clone().or_else(|| tr.and_then(|t| t.cwd.clone())),
             pid: self.alive.then_some(rec.pid),
             started_at_ms: rec.started_at.or_else(|| tr.and_then(|t| t.started_at_ms)),
-            updated_at_ms: rec
-                .status_updated_at
-                .or(rec.updated_at)
-                .or_else(|| tr.and_then(|t| t.updated_at_ms))
-                .unwrap_or(now_ms),
+            updated_at_ms,
             peer_name: rec
                 .name
                 .clone()
                 .or_else(|| tr.and_then(|t| t.peers.inferred_peer_name.clone())),
             group_id: None,
-            usage: build_session_usage(tr.map(|t| &t.usage), catalog, status.is_open()),
-            metadata: live_metadata(rec, tr),
+            usage,
+            metadata,
         }
     }
 }
@@ -58,6 +82,7 @@ impl LiveSession<'_> {
 pub(super) struct ClosedSession<'a> {
     pub session_id: String,
     pub transcript: &'a TranscriptMetadata,
+    pub subagents: SubagentData<'a>,
     /// Peer name remembered from an earlier poll, used when the transcript has none.
     pub known_peer_name: Option<String>,
     /// Transcript modification time, the update time when the transcript has no timestamps.
@@ -68,6 +93,15 @@ impl ClosedSession<'_> {
     /// Builds the snapshot.
     pub fn snapshot(self, catalog: &ModelCatalog) -> SessionSnapshot {
         let tr = self.transcript;
+        let (usage, subagent_cost_usd) =
+            build_session_usage(Some(&tr.usage), &self.subagents.ledgers, catalog, false);
+        let base_updated = tr.updated_at_ms.unwrap_or(self.mtime_ms);
+        let updated_at_ms = self
+            .subagents
+            .latest_activity_ms
+            .map_or(base_updated, |sub_ts| base_updated.max(sub_ts));
+        let mut metadata = transcript_metadata(tr);
+        insert_subagent_metadata(&mut metadata, self.subagents.count, subagent_cost_usd);
         SessionSnapshot {
             session_id: self.session_id,
             agent_id: AGENT_ID.to_string(),
@@ -78,11 +112,11 @@ impl ClosedSession<'_> {
             cwd: tr.cwd.clone(),
             pid: None,
             started_at_ms: tr.started_at_ms,
-            updated_at_ms: tr.updated_at_ms.unwrap_or(self.mtime_ms),
+            updated_at_ms,
             peer_name: tr.peers.inferred_peer_name.clone().or(self.known_peer_name),
             group_id: None,
-            usage: build_session_usage(Some(&tr.usage), catalog, false),
-            metadata: transcript_metadata(tr),
+            usage,
+            metadata,
         }
     }
 }
@@ -117,6 +151,24 @@ fn transcript_metadata(tr: &TranscriptMetadata) -> BTreeMap<String, Value> {
 fn insert_str(metadata: &mut BTreeMap<String, Value>, key: &str, value: Option<&str>) {
     if let Some(value) = value {
         metadata.insert(key.to_string(), Value::String(value.to_string()));
+    }
+}
+
+fn insert_subagent_metadata(
+    metadata: &mut BTreeMap<String, Value>,
+    subagent_count: usize,
+    subagent_cost_usd: f64,
+) {
+    if subagent_count > 0 {
+        metadata.insert(
+            "subagent_count".to_string(),
+            Value::Number(subagent_count.into()),
+        );
+    }
+    if subagent_cost_usd > 0.0
+        && let Some(num) = serde_json::Number::from_f64(subagent_cost_usd)
+    {
+        metadata.insert("subagent_cost_usd".to_string(), Value::Number(num));
     }
 }
 
@@ -305,6 +357,7 @@ mod tests {
             record: &record,
             alive: open,
             transcript: None,
+            subagents: SubagentData::default(),
         }
         .snapshot(&ModelCatalog::default(), 0)
     }
@@ -335,6 +388,7 @@ mod tests {
             record: &record,
             alive: true,
             transcript: None,
+            subagents: SubagentData::default(),
         };
         assert_eq!(
             session
@@ -355,6 +409,7 @@ mod tests {
                 record: &record,
                 alive,
                 transcript: None,
+                subagents: SubagentData::default(),
             }
             .snapshot(&ModelCatalog::default(), 0)
         };
@@ -378,6 +433,7 @@ mod tests {
             record: &record,
             alive: true,
             transcript: Some(&tr),
+            subagents: SubagentData::default(),
         }
         .snapshot(&ModelCatalog::default(), 0);
         let keys: Vec<&str> = snapshot.metadata.keys().map(String::as_str).collect();

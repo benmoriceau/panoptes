@@ -8,6 +8,7 @@
 
 pub mod antigravity;
 pub mod claude;
+pub(crate) mod pricing;
 
 use antigravity::AntigravityAdapter;
 use claude::ClaudeAdapter;

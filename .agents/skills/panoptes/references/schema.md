@@ -41,7 +41,7 @@ Note: `errors` is omitted when empty.
 | `peer_name` | `string?` | Short peer handle (e.g. `"worker-b0"`) |
 | `group_id` | `string?` | Communication cluster ID if linked to peer sessions: `"cluster:<agent_id>/<session_id>"` of the cluster's smallest member (stable while membership is unchanged) |
 | `usage` | `SessionUsage?` | Context size, cumulative tokens, cost, and model |
-| `metadata` | `object` | Provider-specific metadata (`kind`, `entrypoint`, `surface`, `version`, `git_branch`, `project_id`, `agent_name`, `parent_session_id`) |
+| `metadata` | `object` | Provider-specific metadata (`kind`, `entrypoint`, `surface`, `version`, `git_branch`, `project_id`, `agent_name`, `parent_session_id`, `subagent_count`, `subagent_cost_usd`) |
 
 ## `SessionUsage`
 

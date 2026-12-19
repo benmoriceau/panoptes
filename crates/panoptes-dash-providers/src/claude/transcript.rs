@@ -94,9 +94,11 @@ impl LineSink for TranscriptMetadata {
                     self.usage.record_api_request(params);
                 }
             }
-            EventKind::CostState => self
-                .usage
-                .record_cost_state(line.total_cost_usd, line.model_usage.as_ref()),
+            EventKind::CostState => self.usage.record_cost_state(
+                line.total_cost_usd,
+                line.model_usage.as_ref(),
+                line.timestamp_ms().or(self.updated_at_ms),
+            ),
             EventKind::QueueOperation => {
                 if let Some(raw) = text_of(line.content.as_ref()) {
                     self.peers.record_inbound(&raw, ts_ms);
@@ -154,7 +156,8 @@ impl TranscriptMetadata {
             return;
         };
         let model = message.model.as_deref().and_then(clean_model_name);
-        let turn = TurnUsage::from_raw(raw_usage, model);
+        let turn =
+            TurnUsage::from_raw(raw_usage, model, line.timestamp_ms().or(self.updated_at_ms));
         let key = message
             .id
             .clone()

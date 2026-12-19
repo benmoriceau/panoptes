@@ -712,3 +712,137 @@ async fn session_whose_project_was_deleted_is_not_resumed_elsewhere() {
     );
     assert!(launcher.launched().is_empty());
 }
+
+#[tokio::test]
+async fn subagent_transcripts_fold_into_parent_usage_without_spawning_extra_tiles() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(
+        &PidJson::new(live_pid(), "sess-sub")
+            .set("cwd", "/Users/test/subproj")
+            .set("status", "busy")
+            .set("statusUpdatedAt", 1_796_896_805_000u64), // 2026-12-10T10:00:05Z
+    );
+    let parent = home.write_transcript(
+        "-Users-test-subproj",
+        "sess-sub",
+        include_str!("testdata/subagents_parent.jsonl"),
+    );
+    let sub_dir = parent.with_extension("").join("subagents");
+    fs::create_dir_all(&sub_dir).unwrap();
+    let haiku_path = sub_dir.join("agent-haiku.jsonl");
+    let sonnet_path = sub_dir.join("agent-sonnet.jsonl");
+    fs::write(&haiku_path, include_str!("testdata/subagents_haiku.jsonl")).unwrap();
+    fs::write(
+        &sonnet_path,
+        include_str!("testdata/subagents_sonnet.jsonl"),
+    )
+    .unwrap();
+    // Fix mtimes to the fixture epoch so wall-clock mtime doesn't overshadow transcript ts.
+    let fixture_time = UNIX_EPOCH + Duration::from_secs(1_796_896_805);
+    set_mtime(&haiku_path, fixture_time);
+    set_mtime(&sonnet_path, fixture_time);
+
+    let sessions = poll(&home.adapter()).await;
+    assert_eq!(
+        sessions.len(),
+        1,
+        "subagents must not become top-level tiles"
+    );
+
+    let session = find(&sessions, "sess-sub");
+    let usage = session.usage.as_ref().unwrap();
+    // Parent main chain ONLY for model, context_tokens, context_limit_tokens.
+    assert_eq!(usage.model.as_deref(), Some("claude-opus-4-6"));
+    assert_eq!(usage.context_tokens, Some(130_000));
+    assert_eq!(usage.context_limit_tokens, Some(1_000_000));
+
+    // Cumulative tokens = parent + Haiku + Sonnet (deduplicated).
+    assert_eq!(usage.input_tokens, 100_000 + 50_000 + 200_000);
+    assert_eq!(usage.output_tokens, 10_000 + 10_000 + 20_000);
+    assert_eq!(usage.cache_read_tokens, 20_000 + 100_000);
+    assert_eq!(usage.cache_creation_tokens, 40_000);
+    assert_eq!(usage.total_tokens, 350_000 + 40_000 + 120_000 + 40_000);
+
+    // Exact cost: Opus ($0.76) + Haiku ($0.11) + Sonnet ($1.05) = $1.92.
+    assert!((usage.cost_usd.unwrap() - 1.92).abs() < 1e-9, "{usage:?}");
+
+    // Metadata keys.
+    assert_eq!(session.metadata.get("subagent_count"), Some(&json!(2)));
+    let sub_cost = session
+        .metadata
+        .get("subagent_cost_usd")
+        .and_then(|v| v.as_f64())
+        .unwrap();
+    assert!((sub_cost - 1.16).abs() < 1e-9, "sub_cost={sub_cost}");
+
+    // Parent updated_at_ms advances to latest subagent timestamp (2026-12-10T10:00:25Z).
+    assert_eq!(session.updated_at_ms, 1_796_896_825_000);
+}
+
+#[tokio::test]
+async fn subagent_folding_respects_parent_cost_state_checkpoint_timestamp() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(
+        &PidJson::new(live_pid(), "sess-sub-cp")
+            .set("cwd", "/Users/test/subproj")
+            .set("status", "busy"),
+    );
+    let parent = home.write_transcript(
+        "-Users-test-subproj",
+        "sess-sub-cp",
+        include_str!("testdata/subagents_parent_checkpoint.jsonl"),
+    );
+    let sub_dir = parent.with_extension("").join("subagents");
+    fs::create_dir_all(&sub_dir).unwrap();
+    fs::write(
+        sub_dir.join("agent-haiku.jsonl"),
+        include_str!("testdata/subagents_haiku.jsonl"),
+    )
+    .unwrap();
+    fs::write(
+        sub_dir.join("agent-sonnet.jsonl"),
+        include_str!("testdata/subagents_sonnet.jsonl"),
+    )
+    .unwrap();
+
+    let sessions = poll(&home.adapter()).await;
+    let session = find(&sessions, "sess-sub-cp");
+    let usage = session.usage.as_ref().unwrap();
+
+    // Checkpoint at 10:00:15Z already covers Haiku (10:00:12Z); only Sonnet (10:00:25Z) is added.
+    assert_eq!(usage.input_tokens, 150_000 + 200_000);
+    assert_eq!(usage.output_tokens, 20_000 + 20_000);
+    assert_eq!(usage.cache_read_tokens, 120_000);
+    assert_eq!(usage.cache_creation_tokens, 40_000);
+    assert!((usage.cost_usd.unwrap() - 1.92).abs() < 1e-9, "{usage:?}");
+    assert_eq!(session.metadata.get("subagent_count"), Some(&json!(2)));
+    let sub_cost = session
+        .metadata
+        .get("subagent_cost_usd")
+        .and_then(|v| v.as_f64())
+        .unwrap();
+    assert!((sub_cost - 1.16).abs() < 1e-9, "sub_cost={sub_cost}");
+}
+
+#[tokio::test]
+async fn transient_malformed_pid_file_keeps_live_session_open() {
+    let home = ClaudeHome::new();
+    let pid = live_pid();
+    home.write_pid_file(
+        &PidJson::new(pid, "sess-stable")
+            .set("cwd", "/Users/test/stable")
+            .set("status", "busy"),
+    );
+    let pid_path = home.path().join("sessions").join(format!("{pid}.json"));
+    let adapter = home.adapter();
+
+    let first = poll(&adapter).await;
+    assert_eq!(find(&first, "sess-stable").status, SessionStatus::Working);
+
+    // Simulate a truncated mid-write pid file while the process is still alive.
+    fs::write(&pid_path, r#"{"pid":"#).unwrap();
+    let second = poll(&adapter).await;
+    let kept = find(&second, "sess-stable");
+    assert_eq!(kept.status, SessionStatus::Working);
+    assert_eq!(kept.pid, Some(pid));
+}

@@ -159,6 +159,7 @@ impl AntigravityState {
         }
 
         let lock_owners = self.resolve_lock_owners(&raw_dirs, &all_held_locks, now_ms);
+        let live_sessions = compute_live_sessions(&raw_dirs, &lock_owners);
 
         let mut guard = self.lock_cache();
         let mut candidates: Vec<RankedSnapshot> = Vec::new();
@@ -215,6 +216,11 @@ impl AntigravityState {
                     .unwrap_or_else(|| transcript_path(&scan.app_dir.path, &session_id));
                 let tr_mtime = fs::metadata(&tr_path).ok().map(|m| modified_ms(&m));
 
+                let parent_is_live = db_row
+                    .map(|row| row.parent_conversation_id.trim())
+                    .filter(|id| !id.is_empty())
+                    .is_some_and(|parent_id| live_sessions.contains(parent_id));
+
                 // Skip parsing transcripts of obviously stale closed sessions to keep polls fast.
                 let db_recent_or_active = db_row.is_none_or(|row| {
                     super::snapshot::is_db_active(row)
@@ -223,7 +229,8 @@ impl AntigravityState {
                                 .is_none_or(|ts| ts >= cutoff_ms))
                 });
                 let should_read_transcript = lock_held
-                    || primary_hub.is_some() && db_row.is_some_and(super::snapshot::is_db_active)
+                    || ((primary_hub.is_some() || parent_is_live)
+                        && db_row.is_some_and(super::snapshot::is_db_active))
                     || (ctx.recent_hours > 0
                         && tr_mtime.is_some_and(|m| m >= cutoff_ms)
                         && db_recent_or_active);
@@ -258,6 +265,7 @@ impl AntigravityState {
                     owner_pid,
                     proc_kind,
                     hub_daemon: hub_for_session,
+                    parent_is_live,
                     recent_hours: ctx.recent_hours,
                     cutoff_ms,
                     now_ms,
@@ -269,10 +277,24 @@ impl AntigravityState {
 
         // Links and the conversation view use the same copy of each session as its snapshot.
         let kept = deduplicate_snapshots(candidates);
+        let mut child_counts: HashMap<String, usize> = HashMap::new();
+        for ranked in &kept {
+            if let Some(parent_id) = &ranked.activity.parent_session_id {
+                *child_counts.entry(parent_id.clone()).or_insert(0) += 1;
+            }
+        }
         let mut link_activities = HashMap::with_capacity(kept.len());
         let mut sessions = Vec::with_capacity(kept.len());
-        for ranked in kept {
+        for mut ranked in kept {
             let session_id = ranked.snapshot.session_id.clone();
+            if let Some(&count) = child_counts.get(&session_id)
+                && count > 0
+            {
+                ranked.snapshot.metadata.insert(
+                    "subagent_count".to_string(),
+                    serde_json::Value::Number(count.into()),
+                );
+            }
             if let Some(path) = ranked.transcript_path {
                 guard.session_transcripts.insert(session_id.clone(), path);
             }
@@ -551,6 +573,59 @@ struct DirScan {
     annotations: Vec<(String, PathBuf)>,
     transcripts: Vec<(String, PathBuf)>,
     hub_daemons: Vec<HubDaemonRecord>,
+}
+
+/// Computes the set of currently live session IDs across all scanned `<appDataDir>` roots:
+/// sessions with a held live lock, active IDE hub sessions, and transitively any active
+/// subagent whose parent session is live.
+fn compute_live_sessions(
+    scans: &[DirScan],
+    lock_owners: &HashMap<PathBuf, CachedLockOwner>,
+) -> HashSet<String> {
+    let mut live = HashSet::new();
+    let mut active_children: Vec<(&str, &str)> = Vec::new();
+
+    for scan in scans {
+        for id in &scan.held_locks {
+            let owner_alive = scan
+                .lock_map
+                .get(id)
+                .and_then(|p| lock_owners.get(p))
+                .is_none_or(|o| is_process_alive(o.pid));
+            if owner_alive {
+                live.insert(id.clone());
+            }
+        }
+        let has_hub = !scan.hub_daemons.is_empty();
+        if let Some(rows) = &scan.db_rows {
+            for (id, row) in rows {
+                if !super::snapshot::is_db_active(row) {
+                    continue;
+                }
+                if has_hub && !super::snapshot::is_cli_row(row) {
+                    live.insert(id.clone());
+                }
+                let parent = row.parent_conversation_id.trim();
+                if !parent.is_empty() {
+                    active_children.push((id.as_str(), parent));
+                }
+            }
+        }
+    }
+
+    // Propagate liveness from live parents to their active subagents (supports nested subagents).
+    loop {
+        let mut changed = false;
+        for &(child, parent) in &active_children {
+            if live.contains(parent) && live.insert(child.to_string()) {
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    live
 }
 
 fn refresh_annotation<'a>(
