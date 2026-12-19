@@ -29,6 +29,9 @@ pub(super) fn degree(edges: &[EdgeInfo], node: usize) -> usize {
 
 /// Maps `group.links` onto member indices, dropping self-loops and links whose endpoints are
 /// not among `members` (indices into `visible_sessions`).
+///
+/// The returned edges are sorted by canonical undirected endpoint pair `(u.min(v), u.max(v))`
+/// so link activity order from `group.links` never leaks into layout.
 pub(super) fn collect_edges(
     group: &SessionGroup,
     visible_sessions: &[SessionSnapshot],
@@ -46,7 +49,7 @@ pub(super) fn collect_edges(
     let local =
         |agent_id: &str, session_id: &str| local_by_endpoint.get(&(agent_id, session_id)).copied();
 
-    group
+    let mut edges: Vec<EdgeInfo> = group
         .links
         .iter()
         .filter_map(|link| {
@@ -65,7 +68,9 @@ pub(super) fn collect_edges(
                 highlighted,
             })
         })
-        .collect()
+        .collect();
+    edges.sort_by_key(|e| (e.u.min(e.v), e.u.max(e.v)));
+    edges
 }
 
 #[cfg(test)]
@@ -144,5 +149,23 @@ mod tests {
     fn degree_counts_both_directions() {
         let edges = [edge(0, 1, false), edge(2, 0, true), edge(1, 2, false)];
         assert_eq!(degree(&edges, 0), 2);
+    }
+
+    #[test]
+    fn canonicalizes_edge_order_by_undirected_pair() {
+        let sessions = vec![
+            session("a").build(),
+            session("b").build(),
+            session("c").build(),
+        ];
+        let g = group(vec![
+            link("c", "b", LinkDirection::SourceToTarget, 9),
+            link("c", "a", LinkDirection::Bidirectional, 2),
+            link("b", "a", LinkDirection::SourceToTarget, 1),
+        ]);
+        let edges = collect_edges(&g, &sessions, &[0, 1, 2], None);
+        let pairs: Vec<(usize, usize)> = edges.iter().map(|e| (e.u, e.v)).collect();
+        // Sorted by (min, max): (0,1), (0,2), (1,2), preserving original (u, v) for arrows.
+        assert_eq!(pairs, [(1, 0), (2, 0), (2, 1)]);
     }
 }

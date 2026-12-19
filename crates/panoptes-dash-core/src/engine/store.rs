@@ -52,6 +52,11 @@ pub(super) struct SessionStore {
     pushed: HashSet<SessionEndpoint>,
     /// Sessions the user dismissed; ignored from then on.
     dismissed: HashSet<SessionEndpoint>,
+    /// Monotonically increasing arrival sequence assigned the first time a session enters
+    /// `sessions`. Preserved across status/timestamp updates and close/resume; removed only
+    /// on dismissal.
+    arrival_seq: HashMap<SessionEndpoint, u64>,
+    next_arrival_seq: u64,
     polled_links: HashMap<String, Vec<SessionLink>>,
     pushed_links: HashMap<String, Vec<SessionLink>>,
     conversations: PushedConversations,
@@ -76,6 +81,11 @@ impl SessionStore {
         &self.verified
     }
 
+    /// Arrival sequence assigned to each known session endpoint.
+    pub(super) fn arrival_seq(&self) -> &HashMap<SessionEndpoint, u64> {
+        &self.arrival_seq
+    }
+
     /// Every raw link, polled and pushed, before validation and merging.
     pub(super) fn raw_links(&self) -> impl Iterator<Item = SessionLink> + '_ {
         self.polled_links
@@ -91,6 +101,7 @@ impl SessionStore {
     pub(super) fn apply_polls(&mut self, polls: Vec<PolledAgent>, now: u64) -> Vec<String> {
         let mut polled_agents = HashSet::new();
         let mut seen = HashSet::new();
+        let mut new_arrivals = Vec::new();
         let mut errors = Vec::new();
 
         for poll in polls {
@@ -113,6 +124,9 @@ impl SessionStore {
                 if self.dismissed.contains(&key) {
                     continue;
                 }
+                if !self.arrival_seq.contains_key(&key) {
+                    new_arrivals.push(key.clone());
+                }
                 seen.insert(key.clone());
                 self.pushed.remove(&key);
                 if poll.supports_poll {
@@ -128,6 +142,7 @@ impl SessionStore {
             }
         }
 
+        self.record_arrivals(new_arrivals);
         self.close_disappeared(&polled_agents, &seen, now);
         errors
     }
@@ -201,8 +216,14 @@ impl SessionStore {
         if session.updated_at_ms == 0 {
             session.updated_at_ms = now;
         }
+        let is_new = !self.arrival_seq.contains_key(&key);
         self.pushed.insert(key.clone());
-        self.sessions.insert(key, session);
+        self.sessions.insert(key.clone(), session);
+        if is_new {
+            let seq = self.next_arrival_seq;
+            self.next_arrival_seq += 1;
+            self.arrival_seq.insert(key, seq);
+        }
     }
 
     fn replace_pushed_sessions(
@@ -212,6 +233,7 @@ impl SessionStore {
         now: u64,
     ) {
         let mut incoming = HashSet::new();
+        let mut new_arrivals = Vec::new();
         for mut session in sessions {
             if session.agent_id.is_empty() {
                 session.agent_id = agent_id.to_string();
@@ -220,13 +242,40 @@ impl SessionStore {
             if self.dismissed.contains(&key) {
                 continue;
             }
+            if !self.arrival_seq.contains_key(&key) {
+                new_arrivals.push(key.clone());
+            }
             incoming.insert(key.clone());
             self.pushed.insert(key.clone());
             self.sessions.insert(key, session);
         }
+        self.record_arrivals(new_arrivals);
         for (key, existing) in &mut self.sessions {
             if key.agent_id == agent_id && !incoming.contains(key) && existing.status.is_open() {
                 mark_closed(existing, now, None);
+            }
+        }
+    }
+
+    /// Assigns monotonically increasing arrival sequences to `new_endpoints` in batch order:
+    /// closed before open, older `started_at_ms` (fallback `updated_at_ms`) before newer,
+    /// tie-breaking on endpoint reversed so smaller endpoints get higher sequence numbers.
+    fn record_arrivals(&mut self, mut new_endpoints: Vec<SessionEndpoint>) {
+        new_endpoints.sort_by(|a, b| {
+            let sa = &self.sessions[a];
+            let sb = &self.sessions[b];
+            let ts = |s: &SessionSnapshot| s.started_at_ms.unwrap_or(s.updated_at_ms);
+            sa.status
+                .is_open()
+                .cmp(&sb.status.is_open())
+                .then_with(|| ts(sa).cmp(&ts(sb)))
+                .then_with(|| b.cmp(a))
+        });
+        for ep in new_endpoints {
+            if !self.arrival_seq.contains_key(&ep) {
+                let seq = self.next_arrival_seq;
+                self.next_arrival_seq += 1;
+                self.arrival_seq.insert(ep, seq);
             }
         }
     }
@@ -237,6 +286,7 @@ impl SessionStore {
         self.sessions.remove(&endpoint);
         self.verified.remove(&endpoint);
         self.pushed.remove(&endpoint);
+        self.arrival_seq.remove(&endpoint);
         self.conversations.remove(&endpoint);
         self.dismissed.insert(endpoint);
     }
@@ -552,5 +602,77 @@ mod tests {
         let ids: Vec<&String> = store.sessions().keys().map(|k| &k.session_id).collect();
         assert_eq!(ids, vec!["p2"]);
         assert!(store.conversations.get(&endpoint("ag", "p1")).is_none());
+    }
+
+    #[test]
+    fn arrival_seq_orders_a_batch_closed_then_open_oldest_to_newest_and_preserves_across_updates() {
+        let mut store = store();
+        store.apply_polls(
+            vec![polled(
+                "ag",
+                vec![
+                    session("ag", "open-new").started(Some(300)).build(),
+                    session("ag", "closed-old")
+                        .status(SessionStatus::Close)
+                        .started(Some(100))
+                        .build(),
+                    session("ag", "open-old").started(Some(100)).build(),
+                    session("ag", "closed-new")
+                        .status(SessionStatus::Close)
+                        .started(Some(200))
+                        .build(),
+                ],
+            )],
+            NOW,
+        );
+        let seq = |store: &SessionStore, id: &str| store.arrival_seq()[&endpoint("ag", id)];
+        assert!(seq(&store, "closed-old") < seq(&store, "closed-new"));
+        assert!(seq(&store, "closed-new") < seq(&store, "open-old"));
+        assert!(seq(&store, "open-old") < seq(&store, "open-new"));
+
+        let initial_seq = seq(&store, "open-old");
+        // Closing and later reopening must keep the original arrival sequence.
+        store.apply_polls(vec![polled("ag", vec![])], NOW + 10);
+        assert_eq!(seq(&store, "open-old"), initial_seq);
+        store.apply_polls(
+            vec![polled(
+                "ag",
+                vec![
+                    session("ag", "open-old")
+                        .status(SessionStatus::Working)
+                        .started(Some(9_999))
+                        .updated(NOW + 20)
+                        .build(),
+                ],
+            )],
+            NOW + 20,
+        );
+        assert_eq!(seq(&store, "open-old"), initial_seq);
+
+        // Dismiss removes the sequence entry.
+        store.dismiss(endpoint("ag", "open-old"));
+        assert!(
+            !store
+                .arrival_seq()
+                .contains_key(&endpoint("ag", "open-old"))
+        );
+    }
+
+    #[test]
+    fn arrival_seq_tie_breaks_reversed_so_smaller_endpoint_gets_higher_seq() {
+        let mut store = store();
+        store.apply_polls(
+            vec![polled(
+                "ag",
+                vec![
+                    session("ag", "b").started(Some(100)).build(),
+                    session("ag", "a").started(Some(100)).build(),
+                ],
+            )],
+            NOW,
+        );
+        assert!(
+            store.arrival_seq()[&endpoint("ag", "a")] > store.arrival_seq()[&endpoint("ag", "b")]
+        );
     }
 }

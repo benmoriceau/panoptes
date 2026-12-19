@@ -283,4 +283,163 @@ mod tests {
         assert!(scene.node_numbers.is_empty());
         assert_eq!(scene.bands.len(), 4);
     }
+
+    mod prop_stability {
+        use super::*;
+        use crate::test_support::{endpoint, link, session};
+        use panoptes_dash_protocol::{LinkDirection, SessionLink, SessionStatus};
+        use proptest::prelude::*;
+
+        fn status_strategy() -> impl Strategy<Value = SessionStatus> {
+            prop_oneof![
+                Just(SessionStatus::WaitingForInput),
+                Just(SessionStatus::Working),
+                Just(SessionStatus::Idle),
+                Just(SessionStatus::Close),
+            ]
+        }
+
+        /// Per-session volatile fields: status, started_at_ms, updated_at_ms.
+        #[derive(Debug, Clone)]
+        struct SessionVariant {
+            status: SessionStatus,
+            started_at: Option<u64>,
+            updated_at: u64,
+        }
+
+        /// Per-edge volatile fields: orientation (0=fwd, 1=rev, 2=bidi), activity, count.
+        #[derive(Debug, Clone)]
+        struct EdgeVariant {
+            orientation: u8,
+            activity_ms: u64,
+            message_count: usize,
+        }
+
+        fn session_variant() -> impl Strategy<Value = SessionVariant> {
+            (
+                status_strategy(),
+                prop::option::of(1u64..10_000),
+                1u64..10_000,
+            )
+                .prop_map(|(status, started_at, updated_at)| SessionVariant {
+                    status,
+                    started_at,
+                    updated_at,
+                })
+        }
+
+        fn edge_variant() -> impl Strategy<Value = EdgeVariant> {
+            (0u8..3, 1u64..10_000, 1usize..50).prop_map(
+                |(orientation, activity_ms, message_count)| EdgeVariant {
+                    orientation,
+                    activity_ms,
+                    message_count,
+                },
+            )
+        }
+
+        fn build_variant_state(
+            cluster_size: usize,
+            standalone_count: usize,
+            edges: &[(usize, usize)],
+            session_vars: &[SessionVariant],
+            edge_vars: &[EdgeVariant],
+        ) -> DashboardState {
+            let total = cluster_size + standalone_count;
+            let ids: Vec<String> = (0..total).map(|i| format!("s{i}")).collect();
+            let sessions: Vec<SessionSnapshot> = ids
+                .iter()
+                .zip(session_vars)
+                .map(|(id, var)| {
+                    let mut snap = session(id).status(var.status).build();
+                    snap.started_at_ms = var.started_at;
+                    snap.updated_at_ms = var.updated_at;
+                    snap
+                })
+                .collect();
+
+            let mut links: Vec<SessionLink> = edges
+                .iter()
+                .zip(edge_vars)
+                .map(|(&(u, v), var)| {
+                    let (src, dst, dir) = match var.orientation {
+                        0 => (&ids[u], &ids[v], LinkDirection::SourceToTarget),
+                        1 => (&ids[v], &ids[u], LinkDirection::SourceToTarget),
+                        _ => (&ids[u], &ids[v], LinkDirection::Bidirectional),
+                    };
+                    let mut l = link(src, dst, dir, var.message_count);
+                    l.last_activity_ms = var.activity_ms;
+                    l
+                })
+                .collect();
+            // Simulate engine/links.rs sorting links by last_activity_ms descending.
+            links.sort_by_key(|a| std::cmp::Reverse(a.last_activity_ms));
+
+            let groups = if cluster_size >= 2 {
+                vec![SessionGroup {
+                    group_id: "cluster:agent-alpha/s0".into(),
+                    members: ids[..cluster_size].iter().map(|id| endpoint(id)).collect(),
+                    last_activity_ms: links.iter().map(|l| l.last_activity_ms).max().unwrap_or(0),
+                    links: links.clone(),
+                }]
+            } else {
+                Vec::new()
+            };
+
+            DashboardState {
+                sessions,
+                links,
+                groups,
+                ..DashboardState::default()
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn tile_rects_are_invariant_to_status_timestamps_direction_and_activity(
+                (cluster_size, standalone_count, edges, vars_a, vars_b, evars_a, evars_b, width, include_new) in
+                    (2usize..=6, 0usize..=4).prop_flat_map(|(c, s)| {
+                        let total = c + s;
+                        // All unique unordered pairs within the cluster.
+                        let all_pairs: Vec<(usize, usize)> = (0..c)
+                            .flat_map(|u| ((u + 1)..c).map(move |v| (u, v)))
+                            .collect();
+                        let pair_count = all_pairs.len();
+                        (
+                            Just(c),
+                            Just(s),
+                            prop::collection::vec(any::<bool>(), pair_count).prop_map(move |mask| {
+                                all_pairs
+                                    .iter()
+                                    .zip(mask)
+                                    .filter_map(|(&pair, keep)| keep.then_some(pair))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                            .prop_flat_map(move |(c, s, edges)| {
+                                let edge_len = edges.len();
+                                (
+                                    Just(c),
+                                    Just(s),
+                                    Just(edges),
+                                    prop::collection::vec(session_variant(), total),
+                                    prop::collection::vec(session_variant(), total),
+                                    prop::collection::vec(edge_variant(), edge_len),
+                                    prop::collection::vec(edge_variant(), edge_len),
+                                    14u16..=220,
+                                    any::<bool>(),
+                                )
+                            })
+                    })
+            ) {
+                let state_a = build_variant_state(cluster_size, standalone_count, &edges, &vars_a, &evars_a);
+                let state_b = build_variant_state(cluster_size, standalone_count, &edges, &vars_b, &evars_b);
+                let cols = grid_columns(width);
+                let scene_a = build_scene(&state_a, &state_a.sessions, cols, width, 0, include_new);
+                let scene_b = build_scene(&state_b, &state_b.sessions, cols, width, 0, include_new);
+                prop_assert_eq!(scene_a.tile_rects, scene_b.tile_rects);
+                prop_assert_eq!(scene_a.total_height, scene_b.total_height);
+            }
+        }
+    }
 }

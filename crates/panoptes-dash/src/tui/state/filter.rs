@@ -5,7 +5,8 @@ use panoptes_dash_protocol::SessionStatus;
 /// Tile ordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortMode {
-    /// Provider order.
+    /// Arrival order (clusters first, then unclustered newest first); positions stay fixed
+    /// across status and activity changes.
     Stable,
     /// Waiting first, then working, idle, closed; most recently updated first.
     Priority,

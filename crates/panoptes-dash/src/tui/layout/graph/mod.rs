@@ -87,10 +87,8 @@ pub fn compute_cluster_layout(
 
     // Phases 1-3: topology.
     let edges = edges::collect_edges(group, visible_sessions, members, selected_visible_idx);
-    let member_sessions: Vec<&SessionSnapshot> =
-        members.iter().map(|&i| &visible_sessions[i]).collect();
     let max_cols = placement::max_columns(inner_width);
-    let mut layers = layering::assign_layers(&edges, max_cols, &member_sessions);
+    let mut layers = layering::assign_layers(n, &edges, max_cols);
     crossing::reduce_crossings(&mut layers, &edges);
 
     // Phase 4: geometry.

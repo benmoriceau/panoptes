@@ -432,7 +432,7 @@ pub struct SessionLink {
 pub struct SessionGroup {
     /// Identifier of the cluster.
     pub group_id: String,
-    /// Sessions in the cluster.
+    /// Sessions in the cluster, ordered by arrival sequence ascending (oldest first).
     pub members: Vec<SessionEndpoint>,
     /// Links between members.
     pub links: Vec<SessionLink>,

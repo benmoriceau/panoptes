@@ -1,9 +1,11 @@
 //! The selected tile, anchored to a session (or the trailing `+` tile) rather than a position.
 //!
-//! Sessions appear, disappear and (with priority sort) reorder between frames. A bare index
-//! would then point at a different session, and `s`/`m`/`i`/`d` would act on it. The selection
-//! therefore remembers *which* tile is selected; its index in the visible list is derived
-//! from that anchor whenever the list is laid out.
+//! In arrival-order (`Stable`) sort, existing sessions keep their positions across status and
+//! activity updates, while new arrivals and dismissals shift indices; in `Priority` sort,
+//! sessions also reorder between frames. A bare index would then point at a different session,
+//! and `s`/`m`/`i`/`d` would act on it. The selection therefore remembers *which* tile is
+//! selected; its index in the visible list is derived from that anchor whenever the list is
+//! laid out.
 
 use super::endpoint_of;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};

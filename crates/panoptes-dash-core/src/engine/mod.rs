@@ -213,8 +213,9 @@ impl DashboardEngine {
     fn build_state(&self, now: u64) -> DashboardState {
         let mut sessions = self.store.sessions().clone();
         let links = links::merge_valid_links(self.store.raw_links(), &sessions);
-        let groups = clustering::build_clusters(&mut sessions, &links);
-        let sessions = clustering::order_sessions(sessions, &groups);
+        let arrival_seq = self.store.arrival_seq();
+        let groups = clustering::build_clusters(&mut sessions, &links, arrival_seq);
+        let sessions = clustering::order_sessions(sessions, &groups, arrival_seq);
         DashboardState {
             generated_at_ms: now,
             counts: StatusCounts::from_sessions(&sessions),
@@ -628,5 +629,189 @@ mod tests {
         shutdown_tx.send(true).unwrap();
         handle.await.unwrap();
         assert!(adapter.was_shut_down());
+    }
+
+    #[tokio::test]
+    async fn layout_order_stays_identical_across_status_timestamp_and_link_changes() {
+        let adapter = Arc::new(
+            FakeAdapter::new("ag")
+                .with_sessions(vec![
+                    session("ag", "c1-a")
+                        .status(SessionStatus::Working)
+                        .started(Some(100))
+                        .updated(100)
+                        .build(),
+                    session("ag", "c1-b")
+                        .status(SessionStatus::Idle)
+                        .started(Some(200))
+                        .updated(200)
+                        .build(),
+                    session("ag", "c2-a")
+                        .status(SessionStatus::Idle)
+                        .started(Some(300))
+                        .updated(300)
+                        .build(),
+                    session("ag", "c2-b")
+                        .status(SessionStatus::Idle)
+                        .started(Some(400))
+                        .updated(400)
+                        .build(),
+                    session("ag", "u1")
+                        .status(SessionStatus::Working)
+                        .started(None)
+                        .updated(500)
+                        .build(),
+                    session("ag", "u2")
+                        .status(SessionStatus::Idle)
+                        .started(Some(600))
+                        .updated(600)
+                        .build(),
+                ])
+                .with_links(vec![
+                    link("ag", "c1-a", "c1-b", LinkDirection::SourceToTarget)
+                        .at(100)
+                        .build(),
+                    link("ag", "c2-a", "c2-b", LinkDirection::SourceToTarget)
+                        .at(200)
+                        .build(),
+                ]),
+        );
+        let mut engine = engine_with([adapter.clone()]);
+        let initial = engine.tick_once().await;
+        let initial_sessions = ids(&initial);
+        let initial_groups: Vec<String> =
+            initial.groups.iter().map(|g| g.group_id.clone()).collect();
+        let initial_members: Vec<Vec<SessionEndpoint>> =
+            initial.groups.iter().map(|g| g.members.clone()).collect();
+
+        // Tick 2: flip statuses (Working -> Close, Idle -> WaitingForInput), mutate
+        // updated_at_ms, populate started_at_ms (None -> Some), flip link activity and
+        // direction (SourceToTarget -> Bidirectional).
+        adapter.set_sessions(vec![
+            session("ag", "c1-a")
+                .status(SessionStatus::Close)
+                .started(Some(100))
+                .updated(9_000)
+                .build(),
+            session("ag", "c1-b")
+                .status(SessionStatus::WaitingForInput)
+                .started(Some(200))
+                .updated(9_500)
+                .build(),
+            session("ag", "c2-a")
+                .status(SessionStatus::Close)
+                .started(Some(300))
+                .updated(1_000)
+                .build(),
+            session("ag", "c2-b")
+                .status(SessionStatus::Close)
+                .started(Some(400))
+                .updated(1_000)
+                .build(),
+            session("ag", "u1")
+                .status(SessionStatus::Close)
+                .started(Some(50))
+                .updated(9_999)
+                .build(),
+            session("ag", "u2")
+                .status(SessionStatus::WaitingForInput)
+                .started(Some(600))
+                .updated(700)
+                .build(),
+        ]);
+        adapter.set_links(vec![
+            link("ag", "c1-a", "c1-b", LinkDirection::Bidirectional)
+                .at(9_999)
+                .build(),
+            link("ag", "c2-a", "c2-b", LinkDirection::Bidirectional)
+                .at(10)
+                .build(),
+        ]);
+        let after_changes = engine.tick_once().await;
+
+        assert_eq!(ids(&after_changes), initial_sessions);
+        assert_eq!(
+            after_changes
+                .groups
+                .iter()
+                .map(|g| g.group_id.clone())
+                .collect::<Vec<_>>(),
+            initial_groups
+        );
+        assert_eq!(
+            after_changes
+                .groups
+                .iter()
+                .map(|g| g.members.clone())
+                .collect::<Vec<_>>(),
+            initial_members
+        );
+
+        // Tick 3: resume closed sessions back to Working.
+        adapter.set_sessions(vec![
+            session("ag", "c1-a")
+                .status(SessionStatus::Working)
+                .started(Some(100))
+                .updated(10_000)
+                .build(),
+            session("ag", "c1-b")
+                .status(SessionStatus::Working)
+                .started(Some(200))
+                .updated(10_000)
+                .build(),
+            session("ag", "c2-a")
+                .status(SessionStatus::Working)
+                .started(Some(300))
+                .updated(10_000)
+                .build(),
+            session("ag", "c2-b")
+                .status(SessionStatus::Working)
+                .started(Some(400))
+                .updated(10_000)
+                .build(),
+            session("ag", "u1")
+                .status(SessionStatus::Working)
+                .started(Some(50))
+                .updated(10_000)
+                .build(),
+            session("ag", "u2")
+                .status(SessionStatus::Idle)
+                .started(Some(600))
+                .updated(10_000)
+                .build(),
+        ]);
+        let after_resume = engine.tick_once().await;
+        assert_eq!(ids(&after_resume), initial_sessions);
+    }
+
+    #[tokio::test]
+    async fn new_session_arrives_at_front_while_existing_sessions_keep_relative_order() {
+        let adapter = Arc::new(FakeAdapter::new("ag").with_sessions(vec![
+            session("ag", "first").started(Some(100)).build(),
+            session("ag", "second").started(Some(200)).build(),
+            session("ag", "third").started(Some(300)).build(),
+        ]));
+        let mut engine = engine_with([adapter.clone()]);
+        let initial = engine.tick_once().await;
+        assert_eq!(ids(&initial), vec!["third", "second", "first"]);
+
+        // A new session arrives, even with an older started_at_ms or closed status:
+        // it gets a higher arrival sequence and appears at the front, while existing
+        // sessions keep their exact relative order.
+        adapter.set_sessions(vec![
+            session("ag", "first")
+                .status(SessionStatus::Working)
+                .started(Some(100))
+                .updated(9_000)
+                .build(),
+            session("ag", "second").started(Some(200)).build(),
+            session("ag", "third")
+                .status(SessionStatus::Close)
+                .started(Some(300))
+                .build(),
+            session("ag", "brand-new").started(Some(50)).build(),
+        ]);
+        let after = engine.tick_once().await;
+        assert_eq!(ids(&after), vec!["brand-new", "third", "second", "first"]);
     }
 }

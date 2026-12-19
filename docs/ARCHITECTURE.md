@@ -325,7 +325,8 @@ Startup order in `Runtime::start`:
 ### 5.1 Dashboard Engine (`crates/panoptes-dash-core/src/engine/`)
 
 - **`SessionStore` (`store.rs`)**:
-  - Maintains `sessions` (merged display view), `verified` (provider-polled copies only), `pushed` (endpoints written by push notifications not yet observed in a poll), `dismissed` (ignored for the remainder of the run), `polled_links`, and `pushed_links`.
+  - Maintains `sessions` (merged display view), `verified` (provider-polled copies only), `pushed` (endpoints written by push notifications not yet observed in a poll), `dismissed` (ignored for the remainder of the run), `arrival_seq` (monotonically increasing sequence assigned when each endpoint first enters `sessions`), `polled_links`, and `pushed_links`.
+  - Within one arrival batch (`apply_polls` or `SessionsSnapshot`), new endpoints are ordered closed-before-open, then older `started_at_ms` (fallback `updated_at_ms`) before newer (tie-breaking on endpoint reversed) before assigning sequences, matching the initial screen layout. Once assigned, an endpoint keeps its arrival sequence across status/timestamp updates and close/resume until `dismiss`.
   - When a `supports_poll` provider stops reporting a previously open non-pushed session, `SessionStore` retains it with `status = SessionStatus::Close`, `pid = None`, and `status_detail = Some("session closed")`.
   - Polled sessions with an empty `agent_id` inherit the adapter's `agent_id`; sessions claiming another `agent_id` are dropped and reported in `DashboardState::errors`.
   - `SessionUpsert` with `updated_at_ms == 0` is stamped with the engine's current clock (`now_ms()`).
@@ -333,9 +334,10 @@ Startup order in `Runtime::start`:
   - Collects raw links from all polled and pushed sources, drops self-loops and links referencing unknown sessions, treats `LinkDirection::Unknown` as `Bidirectional`, and collapses each unordered endpoint pair into a single `SessionLink` (upgrading opposite or bidirectional observations to `Bidirectional` with normalized `(low, high)` endpoints, keeping max `message_count` and `last_activity_ms`, and preserving the most recent non-empty summary). Sorted by `last_activity_ms` descending.
 - **Clustering & Ordering (`clustering.rs`)**:
   - Computes undirected connected components of size ≥ 2 over merged links.
-  - Each cluster gets a stable ID `cluster:<smallest.agent_id>/<smallest.session_id>` (derived from membership rather than rank so activity reordering never renames a cluster) and tags every member's `SessionSnapshot::group_id`.
-  - Members inside a cluster sort hub-first (highest link degree → open → oldest `started_at_ms` → endpoint).
-  - Published `DashboardState::sessions` order: clustered sessions first (clusters with an open member before closed-only clusters, then by `last_activity_ms` desc), then unclustered open sessions (newest first), then unclustered closed sessions (most recently updated first).
+  - Each cluster gets a stable ID `cluster:<smallest.agent_id>/<smallest.session_id>` (derived from membership rather than rank) and tags every member's `SessionSnapshot::group_id`.
+  - Clusters are ordered by their highest member arrival sequence descending (tie-breaking by `group_id` ascending) — never by open status or link activity.
+  - Members inside a cluster sort by arrival sequence ascending (oldest/parent first, tie-breaking by endpoint ascending) — never by link degree or open status.
+  - Published `DashboardState::sessions` order: clustered sessions first (in cluster order, then member order), then unclustered sessions by arrival sequence descending (newest first, tie-breaking by endpoint ascending). As long as no new session arrives or leaves, positions stay fixed across status, timestamp, and link-activity changes.
 
 ### 5.2 Built-in Providers (`crates/panoptes-dash-providers/`)
 
@@ -384,7 +386,7 @@ Key design invariants:
 - **Layout-render separation**: `layout::update` is the sole place writing frame geometry (grid rects, selection index, scroll offsets, wrapped conversation cache) back to `App`. `view.rs` and `tui/widgets/` are read-only and source all colors/icons from `Theme`.
 - **Single source of truth for keys**: `tui/keymap.rs` defines all bindings and derives footer/tab-bar/modal key hints automatically.
 - **Single `Modal` enum, `+` tile & anchored selection**: overlays live in `state::modal::Modal` (`NewSession`, `NewTabGroup`, `AssignTabGroup`, `ConfirmDelete`, `Detail`; at most one active). When any registered provider declares `supports_start_session`, `scene::build_scene` appends a trailing `SceneCell::NewSession` (`widgets/new_session_tile.rs`) that participates in spatial navigation and scrolling; selection tracks `SelectionAnchor` (`Session(SessionEndpoint)` or `NewSession` in `state/selection.rs`) so background reorders never jump focus.
-- **Cluster Graph Rendering (`tui/layout/graph/`)**: connected clusters are laid out via a Sugiyama-style pipeline (`edges` → `layering` → `crossing` minimization → `placement` & `tracks` → `routing`, `ports`, and `draw` onto a `wire_canvas`) using orthogonal Unicode box-drawing characters and message-count badges.
+- **Cluster Graph Rendering (`tui/layout/graph/`)**: connected clusters are laid out via a Sugiyama-style pipeline (`edges` → `layering` → `crossing` minimization → `placement` & `tracks` → `routing`, `ports`, and `draw` onto a `wire_canvas`) using orthogonal Unicode box-drawing characters and message-count badges. Tile layers and positions are a pure function of member order, canonicalized undirected edges, and width (independent of link direction, link activity, status, and timestamps), while arrows still render each link's direction.
 - **Tab Groups vs. Clusters**: user-created tabs (`TabGroupStore` in `crates/panoptes-dash/src/tab_groups.rs`, persisted atomically to `groups.json`) organize tiles independently of engine-detected communication *clusters* (`DashboardState::groups`).
 
 ---
