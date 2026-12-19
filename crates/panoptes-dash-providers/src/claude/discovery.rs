@@ -5,6 +5,7 @@
 use panoptes_dash_core::provider_support::process::is_process_alive;
 use panoptes_dash_protocol::SessionStatus;
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -123,24 +124,46 @@ pub(super) fn is_pid_session_file(path: &Path) -> bool {
         .is_some_and(|stem| !stem.is_empty() && stem.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Reads every user-session pid file in `sessions_dir`.
+/// Reads every user-session pid file in `sessions_dir`, reusing the last good cached record
+/// when a pid file is transiently malformed or unreadable while its process is still alive.
 ///
 /// A missing directory means no live sessions. Other errors listing the directory are
-/// returned. Individual files are read on a best-effort basis: Claude Code creates and
-/// deletes them while we scan, so unreadable or malformed ones are skipped (and logged).
-pub(super) fn read_pid_records(sessions_dir: &Path) -> io::Result<Vec<PidSessionRecord>> {
+/// returned. Entries whose pid file has disappeared are evicted from `cache`.
+pub(super) fn read_pid_records_cached(
+    sessions_dir: &Path,
+    cache: &mut HashMap<PathBuf, PidSessionRecord>,
+) -> io::Result<Vec<PidSessionRecord>> {
     let mut records = Vec::new();
+    let mut seen = HashSet::new();
     for path in list_dir(sessions_dir)? {
         if !is_pid_session_file(&path) {
             continue;
         }
+        seen.insert(path.clone());
         match read_pid_file(&path) {
-            Ok(record) if record.is_background() => {}
-            Ok(record) => records.push(record),
-            Err(PidFileError::Missing) => {}
-            Err(err) => tracing::debug!(path = %path.display(), %err, "skipping pid file"),
+            Ok(record) if record.is_background() => {
+                cache.remove(&path);
+            }
+            Ok(record) => {
+                cache.insert(path, record.clone());
+                records.push(record);
+            }
+            Err(PidFileError::Missing) => {
+                cache.remove(&path);
+            }
+            Err(err) => {
+                tracing::debug!(path = %path.display(), %err, "pid file unreadable or malformed");
+                if let Some(cached) = cache.get(&path)
+                    && is_process_alive(cached.pid)
+                {
+                    records.push(cached.clone());
+                } else {
+                    cache.remove(&path);
+                }
+            }
         }
     }
+    cache.retain(|path, _| seen.contains(path));
     Ok(records)
 }
 
@@ -191,11 +214,42 @@ pub(super) fn list_project_transcripts(projects_dir: &Path) -> io::Result<Vec<Pa
                 continue;
             }
         };
-        files.extend(children.into_iter().filter(|path| {
-            path.extension().and_then(|e| e.to_str()) == Some("jsonl") && path.is_file()
-        }));
+        files.extend(children.into_iter().filter(|path| is_jsonl_file(path)));
     }
     Ok(files)
+}
+
+/// Lists subagent transcripts belonging to `session_transcript`:
+/// `<session_transcript without .jsonl>/subagents/*.jsonl`, plus one nested directory level
+/// if present. Missing or unreadable directories return an empty list.
+pub(super) fn list_subagent_transcripts(session_transcript: &Path) -> Vec<PathBuf> {
+    let subagents_dir = session_transcript.with_extension("").join("subagents");
+    let entries = match list_dir(&subagents_dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            tracing::debug!(dir = %subagents_dir.display(), %err, "skipping subagents directory");
+            return Vec::new();
+        }
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        if is_jsonl_file(&entry) {
+            files.push(entry);
+        } else if entry.is_dir() {
+            match list_dir(&entry) {
+                Ok(nested) => files.extend(nested.into_iter().filter(|p| is_jsonl_file(p))),
+                Err(err) => {
+                    tracing::debug!(dir = %entry.display(), %err, "skipping nested subagent directory");
+                }
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn is_jsonl_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("jsonl") && path.is_file()
 }
 
 /// The transcript Claude Code would write for `session_id` started in `cwd`, if it exists.
@@ -375,6 +429,30 @@ mod tests {
     }
 
     #[test]
+    fn lists_subagent_transcripts_direct_and_one_nested_level() {
+        let tmp = TempDir::new().unwrap();
+        let parent = tmp.path().join("-Users-test-app/sess-1.jsonl");
+        let sub_dir = tmp.path().join("-Users-test-app/sess-1/subagents");
+        touch(&parent);
+        touch(&sub_dir.join("agent-a.jsonl"));
+        touch(&sub_dir.join("agent-b.jsonl"));
+        touch(&sub_dir.join("notes.txt"));
+        touch(&sub_dir.join("nested/agent-c.jsonl"));
+        touch(&sub_dir.join("nested/too/deep.jsonl"));
+
+        let found = list_subagent_transcripts(&parent);
+
+        assert_eq!(
+            found,
+            [
+                sub_dir.join("agent-a.jsonl"),
+                sub_dir.join("agent-b.jsonl"),
+                sub_dir.join("nested/agent-c.jsonl"),
+            ]
+        );
+    }
+
+    #[test]
     fn missing_directories_list_nothing() {
         let tmp = TempDir::new().unwrap();
         assert!(
@@ -383,7 +461,7 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            read_pid_records(&tmp.path().join("sessions"))
+            read_pid_records_cached(&tmp.path().join("sessions"), &mut HashMap::new())
                 .unwrap()
                 .is_empty()
         );
@@ -394,7 +472,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let not_a_dir = tmp.path().join("sessions");
         fs::write(&not_a_dir, "").unwrap();
-        assert!(read_pid_records(&not_a_dir).is_err());
+        assert!(read_pid_records_cached(&not_a_dir, &mut HashMap::new()).is_err());
     }
 
     #[rstest]
@@ -432,10 +510,42 @@ mod tests {
         .unwrap();
         fs::write(dir.join("444.json"), r#"{"pid":444,"sessionId":"user"}"#).unwrap();
 
-        let records = read_pid_records(dir).unwrap();
+        let records = read_pid_records_cached(dir, &mut HashMap::new()).unwrap();
 
         let ids: Vec<&str> = records.iter().map(|r| r.session_id.as_str()).collect();
         assert_eq!(ids, ["user"]);
+    }
+
+    #[test]
+    fn malformed_pid_file_reuses_cached_record_while_process_is_alive() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let live = std::process::id();
+        let live_path = dir.join(format!("{live}.json"));
+        let dead_path = dir.join("999999999.json");
+        fs::write(
+            &live_path,
+            format!(r#"{{"pid":{live},"sessionId":"live-s"}}"#),
+        )
+        .unwrap();
+        fs::write(&dead_path, r#"{"pid":999999999,"sessionId":"dead-s"}"#).unwrap();
+
+        let mut cache = HashMap::new();
+        let first = read_pid_records_cached(dir, &mut cache).unwrap();
+        assert_eq!(first.len(), 2);
+
+        // Both files become transiently truncated/malformed on disk.
+        fs::write(&live_path, "{").unwrap();
+        fs::write(&dead_path, "{").unwrap();
+        let second = read_pid_records_cached(dir, &mut cache).unwrap();
+        let ids: Vec<&str> = second.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, ["live-s"]);
+
+        // Once the file is removed, the cached record is evicted too.
+        fs::remove_file(&live_path).unwrap();
+        let third = read_pid_records_cached(dir, &mut cache).unwrap();
+        assert!(third.is_empty());
+        assert!(cache.is_empty());
     }
 
     #[test]

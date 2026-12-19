@@ -5,15 +5,15 @@
 use super::AGENT_ID;
 use super::conversation::ConversationState;
 use super::discovery::{
-    PidSessionRecord, find_transcript_for_cwd, list_project_transcripts, read_pid_records,
-    transcript_session_id,
+    PidSessionRecord, find_transcript_for_cwd, list_project_transcripts, list_subagent_transcripts,
+    read_pid_records_cached, transcript_session_id,
 };
 use super::model_catalog::ModelCatalog;
 use super::peers::{KnownPeerAliases, PeerSession, compute_links};
 use super::process_start::process_start_ms;
 use super::resume::{resume_args, verify_resume_target};
 use super::send::verify_send_target;
-use super::snapshot::{ClosedSession, LiveSession, SessionSet};
+use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
 use super::transcript::TranscriptMetadata;
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
@@ -70,7 +70,7 @@ pub(super) struct ClaudeState {
 /// Parsed state kept between polls.
 #[derive(Default)]
 pub(super) struct ClaudeCache {
-    /// Session metadata per transcript file.
+    /// Session metadata per transcript file (parent and subagent).
     transcripts: HashMap<PathBuf, IncrementalFile<TranscriptMetadata>>,
     /// Conversation per transcript file, built on demand for the detail view.
     conversations: HashMap<PathBuf, IncrementalFile<ConversationState>>,
@@ -78,6 +78,8 @@ pub(super) struct ClaudeCache {
     session_paths: HashMap<String, PathBuf>,
     /// Peer identities per session id, kept after the session's pid file is deleted.
     peer_aliases: HashMap<String, KnownPeerAliases>,
+    /// Last good pid record per pid file path, reused across transient malformed writes.
+    pid_records: HashMap<PathBuf, PidSessionRecord>,
     /// Loaded on first poll.
     catalog: Option<ModelCatalog>,
 }
@@ -121,17 +123,18 @@ impl ClaudeState {
         let sessions_dir = self.sessions_dir();
         let project_files = list_project_transcripts(&projects_dir)
             .map_err(|err| cannot_list(&projects_dir, err))?;
-        let records =
-            read_pid_records(&sessions_dir).map_err(|err| cannot_list(&sessions_dir, err))?;
 
         let mut guard = self.lock_cache();
         let ClaudeCache {
             transcripts,
             session_paths,
             peer_aliases,
+            pid_records,
             catalog,
             ..
         } = &mut *guard;
+        let records = read_pid_records_cached(&sessions_dir, pid_records)
+            .map_err(|err| cannot_list(&sessions_dir, err))?;
         for path in &project_files {
             if let Some(session_id) = transcript_session_id(path) {
                 session_paths
@@ -346,13 +349,22 @@ impl PollPass<'_> {
             record,
         );
         let path = self.transcript_path(record);
+        let (sub_paths, sub_mtimes) = match path.as_deref() {
+            Some(parent_path) => {
+                refresh_cached(self.transcripts, parent_path, "Claude");
+                self.refresh_subagents(parent_path)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
         let transcript = path
             .as_deref()
-            .and_then(|path| refresh_cached(self.transcripts, path, "Claude"));
+            .and_then(|p| self.transcripts.get(p).map(IncrementalFile::state));
+        let subagents = build_subagent_data(self.transcripts, &sub_paths, &sub_mtimes);
         let snapshot = LiveSession {
             record,
             alive,
             transcript,
+            subagents,
         }
         .snapshot(self.catalog, self.now_ms);
         remember_peer_name(self.peer_aliases, &snapshot);
@@ -379,7 +391,9 @@ impl PollPass<'_> {
         if mtime_ms < cutoff_ms || stem.is_some_and(|id| found.contains(id)) {
             return None;
         }
-        let transcript = refresh_cached(self.transcripts, path, "Claude")?;
+        refresh_cached(self.transcripts, path, "Claude")?;
+        let (sub_paths, sub_mtimes) = self.refresh_subagents(path);
+        let transcript = self.transcripts.get(path).map(IncrementalFile::state)?;
         let session_id = transcript
             .session_id
             .clone()
@@ -388,6 +402,7 @@ impl PollPass<'_> {
         if found.contains(&session_id) || !transcript.titles.has_conversation() {
             return None;
         }
+        let subagents = build_subagent_data(self.transcripts, &sub_paths, &sub_mtimes);
         let known_peer_name = self
             .peer_aliases
             .get(&session_id)
@@ -395,12 +410,24 @@ impl PollPass<'_> {
         let snapshot = ClosedSession {
             session_id,
             transcript,
+            subagents,
             known_peer_name,
             mtime_ms,
         }
         .snapshot(self.catalog);
         remember_peer_name(self.peer_aliases, &snapshot);
         Some(snapshot)
+    }
+
+    /// Discovers and incrementally refreshes every subagent transcript of `parent_path`.
+    fn refresh_subagents(&mut self, parent_path: &Path) -> (Vec<PathBuf>, Vec<Option<u64>>) {
+        let paths = list_subagent_transcripts(parent_path);
+        let mut mtimes = Vec::with_capacity(paths.len());
+        for sub_path in &paths {
+            mtimes.push(fs::metadata(sub_path).ok().map(|meta| modified_ms(&meta)));
+            refresh_cached(self.transcripts, sub_path, "Claude");
+        }
+        (paths, mtimes)
     }
 
     /// The session's transcript: indexed by session id, else where Claude Code writes it
@@ -420,6 +447,33 @@ impl PollPass<'_> {
         self.session_paths
             .insert(record.session_id.clone(), path.clone());
         Some(path)
+    }
+}
+
+/// Builds [`SubagentData`] from already-refreshed subagent transcripts.
+fn build_subagent_data<'a>(
+    transcripts: &'a HashMap<PathBuf, IncrementalFile<TranscriptMetadata>>,
+    sub_paths: &[PathBuf],
+    sub_mtimes: &[Option<u64>],
+) -> SubagentData<'a> {
+    let mut ledgers = Vec::with_capacity(sub_paths.len());
+    let mut latest_activity_ms: Option<u64> = None;
+    for (path, mtime) in sub_paths.iter().zip(sub_mtimes.iter()) {
+        let mut ts = *mtime;
+        if let Some(meta) = transcripts.get(path).map(IncrementalFile::state) {
+            ledgers.push(&meta.usage);
+            if let Some(tr_ts) = meta.updated_at_ms {
+                ts = Some(ts.map_or(tr_ts, |m| m.max(tr_ts)));
+            }
+        }
+        if let Some(t) = ts {
+            latest_activity_ms = Some(latest_activity_ms.map_or(t, |prev| prev.max(t)));
+        }
+    }
+    SubagentData {
+        count: sub_paths.len(),
+        ledgers,
+        latest_activity_ms,
     }
 }
 

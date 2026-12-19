@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"sess-sub","cwd":"/Users/test/subproj","timestamp":"2026-12-10T10:00:00Z","message":{"role":"user","content":"Investigate the codebase with subagents"}}
+{"type":"assistant","sessionId":"sess-sub","timestamp":"2026-12-10T10:00:05Z","message":{"id":"msg_parent_1","role":"assistant","model":"claude-opus-4-6","content":[{"type":"text","text":"Spawning subagents"}],"usage":{"input_tokens":100000,"output_tokens":10000,"cache_read_input_tokens":20000,"cache_creation_input_tokens":0}}}

@@ -177,6 +177,8 @@ pub(super) struct CandidateInputs<'a> {
     pub owner_pid: Option<u32>,
     pub proc_kind: Option<ProcessKind>,
     pub hub_daemon: Option<&'a HubDaemonRecord>,
+    /// Whether this conversation's parent session is currently live.
+    pub parent_is_live: bool,
     pub recent_hours: u64,
     pub cutoff_ms: u64,
     pub now_ms: u64,
@@ -197,7 +199,11 @@ pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapsho
     let owner_alive = input.owner_pid.is_none_or(is_process_alive);
     let has_live_lock = input.lock_held && owner_alive;
     let live_hub_session = input.db.is_some_and(is_db_active) && input.hub_daemon.is_some();
-    let is_live = has_live_lock || live_hub_session;
+    let live_subagent = !has_live_lock
+        && !live_hub_session
+        && input.parent_is_live
+        && input.db.is_some_and(is_db_active);
+    let is_live = has_live_lock || live_hub_session || live_subagent;
     let stale_running = !is_live && input.db.is_some_and(is_db_active);
 
     let updated_at_ms = resolve_updated_at_ms(&input).unwrap_or(input.now_ms);
@@ -228,7 +234,9 @@ pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapsho
         )
     };
 
-    let pid = if is_live {
+    // Subagents without their own lock/hub carry `pid: None` so send-time verification
+    // never types into an unrelated or parent terminal.
+    let pid = if has_live_lock || live_hub_session {
         input
             .owner_pid
             .filter(|p| is_process_alive(*p))

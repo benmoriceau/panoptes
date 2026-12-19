@@ -1387,3 +1387,119 @@ async fn closed_ide_conversation_is_not_resumed_with_agy() {
     ));
     assert!(launcher.take().is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resume() {
+    let home = AntigravityHome::new();
+    let parent_lock = home.hold_lock("antigravity-cli", "parent-cli");
+    let pid_parent = live_pid();
+    home.write_db_stub("antigravity-cli");
+
+    let db_rows = json!([
+        db_row(
+            "parent-cli",
+            json!({
+                "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+                "app_data_dir": "antigravity-cli",
+                "status": "CASCADE_RUN_STATUS_RUNNING",
+                "title": "Parent CLI task"
+            })
+        ),
+        db_row(
+            "child-sub",
+            json!({
+                "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+                "app_data_dir": "antigravity-cli",
+                "status": "CASCADE_RUN_STATUS_RUNNING",
+                "parent_conversation_id": "parent-cli",
+                "agent_name": "researcher",
+                "title": "Subagent worker"
+            })
+        )
+    ]);
+
+    home.write_transcript(
+        "antigravity-cli",
+        "parent-cli",
+        &[json!({
+            "step_index": 0,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "model": "claude-opus-4-6",
+            "input_tokens": 100_000,
+            "output_tokens": 10_000
+        })],
+    );
+    home.write_transcript(
+        "antigravity-cli",
+        "child-sub",
+        &[json!({
+            "step_index": 0,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "RUNNING",
+            "model": "claude-haiku-4-5-20251001",
+            "input_tokens": 200_000,
+            "output_tokens": 20_000
+        })],
+    );
+
+    let runner = FakeRunner::new()
+        .on_program("sqlite3", CommandOutput::ok(db_rows.to_string()))
+        .on_program("lsof", lsof_output(&[(pid_parent, &parent_lock.path)]))
+        .on_prefix(
+            &["ps", "-o", "args=", "-p", &pid_parent.to_string()],
+            CommandOutput::ok("/Users/dev/.gemini/bin/agy --project repo"),
+        );
+
+    let (adapter, delivered) = home.recording_adapter(runner);
+    // Live-only mode (`recent_hours: 0`) must still show the active child and read its transcript.
+    let sessions = adapter
+        .poll_sessions(&PollContext { recent_hours: 0 })
+        .await
+        .unwrap();
+
+    let parent = find(&sessions, "parent-cli");
+    assert_eq!(parent.status, SessionStatus::Working);
+    assert_eq!(parent.pid, Some(pid_parent));
+    assert_eq!(parent.metadata.get("subagent_count"), Some(&json!(1)));
+    // Parent usage must NOT double-count child tokens.
+    let parent_usage = parent.usage.as_ref().unwrap();
+    assert_eq!(parent_usage.input_tokens, 100_000);
+    assert_eq!(parent_usage.output_tokens, 10_000);
+    assert!((parent_usage.cost_usd.unwrap() - 0.75).abs() < 1e-9);
+
+    let child = find(&sessions, "child-sub");
+    assert_eq!(child.status, SessionStatus::Working);
+    assert_eq!(child.status_detail, None);
+    assert_eq!(child.pid, None);
+    let child_usage = child.usage.as_ref().unwrap();
+    assert_eq!(
+        child_usage.model.as_deref(),
+        Some("claude-haiku-4-5-20251001")
+    );
+    assert_eq!(child_usage.input_tokens, 200_000);
+    assert_eq!(child_usage.output_tokens, 20_000);
+    // Haiku 4.5: 0.2M * $1 + 0.02M * $5 = $0.30.
+    assert!((child_usage.cost_usd.unwrap() - 0.30).abs() < 1e-9);
+
+    // Sending to a live subagent without its own CLI lock must be refused.
+    let msg = sanitize_message("ping").unwrap();
+    let send_err = adapter.send_message(child, &msg).await.unwrap_err();
+    assert!(
+        matches!(send_err, AdapterError::Send(SendError::Closed)),
+        "{send_err:?}"
+    );
+    assert!(delivered.take().is_empty());
+
+    // Resuming a live subagent without its own CLI lock must also be refused.
+    let resume_err = adapter.resume_session(child).await.unwrap_err();
+    assert!(
+        matches!(
+            resume_err,
+            AdapterError::ResumeSession(ResumeSessionError::StillOpen)
+        ),
+        "{resume_err:?}"
+    );
+}
