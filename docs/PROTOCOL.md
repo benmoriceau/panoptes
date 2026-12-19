@@ -107,7 +107,7 @@ Sessions are always identified globally by a `SessionEndpoint` (`agent_id` + `se
 | Field | Type | Description |
 |---|---|---|
 | `group_id` | `string` | Stable cluster identifier: `"cluster:<smallest.agent_id>/<smallest.session_id>"`. |
-| `members` | `SessionEndpoint[]` | Cluster members, ordered hub-first (highest degree, open, oldest). |
+| `members` | `SessionEndpoint[]` | Cluster members, ordered by arrival sequence ascending (oldest first, tie-breaking by endpoint). |
 | `links` | `SessionLink[]` | Merged links within this cluster. |
 | `last_activity_ms` | `u64` | Most recent `last_activity_ms` among cluster links. |
 

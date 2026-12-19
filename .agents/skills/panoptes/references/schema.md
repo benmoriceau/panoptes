@@ -80,6 +80,8 @@ Note: `errors` is omitted when empty.
 ```
 
 - `direction`: `"bidirectional"` or `"source_to_target"`.
+- `members`: ordered by arrival sequence ascending (oldest first, tie-breaking by endpoint).
+- `groups`: ordered by highest member arrival sequence descending (tie-breaking by `group_id`).
 
 ## `SessionConversation` (`show <id> --json`)
 

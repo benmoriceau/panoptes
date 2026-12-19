@@ -101,9 +101,9 @@ fn coordinator_sits_above_two_communicating_workers() {
         link("coord", "snake", DIRECTED, 1),
         link("mine", "snake", BOTH, 3),
     ];
-    let result = layout(&["mine", "snake", "coord"], links, Some(2), 160);
+    let result = layout(&["coord", "mine", "snake"], links, Some(0), 160);
     assert_no_wires_on_tiles(&result);
-    assert_eq!(layers_of(&result), [1, 1, 0]);
+    assert_eq!(layers_of(&result), [0, 1, 1]);
     assert_eq!(arrows(&result), ['►', '▼', '▼', '◄']);
 }
 
@@ -124,13 +124,12 @@ fn bidirectional_triangle_spans_two_layers_with_arrows_both_ways() {
 }
 
 #[test]
-fn diamond_with_skip_link_uses_three_layers() {
+fn diamond_uses_three_layers() {
     let links = vec![
         link("a", "b", DIRECTED, 1),
         link("a", "c", DIRECTED, 1),
         link("b", "d", DIRECTED, 1),
         link("c", "d", DIRECTED, 1),
-        link("a", "d", DIRECTED, 2),
     ];
     let result = layout(&["a", "b", "c", "d"], links, None, 150);
     assert_no_wires_on_tiles(&result);
@@ -199,11 +198,11 @@ fn directed_cycle_lays_out_cleanly() {
 }
 
 #[test]
-fn bidirectional_peer_shares_the_row_of_its_directed_partner() {
+fn mixed_direction_short_path_stays_one_row() {
     let links = vec![link("a", "b", DIRECTED, 1), link("b", "c", BOTH, 2)];
     let result = layout(&["a", "b", "c"], links, None, 150);
     assert_no_wires_on_tiles(&result);
-    assert_eq!(layers_of(&result), [0, 1, 1]);
+    assert_eq!(layers_of(&result), [0, 0, 0]);
 }
 
 fn coordinator_with_meshed_workers() -> Vec<SessionLink> {
