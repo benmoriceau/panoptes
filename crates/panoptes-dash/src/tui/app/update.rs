@@ -6,9 +6,10 @@ use crate::tui::layout::navigation::{SpatialDir, move_spatial};
 use crate::tui::layout::scene::{build_scene, grid_columns};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
-    AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteState, DetailState, Modal,
-    NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, NewSessionState, NewTabGroupState, StatusFilter,
-    endpoint_of, find_session, neighbour_tab, numbered_tab, resumes_on_switch,
+    ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteState, DetailState,
+    Modal, NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, NewSessionState, NewTabGroupState,
+    PendingAttachment, StatusFilter, endpoint_of, find_session, neighbour_tab, numbered_tab,
+    resumes_on_switch,
 };
 use panoptes_dash_core::error::SendError;
 use panoptes_dash_core::terminal::{ensure_sendable, sanitize_message};
@@ -137,7 +138,7 @@ impl App {
     }
 
     /// Opens the "start new session" dialog, pre-filling the folder from the selected session
-    /// or the dashboard's launch directory.
+    /// or the dashboard's launch directory, and capturing the active group tab if any.
     fn open_new_session(&mut self) {
         let providers = self.launchable_providers();
         if providers.is_empty() {
@@ -151,7 +152,15 @@ impl App {
             .selected_session()
             .and_then(|s| s.cwd)
             .or_else(|| self.info.default_cwd.clone());
-        self.modal = Modal::NewSession(NewSessionState::new(providers, default_cwd.as_deref()));
+        let target_group = match &self.active_tab {
+            ActiveTab::TabGroup(name) => Some(name.clone()),
+            ActiveTab::All | ActiveTab::Ungrouped => None,
+        };
+        self.modal = Modal::NewSession(NewSessionState::new(
+            providers,
+            default_cwd.as_deref(),
+            target_group,
+        ));
     }
 
     /// Validates the "start new session" dialog and emits [`Effect::StartSession`].
@@ -181,11 +190,31 @@ impl App {
                 }
             },
         };
+        let target_group = dialog.target_group.take();
         let display_name = provider.display_name;
         let agent_id = provider.agent_id;
+        let ticket = self.take_launch_ticket();
+        if let Some(group) = target_group {
+            let known = self
+                .state
+                .sessions
+                .iter()
+                .filter(|s| s.agent_id == agent_id)
+                .map(|s| s.session_id.clone())
+                .collect();
+            self.pending_attachments.push(PendingAttachment {
+                ticket,
+                agent_id: agent_id.clone(),
+                group,
+                cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
+                known,
+                created_ms: self.now_ms,
+            });
+        }
         self.modal = Modal::None;
         self.inform(format!("Starting {display_name} session…"), NOTICE_MS);
         vec![Effect::StartSession {
+            ticket,
             agent_id,
             display_name,
             params: StartSessionParams { cwd, prompt },
@@ -397,6 +426,7 @@ impl App {
     fn delete_tab_group(&mut self, name: &str) -> Vec<Effect> {
         match self.tab_groups.delete_group(name) {
             Ok(unassigned) => {
+                self.pending_attachments.remove_group(name);
                 self.ensure_valid_active_tab();
                 self.sync_selection();
                 let options = self.tab_groups.groups().to_vec();

@@ -6,6 +6,7 @@ use crate::tab_groups::TabGroupStore;
 use crate::tui::action::{Action, AppEvent, Effect};
 use crate::tui::state::{
     ActiveTab, ComposerState, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, Notice,
+    PENDING_ATTACHMENT_TTL_MS,
 };
 use crate::tui::test_support::{
     AGENT_ID, CLOSED_ID, FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, act, app,
@@ -899,6 +900,7 @@ fn plus_key_opens_new_session_modal_and_submits_selected_agent() {
     assert_eq!(
         effects,
         [Effect::StartSession {
+            ticket: 0,
             agent_id: "agent-beta".into(),
             display_name: "Agent Beta".into(),
             params: panoptes_dash_protocol::StartSessionParams {
@@ -916,6 +918,8 @@ fn session_started_events_report_success_and_error() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            ticket: 0,
+            agent_id: AGENT_ID.into(),
             display_name: "Agent Alpha".into(),
             result: Ok(panoptes_dash_protocol::StartSessionResult {
                 ok: true,
@@ -933,6 +937,8 @@ fn session_started_events_report_success_and_error() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            ticket: 1,
+            agent_id: "agent-beta".into(),
             display_name: "Agent Beta".into(),
             result: Err("launch failed: no terminal".into()),
         },
@@ -942,4 +948,298 @@ fn session_started_events_report_success_and_error() {
         "Start session failed: launch failed: no terminal"
     );
     assert!(notice_is_error(&app));
+}
+
+// --- auto-attach new sessions to active group tab ---
+
+fn app_on_group_tab(group: &str, assigned_ids: &[&str]) -> App {
+    let mut store = TabGroupStore::new_in_memory();
+    store.create_group(group).unwrap();
+    for id in assigned_ids {
+        store.assign_session(AGENT_ID, id, Some(group)).unwrap();
+    }
+    let mut app = app_with_groups(store);
+    app.set_active_tab(ActiveTab::TabGroup(group.into()));
+    app
+}
+
+#[test]
+fn starting_session_from_group_tab_auto_attaches_via_immediate_session_id() {
+    let mut app = app_on_group_tab("Frontend", &[WAITING_ID]);
+    press(&mut app, key(KeyCode::Char('+')));
+    let Modal::NewSession(dialog) = &app.modal else {
+        panic!("expected NewSession modal");
+    };
+    assert_eq!(dialog.target_group.as_deref(), Some("Frontend"));
+
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [
+        Effect::StartSession {
+            ticket, agent_id, ..
+        },
+    ] = &effects[..]
+    else {
+        panic!("unexpected {effects:?}");
+    };
+    let ticket = *ticket;
+    let agent_id = agent_id.clone();
+
+    let effects = handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket,
+            agent_id: agent_id.clone(),
+            display_name: "Agent Alpha".into(),
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: Some("brand-new-1".into()),
+                launch: Some("tmux main:3".into()),
+            }),
+        },
+    );
+    assert!(matches!(
+        &effects[..],
+        [Effect::SaveTabGroups(store)] if store.group_for(&agent_id, "brand-new-1") == Some("Frontend")
+    ));
+    assert_eq!(
+        app.tab_groups.group_for(&agent_id, "brand-new-1"),
+        Some("Frontend")
+    );
+    assert!(app.pending_attachments.is_empty());
+}
+
+#[test]
+fn starting_session_from_group_tab_auto_attaches_on_later_poll() {
+    let mut app = app_on_group_tab("Frontend", &[]);
+    // Empty group tab has only the `+ New Session` tile; pressing Enter activates it.
+    assert!(app.is_new_session_selected());
+    press(&mut app, key(KeyCode::Enter));
+    let Modal::NewSession(dialog) = &app.modal else {
+        panic!("expected NewSession modal");
+    };
+    assert_eq!(dialog.target_group.as_deref(), Some("Frontend"));
+
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [
+        Effect::StartSession {
+            ticket, agent_id, ..
+        },
+    ] = &effects[..]
+    else {
+        panic!("unexpected {effects:?}");
+    };
+    let ticket = *ticket;
+    let agent_id = agent_id.clone();
+
+    // Provider returns session_id: None (like built-in Claude Code / Antigravity).
+    let effects = handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket,
+            agent_id: agent_id.clone(),
+            display_name: "Agent Alpha".into(),
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: None,
+                launch: Some("iTerm2 tab".into()),
+            }),
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(app.pending_attachments.len(), 1);
+
+    // Next poll without any new session: pre-existing sessions must NOT be attached.
+    let effects = app.handle_event(
+        AppEvent::StateUpdated(sample_dashboard()),
+        FIXED_NOW_MS + 1_000,
+    );
+    assert!(effects.is_empty());
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, WAITING_ID), None);
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, WORKING_ID), None);
+
+    // Later poll discovers the newly started open session.
+    let mut sessions = sample_sessions();
+    sessions.push(
+        SessionBuilder::new("polled-new")
+            .cwd("/tmp/default")
+            .build(),
+    );
+    let effects = app.handle_event(
+        AppEvent::StateUpdated(state_with(sessions)),
+        FIXED_NOW_MS + 2_000,
+    );
+    assert!(matches!(
+        &effects[..],
+        [Effect::SaveTabGroups(store)] if store.group_for(&agent_id, "polled-new") == Some("Frontend")
+    ));
+    assert_eq!(
+        app.tab_groups.group_for(&agent_id, "polled-new"),
+        Some("Frontend")
+    );
+    assert!(app.pending_attachments.is_empty());
+}
+
+#[test]
+fn auto_attach_prefers_matching_cwd_when_multiple_new_sessions_appear() {
+    let mut app = app_on_group_tab("Backend", &[]);
+    press(&mut app, key(KeyCode::Char('+')));
+    // Focus Directory, clear and type `/tmp/api/`.
+    press(&mut app, key(KeyCode::Tab));
+    press(&mut app, ctrl('u'));
+    type_text(&mut app, "/tmp/api/");
+    press(&mut app, key(KeyCode::Enter));
+
+    let mut sessions = sample_sessions();
+    let mut wrong_cwd = SessionBuilder::new("new-other").cwd("/tmp/other").build();
+    wrong_cwd.started_at_ms = Some(FIXED_NOW_MS + 900);
+    let mut right_cwd = SessionBuilder::new("new-api").cwd("/tmp/api").build();
+    right_cwd.started_at_ms = Some(FIXED_NOW_MS + 100);
+    sessions.push(wrong_cwd);
+    sessions.push(right_cwd);
+
+    let effects = app.handle_event(
+        AppEvent::StateUpdated(state_with(sessions)),
+        FIXED_NOW_MS + 2_000,
+    );
+    assert!(matches!(&effects[..], [Effect::SaveTabGroups(_)]));
+    assert_eq!(
+        app.tab_groups.group_for(AGENT_ID, "new-api"),
+        Some("Backend")
+    );
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, "new-other"), None);
+}
+
+#[test]
+fn starting_session_from_all_or_ungrouped_does_not_auto_attach() {
+    for tab in [ActiveTab::All, ActiveTab::Ungrouped] {
+        let mut store = TabGroupStore::new_in_memory();
+        store.create_group("Frontend").unwrap();
+        let mut app = app_with_groups(store);
+        app.set_active_tab(tab);
+        press(&mut app, key(KeyCode::Char('+')));
+        let Modal::NewSession(dialog) = &app.modal else {
+            panic!("expected NewSession modal");
+        };
+        assert_eq!(dialog.target_group, None);
+        let effects = press(&mut app, key(KeyCode::Enter));
+        let [
+            Effect::StartSession {
+                ticket, agent_id, ..
+            },
+        ] = &effects[..]
+        else {
+            panic!("unexpected {effects:?}");
+        };
+        assert!(app.pending_attachments.is_empty());
+
+        let effects = handle(
+            &mut app,
+            AppEvent::SessionStarted {
+                ticket: *ticket,
+                agent_id: agent_id.clone(),
+                display_name: "Agent Alpha".into(),
+                result: Ok(panoptes_dash_protocol::StartSessionResult {
+                    ok: true,
+                    session_id: Some("ungrouped-new".into()),
+                    launch: None,
+                }),
+            },
+        );
+        assert!(effects.is_empty());
+        assert_eq!(app.tab_groups.group_for(AGENT_ID, "ungrouped-new"), None);
+    }
+}
+
+#[test]
+fn failed_session_start_drops_pending_attachment() {
+    let mut app = app_on_group_tab("Frontend", &[]);
+    press(&mut app, key(KeyCode::Char('+')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [
+        Effect::StartSession {
+            ticket, agent_id, ..
+        },
+    ] = &effects[..]
+    else {
+        panic!("unexpected {effects:?}");
+    };
+    assert_eq!(app.pending_attachments.len(), 1);
+
+    let effects = handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket: *ticket,
+            agent_id: agent_id.clone(),
+            display_name: "Agent Alpha".into(),
+            result: Err("launch failed".into()),
+        },
+    );
+    assert!(effects.is_empty());
+    assert!(app.pending_attachments.is_empty());
+
+    // A later unrelated new session must not be attached.
+    let mut sessions = sample_sessions();
+    sessions.push(SessionBuilder::new("unrelated-new").build());
+    let effects = app.handle_event(
+        AppEvent::StateUpdated(state_with(sessions)),
+        FIXED_NOW_MS + 1_000,
+    );
+    assert!(effects.is_empty());
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, "unrelated-new"), None);
+}
+
+#[test]
+fn pending_attachment_expires_after_ttl() {
+    let mut app = app_on_group_tab("Frontend", &[]);
+    press(&mut app, key(KeyCode::Char('+')));
+    press(&mut app, key(KeyCode::Enter));
+    assert_eq!(app.pending_attachments.len(), 1);
+
+    let mut sessions = sample_sessions();
+    sessions.push(SessionBuilder::new("late-session").build());
+    let effects = app.handle_event(
+        AppEvent::StateUpdated(state_with(sessions)),
+        FIXED_NOW_MS + PENDING_ATTACHMENT_TTL_MS,
+    );
+    assert!(effects.is_empty());
+    assert!(app.pending_attachments.is_empty());
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, "late-session"), None);
+}
+
+#[test]
+fn deleting_group_before_match_drops_pending_attachment() {
+    let mut app = app_on_group_tab("Frontend", &[]);
+    press(&mut app, key(KeyCode::Char('+')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [
+        Effect::StartSession {
+            ticket, agent_id, ..
+        },
+    ] = &effects[..]
+    else {
+        panic!("unexpected {effects:?}");
+    };
+    let ticket = *ticket;
+    let agent_id = agent_id.clone();
+
+    // Delete the group before the session starts.
+    act(&mut app, Action::DeleteTabGroup("Frontend".into()));
+    assert!(app.pending_attachments.is_empty());
+
+    // Even if the provider replies with a session_id, nothing is assigned.
+    let effects = handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket,
+            agent_id: agent_id.clone(),
+            display_name: "Agent Alpha".into(),
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: Some("orphan-new".into()),
+                launch: None,
+            }),
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(app.tab_groups.group_for(&agent_id, "orphan-new"), None);
 }

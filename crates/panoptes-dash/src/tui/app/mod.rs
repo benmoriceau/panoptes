@@ -15,8 +15,8 @@ mod update;
 
 use super::action::{AppEvent, Effect};
 use super::state::{
-    ActiveTab, AppInfo, GridView, LoadTicket, Modal, Notice, Selection, TabSummary, ViewOptions,
-    tab_index, tab_summaries, visible_sessions,
+    ActiveTab, AppInfo, GridView, LoadTicket, Modal, Notice, PendingAttachments, Selection,
+    TabSummary, ViewOptions, tab_index, tab_summaries, visible_sessions,
 };
 use super::theme::SPINNER_FRAMES;
 use crate::tab_groups::TabGroupStore;
@@ -47,8 +47,12 @@ pub struct App {
     pub info: AppInfo,
     /// Time of the event being handled, in Unix milliseconds.
     pub now_ms: u64,
+    /// Newly launched sessions waiting to be auto-attached to a tab group.
+    pub(super) pending_attachments: PendingAttachments,
     /// Ticket of the next conversation load.
     next_ticket: u64,
+    /// Ticket of the next session launch.
+    next_launch_ticket: u64,
 }
 
 impl App {
@@ -66,7 +70,9 @@ impl App {
             spinner_idx: 0,
             info,
             now_ms: 0,
+            pending_attachments: PendingAttachments::default(),
             next_ticket: 0,
+            next_launch_ticket: 0,
         };
         app.sync_selection();
         app
@@ -113,12 +119,11 @@ impl App {
                 Vec::new()
             }
             AppEvent::SessionStarted {
+                ticket,
+                agent_id,
                 display_name,
                 result,
-            } => {
-                self.on_session_started(&display_name, result);
-                Vec::new()
-            }
+            } => self.on_session_started(ticket, &agent_id, &display_name, result),
             AppEvent::TabGroupsSaved(result) => {
                 self.on_tab_groups_saved(result);
                 Vec::new()
@@ -222,6 +227,13 @@ impl App {
     fn take_ticket(&mut self) -> LoadTicket {
         let ticket = LoadTicket(self.next_ticket);
         self.next_ticket += 1;
+        ticket
+    }
+
+    /// Allocates the ticket of a session launch.
+    fn take_launch_ticket(&mut self) -> u64 {
+        let ticket = self.next_launch_ticket;
+        self.next_launch_ticket += 1;
         ticket
     }
 

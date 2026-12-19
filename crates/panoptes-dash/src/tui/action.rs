@@ -124,6 +124,8 @@ pub enum Effect {
     },
     /// Launch a new coding-agent session through a provider; answers [`AppEvent::SessionStarted`].
     StartSession {
+        /// Launch ticket matching any pending tab-group attachment.
+        ticket: u64,
         /// Target provider `agent_id`.
         agent_id: String,
         /// Human-readable provider name for notices.
@@ -191,6 +193,10 @@ pub enum AppEvent {
     },
     /// [`Effect::StartSession`] finished.
     SessionStarted {
+        /// Launch ticket from [`Effect::StartSession`].
+        ticket: u64,
+        /// Target provider `agent_id`.
+        agent_id: String,
         /// Human-readable provider name.
         display_name: String,
         /// The launch outcome, or the error.

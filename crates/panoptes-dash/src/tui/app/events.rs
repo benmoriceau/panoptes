@@ -16,21 +16,32 @@ use std::time::Duration;
 pub const RELOAD_AFTER_SEND: Duration = Duration::from_secs(1);
 
 impl App {
-    /// A new dashboard state: keeps the selection on its session, and reloads the open
-    /// conversation (one reload at a time).
+    /// A new dashboard state: attaches any newly discovered sessions for pending group
+    /// launches, keeps the selection on its session, and reloads the open conversation (one
+    /// reload at a time).
     pub(super) fn on_state(&mut self, state: DashboardState) -> Vec<Effect> {
         self.state = state;
         self.ensure_valid_active_tab();
+        let attached = self.pending_attachments.apply_discovered(
+            &self.state.sessions,
+            &mut self.tab_groups,
+            self.now_ms,
+        );
         self.sync_selection();
+        let mut effects = Vec::new();
+        if attached {
+            effects.push(self.save_tab_groups());
+        }
         let Some(detail) = self.modal.detail_mut() else {
-            return Vec::new();
+            return effects;
         };
         if let Some(live) = find_session(&self.state, &detail.target) {
             detail.last_seen = live.clone();
         }
-        self.load_conversation(Duration::ZERO, true)
-            .into_iter()
-            .collect()
+        if let Some(load) = self.load_conversation(Duration::ZERO, true) {
+            effects.push(load);
+        }
+        effects
     }
 
     /// Animation tick: next spinner frame, expired notice dropped.
@@ -155,9 +166,11 @@ impl App {
 
     pub(super) fn on_session_started(
         &mut self,
+        ticket: u64,
+        agent_id: &str,
         display_name: &str,
         result: Result<StartSessionResult, String>,
-    ) {
+    ) -> Vec<Effect> {
         match result {
             Ok(started) => {
                 let via = started
@@ -169,8 +182,25 @@ impl App {
                     format!("Started {display_name} session{via}"),
                     NOTICE_LONG_MS,
                 );
+                if let Some(session_id) = started.session_id
+                    && let Some(pending) = self.pending_attachments.take_by_ticket(ticket)
+                    && self.tab_groups.contains_group(&pending.group)
+                    && self.tab_groups.group_for(agent_id, &session_id).is_none()
+                    && self
+                        .tab_groups
+                        .assign_session(agent_id, &session_id, Some(&pending.group))
+                        .is_ok()
+                {
+                    self.sync_selection();
+                    return vec![self.save_tab_groups()];
+                }
+                Vec::new()
             }
-            Err(err) => self.warn(format!("Start session failed: {err}"), NOTICE_LONG_MS),
+            Err(err) => {
+                self.pending_attachments.take_by_ticket(ticket);
+                self.warn(format!("Start session failed: {err}"), NOTICE_LONG_MS);
+                Vec::new()
+            }
         }
     }
 

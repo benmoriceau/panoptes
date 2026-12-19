@@ -158,13 +158,20 @@ pub struct NewSessionState {
     pub prompt: TextArea,
     /// Currently focused field.
     pub focus: NewSessionField,
+    /// Tab group the new session will be attached to, if started from a group tab.
+    pub target_group: Option<String>,
     /// Validation error from the last submit attempt.
     pub error: Option<String>,
 }
 
 impl NewSessionState {
-    /// Creates a new dialog with `providers` and an optional pre-filled working directory.
-    pub fn new(providers: Vec<ProviderManifest>, default_cwd: Option<&str>) -> Self {
+    /// Creates a new dialog with `providers`, an optional pre-filled working directory, and an
+    /// optional tab group to attach the launched session to.
+    pub fn new(
+        providers: Vec<ProviderManifest>,
+        default_cwd: Option<&str>,
+        target_group: Option<String>,
+    ) -> Self {
         let mut cwd = TextArea::single_line(MAX_CWD_CHARS);
         if let Some(dir) = default_cwd {
             cwd.insert_str(dir);
@@ -175,6 +182,7 @@ impl NewSessionState {
             cwd,
             prompt: TextArea::single_line(MAX_MESSAGE_CHARS),
             focus: NewSessionField::Agent,
+            target_group,
             error: None,
         }
     }
