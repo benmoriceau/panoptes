@@ -314,6 +314,27 @@ make run              # Start the live TUI dashboard (alias: make start)
 make run.list         # Run `panoptes list`
 ```
 
+### Testing
+
+`make test` runs unit, snapshot, property, and end-to-end tests without touching your real home
+directory, real terminal, or any LLM API (zero tokens consumed):
+
+- **CLI end-to-end tests** (`crates/panoptes-dash/tests/*.rs`, including `e2e_cli.rs`): run the
+  compiled `panoptes` binary in an isolated temporary `HOME`/XDG environment against a live
+  zero-token simulated `claude` process (with an interactive fake `ps`/`tmux` on an isolated
+  `PATH`) and a stateful POSIX `sh` stdio JSON-RPC plugin.
+- **TUI end-to-end tests** (`crates/panoptes-dash/tests/e2e_tui.rs`, Unix): spawn the real
+  `panoptes` TUI attached to a pseudo-terminal (`rustix::pty`), render its output into an
+  in-memory VT100 screen buffer, and exercise live status updates, detail-view messaging,
+  starting and resuming simulated sessions, dismissing tiles, and persisting tab groups across
+  restarts.
+
+Run just the simulated-agent end-to-end suites with:
+
+```bash
+cargo test -p panoptes-dash --test e2e_cli --test e2e_tui
+```
+
 Contributions are welcome. Read [AGENTS.md](AGENTS.md) first: it covers where code lives, the
 coding and testing rules, and the checklist to go through before you commit.
 
