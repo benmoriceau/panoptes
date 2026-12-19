@@ -21,6 +21,7 @@ pub(super) fn handle_key(key: KeyEvent) -> Option<Action> {
         DashboardCommand::ComposeMessage => Action::ComposeToSelected,
         DashboardCommand::AssignTabGroup => Action::OpenAssignTabGroup,
         DashboardCommand::NewTabGroup => Action::OpenNewTabGroup,
+        DashboardCommand::DeleteTabGroup => Action::RequestDeleteTabGroup,
         DashboardCommand::NewSession => Action::OpenNewSession,
         DashboardCommand::SwitchTo => Action::SwitchToSelected,
         DashboardCommand::Delete => Action::RequestDelete,
@@ -56,6 +57,7 @@ mod tests {
     #[case::m(KeyCode::Char('m'), Action::ComposeToSelected)]
     #[case::g(KeyCode::Char('g'), Action::OpenAssignTabGroup)]
     #[case::n(KeyCode::Char('n'), Action::OpenNewTabGroup)]
+    #[case::upper_d(KeyCode::Char('D'), Action::RequestDeleteTabGroup)]
     #[case::plus(KeyCode::Char('+'), Action::OpenNewSession)]
     #[case::s(KeyCode::Char('s'), Action::SwitchToSelected)]
     #[case::d(KeyCode::Char('d'), Action::RequestDelete)]

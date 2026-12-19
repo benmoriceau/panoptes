@@ -4,7 +4,7 @@ expression: rendered
 ---
  ⚡ PANOPTES  │ Total: 4  ◆ waiting for input: 1  ⚙ working: 1  ● idle: 1  ○ close: 1  │  Est: $22.12
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
-  1: All (4)   2: Ungrouped (4)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New
+  1: All (4)   2: Ungrouped (4)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • D: Del
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ┏ ▶ Agent Alpha (minesweeper-b0) ━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Agent Alpha (snake-c9) ──────────────────────────────────╮
 ┃◆ waiting for input · permission prompt                   ┃│⠋ working                                                 │

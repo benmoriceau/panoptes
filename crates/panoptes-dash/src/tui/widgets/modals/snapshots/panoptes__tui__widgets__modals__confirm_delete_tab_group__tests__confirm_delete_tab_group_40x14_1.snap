@@ -1,0 +1,16 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/confirm_delete_tab_group.rs
+expression: "buffer_text(&render_widget(modal, width, height))"
+---
+
+╔ Delete Group? ═══════════════════════╗
+║Delete this tab group?                ║
+║                                      ║
+║Group:  Frontend                      ║
+║Tiles:  1 session will move to Ungrou…║
+║                                      ║
+║Non-destructive: running sessions sta…║
+║All tiles in this group move back to …║
+║                                      ║
+║[y/Enter] Confirm    [n/Esc/q] Cancel ║
+╚══════════════════════════════════════╝

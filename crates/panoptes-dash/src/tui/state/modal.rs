@@ -25,6 +25,8 @@ pub enum Modal {
     AssignTabGroup(AssignTabGroupState),
     /// "Remove this session from the dashboard?"
     ConfirmDelete(Box<ConfirmDeleteState>),
+    /// "Delete this tab group?"
+    ConfirmDeleteTabGroup(ConfirmDeleteTabGroupState),
     /// The conversation detail view (with its optional message composer).
     Detail(Box<DetailState>),
 }
@@ -111,6 +113,15 @@ impl AssignTabGroupState {
 pub struct ConfirmDeleteState {
     /// The session to remove, as it was when the dialog opened.
     pub session: SessionSnapshot,
+}
+
+/// The delete-tab-group confirmation dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmDeleteTabGroupState {
+    /// Name of the tab group to delete.
+    pub name: String,
+    /// Number of currently loaded sessions assigned to this tab group.
+    pub tile_count: usize,
 }
 
 /// Focused field in [`NewSessionState`].

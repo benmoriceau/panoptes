@@ -6,6 +6,7 @@
 mod assign_tab_group;
 mod composer;
 mod confirm_delete;
+mod confirm_delete_tab_group;
 mod dashboard;
 mod detail;
 mod new_session;
@@ -30,6 +31,7 @@ impl App {
             Modal::NewTabGroup(dialog) => dialog.handle_key(key),
             Modal::AssignTabGroup(picker) => picker.handle_key(key),
             Modal::ConfirmDelete(confirm) => confirm.handle_key(key),
+            Modal::ConfirmDeleteTabGroup(confirm) => confirm.handle_key(key),
             Modal::Detail(detail) => detail.handle_key(key),
         }
     }
@@ -45,7 +47,10 @@ impl App {
                     composer.paste(text);
                 }
             }
-            Modal::None | Modal::AssignTabGroup(_) | Modal::ConfirmDelete(_) => {}
+            Modal::None
+            | Modal::AssignTabGroup(_)
+            | Modal::ConfirmDelete(_)
+            | Modal::ConfirmDeleteTabGroup(_) => {}
         }
     }
 }
