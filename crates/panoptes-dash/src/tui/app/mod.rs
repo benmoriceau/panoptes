@@ -201,10 +201,10 @@ impl App {
         }
     }
 
-    /// Falls back to `All` when the active tab group was deleted.
+    /// Falls back to `Ungrouped` when the active tab group was deleted.
     pub fn ensure_valid_active_tab(&mut self) {
         if !self.active_tab.exists_in(&self.tab_groups) {
-            self.set_active_tab(ActiveTab::All);
+            self.set_active_tab(ActiveTab::Ungrouped);
         }
     }
 

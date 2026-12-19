@@ -198,6 +198,7 @@ On the dashboard:
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `n` | Create a new group tab |
+| `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |
 | `+` | Open the "Start New Session" dialog (sessions started from a group tab are automatically attached to that group): `←/→` or `1`-`9` chooses the agent, `Tab`/`↓`/`↑` moves between Agent, Folder and the optional Prompt, `Enter` starts, `Esc` cancels |

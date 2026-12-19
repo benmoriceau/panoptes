@@ -6,10 +6,10 @@ use crate::tui::layout::navigation::{SpatialDir, move_spatial};
 use crate::tui::layout::scene::{build_scene, grid_columns};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
-    ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteState, DetailState,
-    Modal, NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, NewSessionState, NewTabGroupState,
-    PendingAttachment, StatusFilter, endpoint_of, find_session, neighbour_tab, numbered_tab,
-    resumes_on_switch,
+    ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteState,
+    ConfirmDeleteTabGroupState, DetailState, Modal, NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS,
+    NewSessionState, NewTabGroupState, PendingAttachment, StatusFilter, endpoint_of, find_session,
+    neighbour_tab, numbered_tab, resumes_on_switch,
 };
 use panoptes_dash_core::error::SendError;
 use panoptes_dash_core::terminal::{ensure_sendable, sanitize_message};
@@ -69,6 +69,8 @@ impl App {
             }
             Action::AssignTabGroup(group) => return self.assign_tab_group(group.as_deref()),
             Action::DeleteTabGroup(name) => return self.delete_tab_group(&name),
+            Action::RequestDeleteTabGroup => self.request_delete_tab_group(),
+            Action::ConfirmDeleteTabGroup => return self.confirm_delete_tab_group(),
             Action::ToggleTools => self.view.show_tools = !self.view.show_tools,
             Action::OpenComposer => self.open_composer(),
             Action::CloseComposer => {
@@ -437,6 +439,54 @@ impl App {
                     format!("Deleted group '{name}'")
                 } else {
                     format!("Deleted group '{name}' ({unassigned} unassigned)")
+                };
+                self.inform(text, NOTICE_MS);
+                vec![self.save_tab_groups()]
+            }
+            Err(err) => {
+                self.warn(format!("Delete group failed: {err}"), NOTICE_MS);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Opens the delete confirmation dialog for the active tab group, or explains why the
+    /// active tab cannot be deleted.
+    fn request_delete_tab_group(&mut self) {
+        let ActiveTab::TabGroup(name) = &self.active_tab else {
+            self.warn("Switch to a group tab to delete it", NOTICE_SHORT_MS);
+            return;
+        };
+        let tile_count = self
+            .state
+            .sessions
+            .iter()
+            .filter(|s| {
+                self.tab_groups.group_for(&s.agent_id, &s.session_id) == Some(name.as_str())
+            })
+            .count();
+        self.modal = Modal::ConfirmDeleteTabGroup(ConfirmDeleteTabGroupState {
+            name: name.clone(),
+            tile_count,
+        });
+    }
+
+    /// Deletes the tab group confirmed in the dialog, moves its tiles to `Ungrouped`, and
+    /// switches to the `Ungrouped` tab.
+    fn confirm_delete_tab_group(&mut self) -> Vec<Effect> {
+        let Modal::ConfirmDeleteTabGroup(confirm) = &self.modal else {
+            return Vec::new();
+        };
+        let name = confirm.name.clone();
+        self.modal = Modal::None;
+        match self.tab_groups.delete_group(&name) {
+            Ok(unassigned) => {
+                self.pending_attachments.remove_group(&name);
+                self.set_active_tab(ActiveTab::Ungrouped);
+                let text = if unassigned == 0 {
+                    format!("Deleted group '{name}'")
+                } else {
+                    format!("Deleted group '{name}' ({unassigned} moved to Ungrouped)")
                 };
                 self.inform(text, NOTICE_MS);
                 vec![self.save_tab_groups()]

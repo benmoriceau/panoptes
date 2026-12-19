@@ -149,14 +149,14 @@ fn moving_on_an_empty_tab_does_nothing() {
 }
 
 #[test]
-fn deleted_active_tab_group_falls_back_to_all() {
+fn deleted_active_tab_group_falls_back_to_ungrouped() {
     let mut store = TabGroupStore::new_in_memory();
     store.create_group("Ops").unwrap();
     let mut app = app_with_groups(store);
     app.set_active_tab(ActiveTab::TabGroup("Ops".into()));
     app.tab_groups.delete_group("Ops").unwrap();
     handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
-    assert_eq!(app.active_tab, ActiveTab::All);
+    assert_eq!(app.active_tab, ActiveTab::Ungrouped);
 }
 
 // --- switch ---
@@ -462,7 +462,7 @@ fn deleting_a_tab_group_from_the_picker_keeps_it_open() {
     let effects = press(&mut app, key(KeyCode::Char('d')));
     assert!(matches!(&effects[..], [Effect::SaveTabGroups(store)] if store.groups() == ["Ops"]));
     assert_eq!(notice_text(&app), "Deleted group 'Core' (1 unassigned)");
-    assert_eq!(app.active_tab, ActiveTab::All);
+    assert_eq!(app.active_tab, ActiveTab::Ungrouped);
     let Modal::AssignTabGroup(picker) = &app.modal else {
         panic!("picker closed");
     };
@@ -1222,8 +1222,9 @@ fn deleting_group_before_match_drops_pending_attachment() {
     let ticket = *ticket;
     let agent_id = agent_id.clone();
 
-    // Delete the group before the session starts.
-    act(&mut app, Action::DeleteTabGroup("Frontend".into()));
+    // Delete the group via `D` + `y` before the session starts.
+    press(&mut app, key(KeyCode::Char('D')));
+    press(&mut app, key(KeyCode::Char('y')));
     assert!(app.pending_attachments.is_empty());
 
     // Even if the provider replies with a session_id, nothing is assigned.
@@ -1242,4 +1243,81 @@ fn deleting_group_before_match_drops_pending_attachment() {
     );
     assert!(effects.is_empty());
     assert_eq!(app.tab_groups.group_for(&agent_id, "orphan-new"), None);
+}
+
+// --- deleting a tab group from the dashboard ---
+
+#[test]
+fn deleting_a_group_tab_moves_its_tiles_to_ungrouped_and_saves() {
+    let mut app = app_on_group_tab("Frontend", &[WAITING_ID, WORKING_ID]);
+    assert!(press(&mut app, key(KeyCode::Char('D'))).is_empty());
+    assert!(matches!(
+        &app.modal,
+        Modal::ConfirmDeleteTabGroup(state) if state.name == "Frontend" && state.tile_count == 2
+    ));
+
+    let effects = press(&mut app, key(KeyCode::Char('y')));
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(app.active_tab, ActiveTab::Ungrouped);
+    assert!(!app.tab_groups.contains_group("Frontend"));
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, WAITING_ID), None);
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, WORKING_ID), None);
+    assert!(matches!(
+        &effects[..],
+        [Effect::SaveTabGroups(store)]
+            if store.groups().is_empty()
+                && store.group_for(AGENT_ID, WAITING_ID).is_none()
+                && store.group_for(AGENT_ID, WORKING_ID).is_none()
+    ));
+    assert_eq!(
+        notice_text(&app),
+        "Deleted group 'Frontend' (2 moved to Ungrouped)"
+    );
+    assert!(!notice_is_error(&app));
+}
+
+#[test]
+fn deleting_an_empty_group_tab_works_with_only_plus_tile() {
+    let mut app = app_on_group_tab("Empty", &[]);
+    assert!(app.visible_sessions().is_empty());
+    assert!(app.is_new_session_selected());
+
+    press(&mut app, key(KeyCode::Char('D')));
+    assert!(matches!(
+        &app.modal,
+        Modal::ConfirmDeleteTabGroup(state) if state.name == "Empty" && state.tile_count == 0
+    ));
+
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(app.active_tab, ActiveTab::Ungrouped);
+    assert!(!app.tab_groups.contains_group("Empty"));
+    assert!(matches!(&effects[..], [Effect::SaveTabGroups(_)]));
+    assert_eq!(notice_text(&app), "Deleted group 'Empty'");
+}
+
+#[test]
+fn cancelling_group_delete_keeps_group_and_assignments() {
+    let mut app = app_on_group_tab("Frontend", &[WAITING_ID]);
+    press(&mut app, key(KeyCode::Char('D')));
+    assert!(press(&mut app, key(KeyCode::Char('n'))).is_empty());
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(app.active_tab, ActiveTab::TabGroup("Frontend".into()));
+    assert!(app.tab_groups.contains_group("Frontend"));
+    assert_eq!(
+        app.tab_groups.group_for(AGENT_ID, WAITING_ID),
+        Some("Frontend")
+    );
+}
+
+#[test]
+fn deleting_group_on_all_or_ungrouped_tab_warns_and_opens_nothing() {
+    for tab in [ActiveTab::All, ActiveTab::Ungrouped] {
+        let mut app = app();
+        app.set_active_tab(tab);
+        assert!(press(&mut app, key(KeyCode::Char('D'))).is_empty());
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(notice_text(&app), "Switch to a group tab to delete it");
+        assert!(notice_is_error(&app));
+    }
 }

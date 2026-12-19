@@ -66,6 +66,10 @@ pub enum Action {
     AssignTabGroup(Option<String>),
     /// From the picker: delete a tab group.
     DeleteTabGroup(String),
+    /// From the dashboard: ask to delete the active tab group.
+    RequestDeleteTabGroup,
+    /// Confirm deleting the active tab group.
+    ConfirmDeleteTabGroup,
     /// Show or hide tool calls in the detail view.
     ToggleTools,
     /// Open the composer of the detail view.

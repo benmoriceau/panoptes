@@ -2,5 +2,5 @@
 source: crates/panoptes-dash/src/tui/widgets/tab_bar.rs
 expression: "render(&summaries()[..4], 0, 140)"
 ---
-  1: All (4)   2: Ungrouped (3)   3: Frontend (1)   4: Backend (0)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New
+  1: All (4)   2: Ungrouped (3)   3: Frontend (1)   4: Backend (0)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • D: Del
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

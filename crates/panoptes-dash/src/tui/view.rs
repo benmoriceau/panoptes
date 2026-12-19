@@ -10,7 +10,8 @@ use super::widgets::empty_state::EmptyState;
 use super::widgets::footer::Footer;
 use super::widgets::header::HeaderBar;
 use super::widgets::modals::{
-    AssignTabGroupModal, ConfirmDeleteModal, NewSessionModal, NewTabGroupModal,
+    AssignTabGroupModal, ConfirmDeleteModal, ConfirmDeleteTabGroupModal, NewSessionModal,
+    NewTabGroupModal,
 };
 use super::widgets::tab_bar::TabBar;
 use super::widgets::tile_grid::TileGrid;
@@ -131,6 +132,11 @@ impl Widget for DashboardScreen<'_> {
             }
             Modal::ConfirmDelete(confirm) => ConfirmDeleteModal {
                 session: &confirm.session,
+                theme,
+            }
+            .render(area, buf),
+            Modal::ConfirmDeleteTabGroup(confirm) => ConfirmDeleteTabGroupModal {
+                state: confirm,
                 theme,
             }
             .render(area, buf),

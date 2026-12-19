@@ -15,8 +15,8 @@ mod text_area;
 pub use detail::{ComposerState, DetailState, LoadAnswer, LoadTicket};
 pub use filter::{SortMode, StatusFilter};
 pub use modal::{
-    AssignTabGroupState, AssignTarget, ConfirmDeleteState, Modal, NewSessionField, NewSessionState,
-    NewTabGroupState,
+    AssignTabGroupState, AssignTarget, ConfirmDeleteState, ConfirmDeleteTabGroupState, Modal,
+    NewSessionField, NewSessionState, NewTabGroupState,
 };
 pub use notice::{NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, Notice};
 #[cfg(test)]

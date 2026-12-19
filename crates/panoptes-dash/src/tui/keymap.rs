@@ -467,6 +467,8 @@ pub enum DashboardCommand {
     AssignTabGroup,
     /// Create a new tab group.
     NewTabGroup,
+    /// Delete the active tab group (asks first).
+    DeleteTabGroup,
     /// Open the "start new session" dialog.
     NewSession,
     /// Focus the terminal running the selected session, or resume it if it is closed.
@@ -538,6 +540,9 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('n')], C::NewTabGroup)
             .hint("New")
             .placement(Placement::Both),
+        Binding::new(&[K::ch('D')], C::DeleteTabGroup)
+            .hint("Del")
+            .placement(Placement::TabBar),
         Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
         Binding::new(&[K::ch('d')], C::Delete).hint("Delete"),
         Binding::new(&[K::ch('c')], C::ToggleClosed).toggle_hint("Show", "Close"),
@@ -988,6 +993,11 @@ mod tests {
     #[case::arrow_moves(plain(KeyCode::Left), Some(DashboardCommand::MoveLeft))]
     #[case::space_opens(plain(KeyCode::Char(' ')), Some(DashboardCommand::OpenDetail))]
     #[case::i_composes(plain(KeyCode::Char('i')), Some(DashboardCommand::ComposeMessage))]
+    #[case::d_deletes_session(plain(KeyCode::Char('d')), Some(DashboardCommand::Delete))]
+    #[case::upper_d_deletes_group(
+        ev(KeyCode::Char('D'), KeyModifiers::SHIFT),
+        Some(DashboardCommand::DeleteTabGroup)
+    )]
     #[case::unbound(plain(KeyCode::Char('z')), None)]
     fn dashboard_resolution(#[case] key: KeyEvent, #[case] expected: Option<DashboardCommand>) {
         assert_eq!(resolve(DASHBOARD, &key), expected);
@@ -1064,7 +1074,10 @@ mod tests {
     #[test]
     fn tab_bar_hints_cover_tab_navigation_and_groups() {
         let tab_bar = render(&hints(DASHBOARD, Placement::TabBar, |_| false));
-        assert_eq!(tab_bar, "S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New");
+        assert_eq!(
+            tab_bar,
+            "S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • D: Del"
+        );
     }
 
     #[test]
