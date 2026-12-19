@@ -10,6 +10,15 @@
 
 pub mod claude;
 pub mod plugin;
+#[cfg(unix)]
+pub mod pty;
+pub mod screen;
+#[cfg(unix)]
+pub mod sim_claude;
+#[cfg(unix)]
+pub mod sim_plugin;
+#[cfg(unix)]
+pub mod sim_terminal;
 pub mod terminal;
 
 use assert_cmd::Command;

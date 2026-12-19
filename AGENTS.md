@@ -232,7 +232,8 @@ Every change comes with tests. Pick the cheapest level that proves the behaviour
 | Terminal backends | `terminal::testing::FakeRunner`: scripted command output, assertions on the exact argv |
 | Built-in providers | isolated `TempDir` fixtures and `FakeRunner` inside `crates/panoptes-dash-providers/` |
 | The plugin host | `plugin_host/fake_plugin.rs`: POSIX `sh` scripts, no Node required |
-| The CLI end to end | `crates/panoptes-dash/tests/*.rs` with `common::Fixture` (isolated `HOME` and XDG directories, scripted plugin, `assert_cmd`); a built-in provider that launches runs with `common::terminal::FakeTerminal` as its whole `PATH` |
+| The CLI end to end | `crates/panoptes-dash/tests/*.rs` with `common::Fixture` (isolated `HOME` and XDG directories, scripted plugin, `assert_cmd`); a built-in provider that launches runs with `common::terminal::FakeTerminal` as its whole `PATH`; `e2e_cli.rs` exercises full stateful lifecycles against `common::sim_claude::SimRig` (simulated `claude` + interactive fake `tmux`) and `common::sim_plugin` |
+| The TUI end to end | `crates/panoptes-dash/tests/e2e_tui.rs` (`#[cfg(unix)]`): spawns the real `panoptes` binary in a `rustix::pty` (`common::pty::PtySession` + `common::screen::Screen`) against zero-token simulated agents (`common::sim_claude`, `common::sim_terminal`, `common::sim_plugin`) |
 | Timers and timeouts | `#[tokio::test(start_paused = true)]` instead of real sleeps |
 
 Shared builders live in each crate's `test_support.rs`; reuse them instead of building
