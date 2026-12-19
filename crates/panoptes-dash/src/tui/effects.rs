@@ -142,6 +142,7 @@ impl EffectRunner {
                 });
             }
             Effect::StartSession {
+                ticket,
                 agent_id,
                 display_name,
                 params,
@@ -154,6 +155,8 @@ impl EffectRunner {
                         .await
                         .map_err(|err| err.to_string());
                     let _ = results.send(AppEvent::SessionStarted {
+                        ticket,
+                        agent_id,
                         display_name,
                         result,
                     });

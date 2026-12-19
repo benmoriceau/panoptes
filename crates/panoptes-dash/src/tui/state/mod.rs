@@ -7,6 +7,7 @@ mod detail;
 mod filter;
 mod modal;
 mod notice;
+mod pending;
 mod selection;
 mod tabs;
 mod text_area;
@@ -18,6 +19,9 @@ pub use modal::{
     NewTabGroupState,
 };
 pub use notice::{NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, Notice};
+#[cfg(test)]
+pub use pending::PENDING_ATTACHMENT_TTL_MS;
+pub use pending::{PendingAttachment, PendingAttachments};
 pub use selection::Selection;
 pub use tabs::{ActiveTab, TabSummary, neighbour_tab, numbered_tab, tab_index, tab_summaries};
 pub use text_area::TextArea;

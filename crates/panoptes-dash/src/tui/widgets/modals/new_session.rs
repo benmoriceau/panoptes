@@ -127,11 +127,20 @@ impl NewSessionModal<'_> {
     fn lines(&self, width: usize) -> Vec<Line<'static>> {
         let t = self.theme;
         let entries = hints(NEW_SESSION, Placement::Footer, |_| false);
-        vec![
-            Line::from(Span::styled(
-                truncate_end("Launch a new coding-agent session:", width),
-                t.dim(),
-            )),
+        let mut lines = vec![Line::from(Span::styled(
+            truncate_end("Launch a new coding-agent session:", width),
+            t.dim(),
+        ))];
+        if let Some(group) = &self.state.target_group {
+            lines.push(Line::from(vec![
+                Span::styled("  Group:  ", t.dim()),
+                Span::styled(
+                    truncate_end(group, width.saturating_sub(10)),
+                    t.bold(t.accent),
+                ),
+            ]));
+        }
+        lines.extend([
             Line::from(""),
             self.agent_line(width),
             Line::from(""),
@@ -151,7 +160,8 @@ impl NewSessionModal<'_> {
             Line::from(""),
             self.status_line(width),
             Line::from(KeyHints::bracketed(&entries, t).spans(width)),
-        ]
+        ]);
+        lines
     }
 }
 
@@ -216,7 +226,7 @@ mod tests {
 
     #[test]
     fn renders_provider_picker_and_prefilled_cwd() {
-        let state = NewSessionState::new(providers(), Some("/tmp/repo"));
+        let state = NewSessionState::new(providers(), Some("/tmp/repo"), None);
         let out = render(&state);
         assert!(out.contains("+ Start New Session"));
         assert!(out.contains("Agent Alpha"));
@@ -226,8 +236,16 @@ mod tests {
     }
 
     #[test]
+    fn renders_target_group_when_opened_from_group_tab() {
+        let state = NewSessionState::new(providers(), Some("/tmp/repo"), Some("Frontend".into()));
+        let out = render(&state);
+        assert!(out.contains("Group:  Frontend"));
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
     fn renders_focused_prompt_and_validation_error() {
-        let mut state = NewSessionState::new(providers(), Some("/tmp/repo"));
+        let mut state = NewSessionState::new(providers(), Some("/tmp/repo"), None);
         state.selected_provider = 1;
         state.focus = NewSessionField::Prompt;
         state.prompt.insert_str("Fix tests");
