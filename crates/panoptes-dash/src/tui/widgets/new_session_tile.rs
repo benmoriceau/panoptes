@@ -148,6 +148,8 @@ mod tests {
                 supports_send_message: true,
                 supports_start_session: true,
                 supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
             },
             ProviderManifest {
                 agent_id: "agent-beta".into(),
@@ -158,6 +160,8 @@ mod tests {
                 supports_send_message: true,
                 supports_start_session: true,
                 supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
             },
         ]
     }

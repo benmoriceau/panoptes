@@ -6,31 +6,31 @@ expression: rendered
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
   1: All (4)   2: Ungrouped (4)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • D: Del
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭ Summary ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ This feature is not available because no orchestrator is present.                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ┏ ▶ Agent Alpha (minesweeper-b0) ━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Agent Alpha (snake-c9) ──────────────────────────────────╮
 ┃◆ waiting for input · permission prompt                   ┃│⠋ working                                                 │
 ┃Build minesweeper CLI game                                ┃│Snake game CLI tool                                       │
-┃                                                          ┃│                                                          │
-┃ID: b9df1f32-01ad-4527-a43c-b00097219f1e                  ┃│ID: e440dcda-14c0-41ef-8f02-e2a601b17da6                  │
-┃Ctx: 175.8k/1M (18%) • Tok: 3.96M • $4.34                 ┃│Ctx: 159.4k/1M (16%) • Tok: 5.08M • $5.46                 │
-┃/tmp/minesweeper • pid:750╔ Delete Session? ═══════════════════════════════════════════════╗w                         │
-┃                          ║Remove this session from the dashboard?                         ║                          │
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━║                                                                ║──────────────────────────╯
-╭ Agent Alpha ─────────────║Agent:  Agent Alpha (minesweeper-b0) · waiting for input        ║──────────────────────────╮
-│● idle                    ║Title:  Build minesweeper CLI game                              ║                          │
-│Audit security rules      ║ID:     b9df1f32-01ad-4527-a43c-b00097219f1e                    ║                          │
+┃                          ╔ Delete Session? ═══════════════════════════════════════════════╗                          │
+┃ID: b9df1f32-01ad-4527-a43║Remove this session from the dashboard?                         ║01b17da6                  │
+┃Ctx: 175.8k/1M (18%) • Tok║                                                                ║M • $5.46                 │
+┃/tmp/minesweeper • pid:750║Agent:  Agent Alpha (minesweeper-b0) · waiting for input        ║w                         │
+┃                          ║Title:  Build minesweeper CLI game                              ║                          │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━║ID:     b9df1f32-01ad-4527-a43c-b00097219f1e                    ║──────────────────────────╯
+╭ Agent Alpha ─────────────║                                                                ║──────────────────────────╮
+│● idle                    ║Non-destructive: files and running processes stay untouched.    ║                          │
+│Audit security rules      ║Hidden for this dashboard run only.                             ║                          │
 │                          ║                                                                ║                          │
-│ID: sess-idle-001         ║Non-destructive: files and running processes stay untouched.    ║                          │
-│Ctx: 61.0k/1M (6%) • Tok: ║Hidden for this dashboard run only.                             ║M • $11.57                │
-│/tmp/audit • pid:80001 • j║                                                                ║                          │
-│                          ║[y/Enter] Confirm    [n/Esc/q] Cancel                           ║                          │
-╰──────────────────────────╚════════════════════════════════════════════════════════════════╝──────────────────────────╯
+│ID: sess-idle-001         ║[y/Enter] Confirm    [n/Esc/q] Cancel                           ║                          │
+│Ctx: 61.0k/1M (6%) • Tok: ╚════════════════════════════════════════════════════════════════╝M • $11.57                │
+│/tmp/audit • pid:80001 • just now                         ││/tmp/roblox • closed • 1h ago                             │
+│                                                          ││                                                          │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ New Session ─────────────────────────────────────────────╮
 │                             │                            │
 │                           ──┼──                          │
 │                             │                            │
 │                    + Start new session                   │
 │                 Agent Alpha · Agent Beta                 │
-│                     Press Enter or +                     │
-│                                                          │
-╰──────────────────────────────────────────────────────────╯
- q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • d: Delete • c: Close • f: Filter • o: Sort
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Delete • c: Close • f: Filter

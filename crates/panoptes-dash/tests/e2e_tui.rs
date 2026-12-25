@@ -189,11 +189,12 @@ fn tui_resume_closed_session_reopens_simulated_claude_tile() {
 
     let mut tui = spawn_tui(&rig, &[]);
 
-    // Closed tile appears on the dashboard.
+    // Closed tile appears on the dashboard; select it so it is scrolled fully into view.
+    tui.wait_for_text("Fix the flaky resume test", WAIT);
+    select_claude_tile(&mut tui);
     tui.wait_for_predicate("closed claude tile", WAIT, |screen| {
         screen.contains("Fix the flaky resume test") && screen.contains("○ close")
     });
-    select_claude_tile(&mut tui);
 
     // Press `s` to resume the selected closed tile.
     tui.send_key(Key::Char('s'));
@@ -227,7 +228,7 @@ fn tui_dismiss_removes_tile_from_dashboard() {
     select_claude_tile(&mut tui);
 
     // Press `d` to open delete confirmation, then `y` to confirm.
-    tui.send_key(Key::Char('d'));
+    tui.send_key(Key::Char('x'));
     tui.wait_for_text("Confirm", WAIT);
     tui.send_key(Key::Char('y'));
 

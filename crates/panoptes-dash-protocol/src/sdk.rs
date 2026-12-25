@@ -19,10 +19,11 @@
 
 use crate::{
     GetConversationParams, GetConversationResult, JsonRpcError, JsonRpcNotificationEnvelope,
-    JsonRpcRequest, JsonRpcResponse, ListLinksResult, ListSessionsParams, ListSessionsResult,
-    PluginNotification, ProviderManifest, ResumeSessionParams, ResumeSessionResult,
-    SendMessageParams, SendMessageResult, SessionConversation, SessionLink, SessionSnapshot,
-    ShutdownResult, StartSessionParams, StartSessionResult, error_codes, methods,
+    JsonRpcRequest, JsonRpcResponse, ListLinksResult, ListModelsResult, ListSessionsParams,
+    ListSessionsResult, ModelOption, PluginNotification, ProviderManifest, RestartSessionParams,
+    RestartSessionResult, ResumeSessionParams, ResumeSessionResult, SendMessageParams,
+    SendMessageResult, SessionConversation, SessionLink, SessionSnapshot, SetModelParams,
+    SetModelResult, ShutdownResult, StartSessionParams, StartSessionResult, error_codes, methods,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -190,6 +191,33 @@ pub trait PluginHandler {
         _params: ResumeSessionParams,
     ) -> Result<ResumeSessionResult, PluginError> {
         Err(PluginError::method_not_found(methods::RESUME_SESSION))
+    }
+
+    /// Restarts one of the plugin's sessions (`agent.restart_session`), stopping any running
+    /// process and reopening the session (optionally with a new model).
+    ///
+    /// Defaults to [`PluginError::method_not_found`]. Plugins that override it must also set
+    /// [`ProviderManifest::supports_restart_session`]; the dashboard never calls this otherwise.
+    fn restart_session(
+        &mut self,
+        _params: RestartSessionParams,
+    ) -> Result<RestartSessionResult, PluginError> {
+        Err(PluginError::method_not_found(methods::RESTART_SESSION))
+    }
+
+    /// Lists available models for this provider (`agent.list_models`).
+    ///
+    /// Defaults to an empty list.
+    fn list_models(&mut self) -> Result<Vec<ModelOption>, PluginError> {
+        Ok(Vec::new())
+    }
+
+    /// Changes the model of a live session (`agent.set_model`).
+    ///
+    /// Defaults to [`PluginError::method_not_found`]. Plugins that override it must also set
+    /// [`ProviderManifest::supports_model_selection`]; the dashboard never calls this otherwise.
+    fn set_model(&mut self, _params: SetModelParams) -> Result<SetModelResult, PluginError> {
+        Err(PluginError::method_not_found(methods::SET_MODEL))
     }
 
     /// Called on `agent.shutdown`, before the reply is sent and the loop returns.
@@ -417,6 +445,13 @@ fn dispatch<H: PluginHandler>(
         methods::RESUME_SESSION => {
             encode_result(&handler.resume_session(required_params(params)?)?)
         }
+        methods::RESTART_SESSION => {
+            encode_result(&handler.restart_session(required_params(params)?)?)
+        }
+        methods::LIST_MODELS => encode_result(&ListModelsResult {
+            models: handler.list_models()?,
+        }),
+        methods::SET_MODEL => encode_result(&handler.set_model(required_params(params)?)?),
         methods::SHUTDOWN => {
             handler.on_shutdown();
             encode_result(&ShutdownResult { ok: true })
@@ -590,6 +625,8 @@ mod tests {
                 supports_send_message: true,
                 supports_start_session: true,
                 supports_resume_session: true,
+                supports_restart_session: true,
+                supports_model_selection: true,
             }
         }
 
@@ -656,6 +693,33 @@ mod tests {
             })
         }
 
+        fn restart_session(
+            &mut self,
+            params: RestartSessionParams,
+        ) -> Result<RestartSessionResult, PluginError> {
+            self.check()?;
+            Ok(RestartSessionResult {
+                ok: true,
+                launch: Some(format!("cfg:restarted:{}", params.session_id)),
+            })
+        }
+
+        fn list_models(&mut self) -> Result<Vec<ModelOption>, PluginError> {
+            self.check()?;
+            Ok(vec![ModelOption {
+                id: "model-a".into(),
+                display_name: Some("Model A".into()),
+            }])
+        }
+
+        fn set_model(&mut self, params: SetModelParams) -> Result<SetModelResult, PluginError> {
+            self.check()?;
+            Ok(SetModelResult {
+                ok: true,
+                detail: Some(format!("cfg:{}:{}", params.session_id, params.model)),
+            })
+        }
+
         fn on_shutdown(&mut self) {
             self.shutdown_called.store(true, Ordering::SeqCst);
         }
@@ -675,6 +739,8 @@ mod tests {
                 supports_send_message: false,
                 supports_start_session: false,
                 supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
             }
         }
 
@@ -784,9 +850,29 @@ mod tests {
     fn default_resume_session_is_method_not_found() {
         let params = ResumeSessionParams {
             session_id: "abc".into(),
+            model: None,
         };
         let err = DefaultHandler.resume_session(params).unwrap_err();
         assert_eq!(err.code(), error_codes::METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn default_restart_session_and_set_model_are_method_not_found() {
+        let restart_err = DefaultHandler
+            .restart_session(RestartSessionParams {
+                session_id: "abc".into(),
+                model: None,
+            })
+            .unwrap_err();
+        assert_eq!(restart_err.code(), error_codes::METHOD_NOT_FOUND);
+        assert_eq!(DefaultHandler.list_models(), Ok(Vec::new()));
+        let model_err = DefaultHandler
+            .set_model(SetModelParams {
+                session_id: "abc".into(),
+                model: "m1".into(),
+            })
+            .unwrap_err();
+        assert_eq!(model_err.code(), error_codes::METHOD_NOT_FOUND);
     }
 
     #[test]

@@ -151,13 +151,28 @@ panoptes send <session-id> "Add unit tests for the new endpoint"
 panoptes send <session-id> "Continue" --json
 
 # Start a new session for a launchable provider in a new terminal tab/window
-panoptes start <agent-id> --cwd /path/to/repo
+panoptes start <agent-id> --cwd /path/to/repo [--model <model>]
 panoptes start <agent-id> --cwd /path/to/repo --prompt "Audit the API routes" --json
 
 # Resume a closed session with its agent's resume command, in a new terminal tab/window
 # (full ID or unique prefix; the provider must support resuming)
-panoptes resume <session-id>
+panoptes resume <session-id> [--model <model>]
 panoptes resume <session-id> --json
+
+# Restart one session (stops the live process with SIGTERM and resumes with the latest CLI)
+# or restart all open sessions (optionally filtered by --agent or --group)
+panoptes restart <session-id> [--model <model>]
+panoptes restart --all [--agent <agent-id>] [--group <group>] [--model <model>] [--json]
+
+# List available models for a provider, or switch models live (/model) or via --restart
+panoptes model --list <agent-id> [--json]
+panoptes model <session-id> --set <model> [--restart] [--json]
+panoptes model --all --set <model> [--agent <agent-id>] [--group <group>] [--restart] [--json]
+
+# Persist, read, or clear a group control plane's live status summary
+panoptes summary set <group> "<concise status>" [--json]
+panoptes summary get [<group>] [--json]
+panoptes summary clear <group> [--json]
 
 # Attach a third-party stdio plugin (see "Plugins" below)
 panoptes --plugin ./target/release/examples/mock_custom_agent
@@ -197,14 +212,16 @@ On the dashboard:
 |---|---|
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
-| `n` | Create a new group tab |
+| `n` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |
 | `+` | Open the "Start New Session" dialog (sessions started from a group tab are automatically attached to that group): `←/→` or `1`-`9` chooses the agent, `Tab`/`↓`/`↑` moves between Agent, Folder and the optional Prompt, `Enter` starts, `Esc` cancels |
 | `i` / `m` | Open the conversation window and write a message to the selected session |
 | `s` | Switch to the selected session's terminal tab/window; on a closed session that its provider can resume, resume it in a new tab/window instead (the footer then reads `s: Resume`) |
-| `d` | Dismiss the selected session for this run (asks for confirmation) |
+| `R` | Open the "Restart Session" dialog (selected session or all eligible sessions in the active tab, with optional `--model` override) |
+| `M` | Open the "Select Model" dialog (selected session or all eligible sessions in the active tab; live `/model` switch or restart with `--model`) |
+| `x` | Dismiss the selected session tile for this run (asks for confirmation; completely detached from `D` group deletion) |
 | `c` | Hide / show `close` sessions |
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
 | `o` | Toggle the sort order (`stable` or `priority`) |
@@ -220,9 +237,11 @@ In the conversation window:
 | `t` | Show / hide tool call lines |
 | `i` / `m` | Write a message: `Enter` sends, `Ctrl+J` / `Shift+Enter` / `\+Enter` inserts a newline, `Esc` cancels |
 | `s` | Switch to this session's terminal tab/window (or resume it, if it is closed and its provider can) |
+| `R` | Open the "Restart Session" dialog |
+| `M` | Open the "Select Model" dialog |
 | `Esc` / `Enter` / `q` | Close the window |
 
-Tab groups are saved in `groups.json` in the platform config directory:
+Tab groups are saved in `groups.json` (and control-plane status summaries in `summaries/`) in the platform config directory:
 `~/Library/Application Support/panoptes/` on macOS, `$XDG_CONFIG_HOME/panoptes/` or
 `~/.config/panoptes/` on Linux.
 
@@ -231,7 +250,7 @@ Tab groups are saved in `groups.json` in the platform config directory:
 | Mode | Destination | Default level |
 |---|---|---|
 | Dashboard (no subcommand) | `--log-file`, else `panoptes.log` in the per-user state directory: `~/Library/Caches/panoptes/` (macOS), `$XDG_STATE_HOME/panoptes/` or `~/.local/state/panoptes/` (Linux), `%LOCALAPPDATA%\panoptes\` (Windows) | `info` |
-| `list`, `show`, `send`, `start`, `resume` | stderr, or `--log-file` | `warn` |
+| `list`, `show`, `send`, `start`, `resume`, `restart`, `model`, `summary` | stderr, or `--log-file` | `warn` |
 
 Set the level with `PANOPTES_LOG` (falls back to `RUST_LOG`), using
 [`tracing` filter directives](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives):

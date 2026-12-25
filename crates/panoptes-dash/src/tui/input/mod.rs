@@ -11,6 +11,8 @@ mod dashboard;
 mod detail;
 mod new_session;
 mod new_tab_group;
+mod restart_session;
+mod select_model;
 
 use super::action::Action;
 use super::app::App;
@@ -32,6 +34,8 @@ impl App {
             Modal::AssignTabGroup(picker) => picker.handle_key(key),
             Modal::ConfirmDelete(confirm) => confirm.handle_key(key),
             Modal::ConfirmDeleteTabGroup(confirm) => confirm.handle_key(key),
+            Modal::RestartSession(dialog) => dialog.handle_key(key),
+            Modal::SelectModel(dialog) => dialog.handle_key(key),
             Modal::Detail(detail) => detail.handle_key(key),
         }
     }
@@ -42,6 +46,8 @@ impl App {
         match &mut self.modal {
             Modal::NewSession(dialog) => dialog.paste(text),
             Modal::NewTabGroup(dialog) => dialog.paste(text),
+            Modal::RestartSession(dialog) => dialog.paste(text),
+            Modal::SelectModel(dialog) => dialog.paste(text),
             Modal::Detail(detail) => {
                 if let Some(composer) = detail.composer.as_mut() {
                     composer.paste(text);

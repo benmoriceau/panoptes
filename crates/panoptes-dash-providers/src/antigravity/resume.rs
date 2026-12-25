@@ -74,10 +74,14 @@ pub(super) fn verify_resume_target(
     Ok(())
 }
 
-/// The `agy` arguments that resume conversation `session_id`, as one argument so the id can
-/// never be read as a separate flag.
-pub(super) fn resume_args(session_id: &str) -> Vec<String> {
-    vec![format!("--conversation={session_id}")]
+/// The `agy` arguments that resume conversation `session_id` (optionally with `model`), each as
+/// a single `--flag=value` argument so neither value can be read as a separate flag.
+pub(super) fn resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
+    let mut args = vec![format!("--conversation={session_id}")];
+    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        args.push(format!("--model={model}"));
+    }
+    args
 }
 
 fn presence_lock_path(app_dir: &Path, session_id: &str) -> PathBuf {
@@ -245,7 +249,14 @@ mod tests {
 
     #[test]
     fn resume_args_keep_the_id_attached_to_its_flag() {
-        assert_eq!(resume_args(ID), [format!("--conversation={ID}")]);
+        assert_eq!(resume_args(ID, None), [format!("--conversation={ID}")]);
+        assert_eq!(
+            resume_args(ID, Some("gemini-4-neon-high")),
+            [
+                format!("--conversation={ID}"),
+                "--model=gemini-4-neon-high".into()
+            ]
+        );
     }
 
     #[test]

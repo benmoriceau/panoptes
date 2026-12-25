@@ -3,10 +3,13 @@
 
 pub mod dashboard;
 pub mod list;
+pub mod model;
+pub mod restart;
 pub mod resume;
 pub mod send;
 pub mod show;
 pub mod start;
+pub mod summary;
 
 mod resolve;
 

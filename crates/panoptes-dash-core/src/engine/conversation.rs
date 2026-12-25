@@ -2,12 +2,14 @@
 //! resuming closed ones.
 
 use super::send::{self, SendTargets};
-use super::{resume, start};
+use super::{model, restart, resume, start};
 use crate::adapter::{AdapterError, AdapterRegistry};
-use crate::error::{ResumeSessionError, SendError, StartSessionError};
+use crate::error::{
+    RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
+};
 use panoptes_dash_protocol::{
-    ResumeSessionResult, SendMessageResult, SessionConversation, SessionEndpoint, SessionSnapshot,
-    StartSessionParams, StartSessionResult,
+    ModelOption, RestartSessionResult, ResumeSessionResult, SendMessageResult, SessionConversation,
+    SessionEndpoint, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -177,9 +179,42 @@ impl ConversationService {
     pub async fn resume_session(
         &self,
         endpoint: &SessionEndpoint,
+        model: Option<&str>,
     ) -> Result<ResumeSessionResult, ResumeSessionError> {
         let targets = Arc::clone(&self.targets.borrow());
-        resume::resume(&self.registry, &targets, endpoint).await
+        resume::resume(&self.registry, &targets, endpoint, model).await
+    }
+
+    /// Restarts the session `endpoint` (stopping any live process and reopening it), optionally
+    /// selecting `model`.
+    ///
+    /// The provider must declare `supports_restart_session`, and the session must be one that
+    /// provider's own poll reported.
+    pub async fn restart_session(
+        &self,
+        endpoint: &SessionEndpoint,
+        model: Option<&str>,
+    ) -> Result<RestartSessionResult, RestartSessionError> {
+        let targets = Arc::clone(&self.targets.borrow());
+        restart::restart(&self.registry, &targets, endpoint, model).await
+    }
+
+    /// Lists available models advertised by the registered provider for `agent_id`.
+    pub async fn list_models(&self, agent_id: &str) -> Result<Vec<ModelOption>, AdapterError> {
+        model::list_models(&self.registry, agent_id).await
+    }
+
+    /// Changes the model of a live session `endpoint`.
+    ///
+    /// The provider must declare `supports_model_selection`, and the session must be an open
+    /// session that provider's own poll reported.
+    pub async fn set_model(
+        &self,
+        endpoint: &SessionEndpoint,
+        model: &str,
+    ) -> Result<SetModelResult, SetModelError> {
+        let targets = Arc::clone(&self.targets.borrow());
+        model::set_model(&self.registry, &targets, endpoint, model).await
     }
 }
 

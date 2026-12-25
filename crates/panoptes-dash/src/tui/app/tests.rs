@@ -314,7 +314,7 @@ fn switch_on_a_closed_session_of_an_unknown_provider_is_refused() {
 fn delete_asks_for_confirmation_and_cancel_keeps_the_session() {
     let mut app = app();
     select(&mut app, 2);
-    assert!(press(&mut app, key(KeyCode::Char('d'))).is_empty());
+    assert!(press(&mut app, key(KeyCode::Char('x'))).is_empty());
     assert!(matches!(
         &app.modal,
         Modal::ConfirmDelete(confirm) if confirm.session.session_id == IDLE_ID
@@ -327,7 +327,7 @@ fn delete_asks_for_confirmation_and_cancel_keeps_the_session() {
 fn confirming_delete_dismisses_the_session_it_was_asked_about() {
     let mut app = app();
     select(&mut app, 2);
-    press(&mut app, key(KeyCode::Char('d')));
+    press(&mut app, key(KeyCode::Char('x')));
     // The grid changes under the dialog: the dialog's session is still the one removed.
     let mut sessions = sample_sessions();
     sessions.reverse();
@@ -459,7 +459,7 @@ fn deleting_a_tab_group_from_the_picker_keeps_it_open() {
     let mut app = app_with_groups(store);
     app.set_active_tab(ActiveTab::TabGroup("Core".into()));
     press(&mut app, key(KeyCode::Char('g')));
-    let effects = press(&mut app, key(KeyCode::Char('d')));
+    let effects = press(&mut app, key(KeyCode::Char('D')));
     assert!(matches!(&effects[..], [Effect::SaveTabGroups(store)] if store.groups() == ["Ops"]));
     assert_eq!(notice_text(&app), "Deleted group 'Core' (1 unassigned)");
     assert_eq!(app.active_tab, ActiveTab::Ungrouped);
@@ -863,7 +863,7 @@ fn navigating_to_plus_tile_and_pressing_enter_opens_new_session_modal() {
     assert!(app.selected_session().is_none());
 
     // Session actions on the `+` tile are safe no-ops / notices.
-    assert!(press(&mut app, key(KeyCode::Char('d'))).is_empty());
+    assert!(press(&mut app, key(KeyCode::Char('x'))).is_empty());
     assert!(matches!(app.modal, Modal::None));
     assert!(press(&mut app, key(KeyCode::Char('s'))).is_empty());
     assert!(press(&mut app, key(KeyCode::Char('m'))).is_empty());
@@ -906,6 +906,7 @@ fn plus_key_opens_new_session_modal_and_submits_selected_agent() {
             params: panoptes_dash_protocol::StartSessionParams {
                 cwd: Some("/tmp/minesweeper".into()),
                 prompt: Some("Audit docs".into()),
+                model: None,
             },
         }]
     );
@@ -1320,4 +1321,266 @@ fn deleting_group_on_all_or_ungrouped_tab_warns_and_opens_nothing() {
         assert_eq!(notice_text(&app), "Switch to a group tab to delete it");
         assert!(notice_is_error(&app));
     }
+}
+
+// --- group control plane ---
+
+#[test]
+fn creating_group_with_control_plane_launches_session_and_records_on_immediate_id() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('n')));
+    type_text(&mut app, "ControlOps");
+    // Move to ControlPlane toggle and enable it.
+    press(&mut app, key(KeyCode::Tab));
+    press(&mut app, key(KeyCode::Char(' ')));
+
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(app.modal, Modal::None));
+    assert!(app.tab_groups.contains_group("ControlOps"));
+    assert_eq!(effects.len(), 2);
+    assert!(matches!(&effects[0], Effect::SaveTabGroups(_)));
+    let Effect::StartSession {
+        ticket,
+        agent_id,
+        display_name,
+        params,
+    } = &effects[1]
+    else {
+        panic!("expected StartSession effect, got {effects:?}");
+    };
+    let ticket = *ticket;
+    let agent_id = agent_id.clone();
+    let display_name = display_name.clone();
+    let prompt = params.prompt.as_deref().expect("control plane prompt");
+    assert!(prompt.contains("Control Plane"));
+    assert!(prompt.contains("\"ControlOps\""));
+    assert!(prompt.contains("panoptes send"));
+    assert!(notice_text(&app).contains("starting Agent Alpha control plane"));
+
+    // Immediate session_id from provider assigns AND registers as control plane.
+    let effects = handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket,
+            agent_id: agent_id.clone(),
+            display_name,
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: Some("cp-immediate".into()),
+                launch: Some("tmux %9".into()),
+            }),
+        },
+    );
+    assert!(matches!(&effects[..], [Effect::SaveTabGroups(_)]));
+    assert_eq!(
+        app.tab_groups.group_for(&agent_id, "cp-immediate"),
+        Some("ControlOps")
+    );
+    assert!(app.tab_groups.is_control_plane(&agent_id, "cp-immediate"));
+    assert_eq!(
+        app.tab_groups
+            .control_plane_for("ControlOps")
+            .map(|ep| ep.session_id.as_str()),
+        Some("cp-immediate")
+    );
+}
+
+#[test]
+fn creating_group_with_control_plane_records_session_when_discovered_on_poll() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('n')));
+    type_text(&mut app, "Mesh");
+    press(&mut app, key(KeyCode::Tab));
+    press(&mut app, key(KeyCode::Char(' ')));
+    // Switch to Folder field and set a specific cwd.
+    press(&mut app, key(KeyCode::Tab)); // Agent
+    press(&mut app, key(KeyCode::Tab)); // Directory
+    press(&mut app, ctrl('u'));
+    type_text(&mut app, "/tmp/mesh");
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let Effect::StartSession {
+        ticket,
+        agent_id,
+        params,
+        ..
+    } = &effects[1]
+    else {
+        panic!("expected StartSession effect, got {effects:?}");
+    };
+    assert_eq!(params.cwd.as_deref(), Some("/tmp/mesh"));
+    let ticket = *ticket;
+    let agent_id = agent_id.clone();
+
+    // Provider returns session_id: None (like Claude / Antigravity).
+    let effects = handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket,
+            agent_id: agent_id.clone(),
+            display_name: "Agent Alpha".into(),
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: None,
+                launch: None,
+            }),
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(app.tab_groups.control_plane_for("Mesh"), None);
+
+    // Next poll discovers the new open session in `/tmp/mesh`.
+    let mut sessions = sample_sessions();
+    sessions.push(SessionBuilder::new("cp-polled").cwd("/tmp/mesh").build());
+    let effects = app.handle_event(
+        AppEvent::StateUpdated(state_with(sessions)),
+        FIXED_NOW_MS + 1_000,
+    );
+    assert!(matches!(&effects[..], [Effect::SaveTabGroups(_)]));
+    assert_eq!(
+        app.tab_groups.group_for(&agent_id, "cp-polled"),
+        Some("Mesh")
+    );
+    assert!(app.tab_groups.is_control_plane(&agent_id, "cp-polled"));
+}
+
+#[test]
+fn starting_worker_session_in_group_with_control_plane_appends_registration_prompt() {
+    let mut store = TabGroupStore::new_in_memory();
+    store.create_group("Ops").unwrap();
+    store
+        .set_control_plane(
+            "Ops",
+            Some(panoptes_dash_protocol::SessionEndpoint {
+                agent_id: AGENT_ID.into(),
+                session_id: "cp-42".into(),
+            }),
+        )
+        .unwrap();
+    let mut app = app_with_groups(store);
+    app.set_active_tab(ActiveTab::TabGroup("Ops".into()));
+
+    // Open New Session modal with no user prompt -> auto-populates registration prompt.
+    press(&mut app, key(KeyCode::Char('+')));
+    let Modal::NewSession(dialog) = &app.modal else {
+        panic!("expected NewSession modal");
+    };
+    assert_eq!(
+        dialog
+            .control_plane
+            .as_ref()
+            .map(|ep| ep.session_id.as_str()),
+        Some("cp-42")
+    );
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [Effect::StartSession { params, .. }] = &effects[..] else {
+        panic!("unexpected {effects:?}");
+    };
+    let prompt = params
+        .prompt
+        .as_deref()
+        .expect("worker registration prompt");
+    assert!(prompt.contains("REGISTER:"));
+    assert!(prompt.contains("cp-42"));
+    assert!(prompt.contains("\"Ops\""));
+
+    // Open New Session modal WITH a user prompt -> preserves user prompt + appends registration.
+    press(&mut app, key(KeyCode::Char('+')));
+    press(&mut app, key(KeyCode::Tab)); // Directory
+    press(&mut app, key(KeyCode::Tab)); // Prompt
+    type_text(&mut app, "Audit auth middleware");
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [Effect::StartSession { params, .. }] = &effects[..] else {
+        panic!("unexpected {effects:?}");
+    };
+    let prompt = params.prompt.as_deref().expect("combined prompt");
+    assert!(prompt.starts_with("Audit auth middleware\n\n[Group Control Plane]"));
+    assert!(prompt.contains("cp-42"));
+}
+
+// --- restart and model selection ---
+
+#[test]
+fn restart_modal_supports_single_and_bulk_scope_with_optional_model() {
+    let mut app = app();
+    let effects = press(&mut app, key(KeyCode::Char('R')));
+    assert_eq!(
+        effects,
+        [Effect::LoadModels {
+            agent_id: AGENT_ID.into(),
+        }]
+    );
+    assert!(matches!(app.modal, Modal::RestartSession(_)));
+
+    // Populate loaded models.
+    handle(
+        &mut app,
+        AppEvent::ModelsLoaded {
+            agent_id: AGENT_ID.into(),
+            result: Ok(vec![panoptes_dash_protocol::ModelOption {
+                id: "opus".into(),
+                display_name: Some("Opus".into()),
+            }]),
+        },
+    );
+
+    // Toggle scope to AllInTab, then pick model "opus" and submit.
+    press(&mut app, key(KeyCode::Char(' ')));
+    press(&mut app, key(KeyCode::Down));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(effects.len(), 4);
+    assert!(effects.iter().all(|e| matches!(
+        e,
+        Effect::RestartSession { model, .. } if model.as_deref() == Some("opus")
+    )));
+}
+
+#[test]
+fn select_model_modal_switches_live_or_restarts_for_single_or_all() {
+    let mut app = app();
+    select(&mut app, 2); // idle session on agent-alpha
+    let effects = press(&mut app, key(KeyCode::Char('M')));
+    assert_eq!(
+        effects,
+        [Effect::LoadModels {
+            agent_id: AGENT_ID.into(),
+        }]
+    );
+    assert!(matches!(app.modal, Modal::SelectModel(_)));
+
+    // Type a custom model, keep Selected scope and Live mode -> emits SetModel.
+    type_text(&mut app, "claude-opus-5-5");
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        effects,
+        [Effect::SetModel {
+            target: endpoint(IDLE_ID),
+            label: "sess-idl".into(),
+            model: "claude-opus-5-5".into(),
+        }]
+    );
+
+    // Open again, type custom model, toggle scope to AllInTab and mode to Restart.
+    press(&mut app, key(KeyCode::Char('M')));
+    type_text(&mut app, "opus");
+    press(&mut app, key(KeyCode::Tab)); // Scope
+    press(&mut app, key(KeyCode::Char(' '))); // AllInTab
+    press(&mut app, key(KeyCode::Tab)); // Mode
+    press(&mut app, key(KeyCode::Char(' '))); // Restart
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(effects.len(), 4);
+    assert!(effects.iter().all(|e| matches!(
+        e,
+        Effect::RestartSession { model, .. } if model.as_deref() == Some("opus")
+    )));
+}
+
+#[test]
+fn lowercase_d_does_not_delete_tiles_or_groups() {
+    let mut store = TabGroupStore::new_in_memory();
+    store.create_group("Ops").unwrap();
+    let mut app = app_with_groups(store);
+    app.set_active_tab(ActiveTab::TabGroup("Ops".into()));
+    assert!(press(&mut app, key(KeyCode::Char('d'))).is_empty());
+    assert!(matches!(app.modal, Modal::None));
 }

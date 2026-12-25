@@ -32,6 +32,8 @@
 //!             supports_send_message: false,
 //!             supports_start_session: false,
 //!             supports_resume_session: false,
+//!             supports_restart_session: false,
+//!             supports_model_selection: false,
 //!         }
 //!     }
 //!
@@ -125,6 +127,12 @@ pub mod methods {
     pub const START_SESSION: &str = "agent.start_session";
     /// Core → plugin: returns a [`ResumeSessionResult`](crate::ResumeSessionResult).
     pub const RESUME_SESSION: &str = "agent.resume_session";
+    /// Core → plugin: returns a [`RestartSessionResult`](crate::RestartSessionResult).
+    pub const RESTART_SESSION: &str = "agent.restart_session";
+    /// Core → plugin: returns a [`ListModelsResult`](crate::ListModelsResult).
+    pub const LIST_MODELS: &str = "agent.list_models";
+    /// Core → plugin: returns a [`SetModelResult`](crate::SetModelResult).
+    pub const SET_MODEL: &str = "agent.set_model";
     /// Core → plugin: returns a [`ShutdownResult`](crate::ShutdownResult); the plugin then exits.
     pub const SHUTDOWN: &str = "agent.shutdown";
 
@@ -253,6 +261,8 @@ impl std::fmt::Display for SessionStatus {
 /// assert!(!manifest.supports_send_message);
 /// assert!(!manifest.supports_start_session);
 /// assert!(!manifest.supports_resume_session);
+/// assert!(!manifest.supports_restart_session);
+/// assert!(!manifest.supports_model_selection);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderManifest {
@@ -281,6 +291,14 @@ pub struct ProviderManifest {
     /// offers to resume the closed sessions of providers with this flag set.
     #[serde(default)]
     pub supports_resume_session: bool,
+    /// The plugin implements `agent.restart_session`. Defaults to `false`; the dashboard only
+    /// offers to restart sessions of providers with this flag set.
+    #[serde(default)]
+    pub supports_restart_session: bool,
+    /// The plugin implements `agent.set_model` (and optionally `agent.list_models`). Defaults
+    /// to `false`.
+    #[serde(default)]
+    pub supports_model_selection: bool,
 }
 
 fn default_true() -> bool {
@@ -611,6 +629,9 @@ pub struct StartSessionParams {
     /// Optional sanitized initial prompt to run when the session starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Optional model identifier or alias to launch the session with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// Result returned by `agent.start_session`, and printed by `panoptes start --json`.
@@ -639,6 +660,9 @@ pub struct StartSessionResult {
 pub struct ResumeSessionParams {
     /// Closed session to reopen, as the plugin reported it from `agent.list_sessions`.
     pub session_id: String,
+    /// Optional model identifier or alias to pass when reopening the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// Result returned by `agent.resume_session`, and printed by `panoptes resume --json`.
@@ -650,6 +674,64 @@ pub struct ResumeSessionResult {
     /// reason when `ok` is `false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<String>,
+}
+
+/// Parameters sent with `agent.restart_session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestartSessionParams {
+    /// Session to restart, as the plugin reported it from `agent.list_sessions`.
+    pub session_id: String,
+    /// Optional model identifier or alias to pass when reopening the restarted session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Result returned by `agent.restart_session`, and printed by `panoptes restart --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestartSessionResult {
+    /// Whether the session was restarted.
+    pub ok: bool,
+    /// Human-readable launch description, e.g. `"tmux main:2"` or `"iTerm2 tab"` (or failure
+    /// reason when `ok` is `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
+}
+
+/// A model offered by a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOption {
+    /// Stable model identifier or alias passed to the provider CLI (e.g. `"opus"`, `"gemini-4-neon-high"`).
+    pub id: String,
+    /// Optional human-readable label (e.g. `"Gemini Neon (High)"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+}
+
+/// Result returned by `agent.list_models`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListModelsResult {
+    /// Available models in display order.
+    pub models: Vec<ModelOption>,
+}
+
+/// Parameters sent with `agent.set_model`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetModelParams {
+    /// Live session whose model should be changed.
+    pub session_id: String,
+    /// Model identifier or alias to select.
+    pub model: String,
+}
+
+/// Result returned by `agent.set_model`, and printed by `panoptes model --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetModelResult {
+    /// Whether the model change was delivered.
+    pub ok: bool,
+    /// Human-readable description of how the model was updated (e.g. `"tmux %3"`), or failure
+    /// reason when `ok` is `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Result returned by `agent.shutdown`.
@@ -1339,6 +1421,7 @@ mod tests {
         let full = StartSessionParams {
             cwd: Some("/tmp/repo".into()),
             prompt: Some("Audit tests".into()),
+            model: Some("opus".into()),
         };
         assert_eq!(round_trip(&full), full);
     }
@@ -1368,13 +1451,56 @@ mod tests {
     fn resume_session_params_round_trip_and_require_the_session_id() {
         let params = ResumeSessionParams {
             session_id: "sess-3".into(),
+            model: None,
         };
         assert_eq!(
             serde_json::to_value(&params).unwrap(),
             json!({ "session_id": "sess-3" })
         );
         assert_eq!(round_trip(&params), params);
+        let with_model = ResumeSessionParams {
+            session_id: "sess-3".into(),
+            model: Some("sonnet".into()),
+        };
+        assert_eq!(round_trip(&with_model), with_model);
         assert!(serde_json::from_str::<ResumeSessionParams>("{}").is_err());
+    }
+
+    #[test]
+    fn restart_and_model_types_round_trip() {
+        let restart = RestartSessionParams {
+            session_id: "sess-3".into(),
+            model: Some("opus".into()),
+        };
+        assert_eq!(round_trip(&restart), restart);
+        let restart_res = RestartSessionResult {
+            ok: true,
+            launch: Some("tmux main:2".into()),
+        };
+        assert_eq!(round_trip(&restart_res), restart_res);
+        let models = ListModelsResult {
+            models: vec![
+                ModelOption {
+                    id: "opus".into(),
+                    display_name: Some("Opus".into()),
+                },
+                ModelOption {
+                    id: "sonnet".into(),
+                    display_name: None,
+                },
+            ],
+        };
+        assert_eq!(round_trip(&models), models);
+        let set = SetModelParams {
+            session_id: "sess-3".into(),
+            model: "opus".into(),
+        };
+        assert_eq!(round_trip(&set), set);
+        let set_res = SetModelResult {
+            ok: true,
+            detail: Some("tmux %3".into()),
+        };
+        assert_eq!(round_trip(&set_res), set_res);
     }
 
     #[test]

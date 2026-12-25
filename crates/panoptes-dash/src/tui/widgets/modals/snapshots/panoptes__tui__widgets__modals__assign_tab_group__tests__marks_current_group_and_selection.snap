@@ -14,5 +14,5 @@ expression: "render(&state(1), &groups, 16)"
    ║  [n]   + Create new group…                                   ║
    ║                                                              ║
    ║                                                              ║
-   ║[jk/↓↑] Select  [Enter] Apply  [n] New  [d] Del  [Esc] Cancel ║
+   ║[jk/↓↑] Select  [Enter] Apply  [n] New  [D] Del  [Esc] Cancel ║
    ╚══════════════════════════════════════════════════════════════╝

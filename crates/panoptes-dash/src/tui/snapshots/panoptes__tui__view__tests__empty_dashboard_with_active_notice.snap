@@ -6,6 +6,9 @@ expression: rendered
  Providers: none  │  Filter: all  │  Sort: stable  │  Updated 00:00:00 · every 500ms
   1: All (0)   2: Ungrouped (0)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • D: Del
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭ Summary ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ This feature is not available because no orchestrator is present.                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Sessions · All ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │No matching agent sessions right now (filter: all, hide_closed: false).                                                                                       │
 │                                                                                                                                                              │
@@ -17,8 +20,5 @@ expression: rendered
 │                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │
-│                                                                                                                                                              │
-│                                                                                                                                                              │
-│                                                                                                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • d: Delete • c: Close • f: Filter • o: Sort • +: Start  │  Switched to peer
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Delete • c: Close • f: Filter • o: Sort • +: Start  │  Switched to peer

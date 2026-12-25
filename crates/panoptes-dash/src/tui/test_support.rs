@@ -208,6 +208,8 @@ pub fn dashboard(sessions: Vec<SessionSnapshot>) -> DashboardState {
                 supports_send_message: true,
                 supports_start_session: true,
                 supports_resume_session: true,
+                supports_restart_session: true,
+                supports_model_selection: true,
             },
             ProviderManifest {
                 agent_id: "agent-beta".into(),
@@ -218,6 +220,8 @@ pub fn dashboard(sessions: Vec<SessionSnapshot>) -> DashboardState {
                 supports_send_message: true,
                 supports_start_session: true,
                 supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
             },
         ],
         links: Vec::new(),
@@ -478,6 +482,8 @@ impl AgentAdapter for StubAdapter {
             supports_send_message: false,
             supports_start_session: false,
             supports_resume_session: false,
+            supports_restart_session: false,
+            supports_model_selection: false,
         }
     }
 

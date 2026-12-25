@@ -36,12 +36,13 @@ mod tests;
 
 use async_trait::async_trait;
 use panoptes_dash_core::adapter::{AdapterResult, AgentAdapter, PollContext};
-use panoptes_dash_core::error::{SendError, StartSessionError};
+use panoptes_dash_core::error::{SendError, SetModelError, StartSessionError};
 use panoptes_dash_core::provider_support::run_blocking;
 use panoptes_dash_core::terminal::SanitizedMessage;
 use panoptes_dash_protocol::{
-    PROTOCOL_VERSION, ProviderManifest, ResumeSessionResult, SendMessageResult,
-    SessionConversation, SessionLink, SessionSnapshot, StartSessionParams, StartSessionResult,
+    ModelOption, PROTOCOL_VERSION, ProviderManifest, RestartSessionResult, ResumeSessionResult,
+    SendMessageResult, SessionConversation, SessionLink, SessionSnapshot, SetModelResult,
+    StartSessionParams, StartSessionResult,
 };
 use state::{ClaudeEnv, ClaudeState};
 use std::path::PathBuf;
@@ -94,6 +95,8 @@ impl AgentAdapter for ClaudeAdapter {
             supports_send_message: true,
             supports_start_session: true,
             supports_resume_session: true,
+            supports_restart_session: true,
+            supports_model_selection: true,
         }
     }
 
@@ -162,12 +165,50 @@ impl AgentAdapter for ClaudeAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
+        model: Option<&str>,
     ) -> AdapterResult<ResumeSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
+        let model = model.map(str::to_string);
         run_blocking(AGENT_DISPLAY_NAME, "resume", move || {
-            state.resume_session(&session)
+            state.resume_session(&session, model.as_deref())
         })
         .await
+    }
+
+    async fn restart_session(
+        &self,
+        session: &SessionSnapshot,
+        model: Option<&str>,
+    ) -> AdapterResult<RestartSessionResult> {
+        let state = Arc::clone(&self.state);
+        let session = session.clone();
+        let model = model.map(str::to_string);
+        run_blocking(AGENT_DISPLAY_NAME, "restart", move || {
+            state.restart_session(&session, model.as_deref())
+        })
+        .await
+    }
+
+    async fn list_models(&self) -> AdapterResult<Vec<ModelOption>> {
+        let state = Arc::clone(&self.state);
+        run_blocking(AGENT_DISPLAY_NAME, "list models", move || {
+            Ok(state.list_models())
+        })
+        .await
+    }
+
+    async fn set_model(
+        &self,
+        session: &SessionSnapshot,
+        model: &str,
+    ) -> AdapterResult<SetModelResult> {
+        let state = Arc::clone(&self.state);
+        let session = session.clone();
+        let model = model.to_string();
+        let res = tokio::task::spawn_blocking(move || state.set_model(&session, &model))
+            .await
+            .map_err(|err| SetModelError::Failed(format!("set_model task failed: {err}")))?;
+        Ok(res?)
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::bootstrap::{EngineTask, Runtime};
 use crate::cli::GlobalArgs;
+use crate::group_summaries::GroupSummaryStore;
 use crate::tab_groups::TabGroupStore;
 use crate::tui;
 use anyhow::Result;
@@ -18,6 +19,10 @@ pub async fn run(mut runtime: Runtime, global: &GlobalArgs) -> Result<()> {
     runtime
         .warnings
         .extend(group_warning.map(|err| err.to_string()));
+    let (group_summaries, summary_warnings) = GroupSummaryStore::load_default();
+    runtime
+        .warnings
+        .extend(summary_warnings.into_iter().map(|err| err.to_string()));
     for warning in &runtime.warnings {
         warn!("{warning}");
     }
@@ -34,6 +39,7 @@ pub async fn run(mut runtime: Runtime, global: &GlobalArgs) -> Result<()> {
         global.effective_interval_ms(),
         runtime.warnings,
         groups,
+        group_summaries,
     )
     .await;
 

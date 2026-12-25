@@ -47,14 +47,18 @@ pub use process::PluginCommand;
 pub use rpc::{CallError, RpcError, TransportError};
 
 use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, PollContext};
-use crate::error::{ResumeSessionError, SendError, StartSessionError, error_chain};
+use crate::error::{
+    RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
+    error_chain,
+};
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
 use panoptes_dash_protocol::{
-    GetConversationParams, GetConversationResult, ListLinksResult, ListSessionsParams,
-    ListSessionsResult, PluginNotification, ProviderManifest, ResumeSessionParams,
-    ResumeSessionResult, SendMessageParams, SendMessageResult, SessionConversation, SessionLink,
-    SessionSnapshot, StartSessionParams, StartSessionResult, methods,
+    GetConversationParams, GetConversationResult, ListLinksResult, ListModelsResult,
+    ListSessionsParams, ListSessionsResult, ModelOption, PluginNotification, ProviderManifest,
+    RestartSessionParams, RestartSessionResult, ResumeSessionParams, ResumeSessionResult,
+    SendMessageParams, SendMessageResult, SessionConversation, SessionLink, SessionSnapshot,
+    SetModelParams, SetModelResult, StartSessionParams, StartSessionResult, methods,
 };
 use rpc::RpcClient;
 use serde::Serialize;
@@ -207,6 +211,20 @@ impl StdioPluginAdapter {
         }
         .into()
     }
+
+    fn restart_unsupported(&self) -> AdapterError {
+        RestartSessionError::Unsupported {
+            agent_id: self.manifest.agent_id.clone(),
+        }
+        .into()
+    }
+
+    fn model_unsupported(&self) -> AdapterError {
+        SetModelError::Unsupported {
+            agent_id: self.manifest.agent_id.clone(),
+        }
+        .into()
+    }
 }
 
 #[async_trait]
@@ -351,6 +369,7 @@ impl AgentAdapter for StdioPluginAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
+        model: Option<&str>,
     ) -> AdapterResult<ResumeSessionResult> {
         if !self.manifest.supports_resume_session {
             return Err(self.resume_unsupported());
@@ -359,6 +378,7 @@ impl AgentAdapter for StdioPluginAdapter {
             methods::RESUME_SESSION,
             &ResumeSessionParams {
                 session_id: session.session_id.clone(),
+                model: model.map(str::to_string),
             },
         )?;
         let reply = match self
@@ -375,6 +395,78 @@ impl AgentAdapter for StdioPluginAdapter {
             Err(err) => Err(err.into()),
         };
         reply.map_err(|err| ResumeSessionError::Launch(error_chain(&err)).into())
+    }
+
+    async fn restart_session(
+        &self,
+        session: &SessionSnapshot,
+        model: Option<&str>,
+    ) -> AdapterResult<RestartSessionResult> {
+        if !self.manifest.supports_restart_session {
+            return Err(self.restart_unsupported());
+        }
+        let params = Self::encode(
+            methods::RESTART_SESSION,
+            &RestartSessionParams {
+                session_id: session.session_id.clone(),
+                model: model.map(str::to_string),
+            },
+        )?;
+        let reply = match self
+            .rpc
+            .call(
+                methods::RESTART_SESSION,
+                Some(params),
+                self.timeouts.resume_session,
+            )
+            .await
+        {
+            Ok(raw) => self.decode::<RestartSessionResult>(methods::RESTART_SESSION, raw),
+            Err(err) if err.is_method_not_found() => return Err(self.restart_unsupported()),
+            Err(err) => Err(err.into()),
+        };
+        reply.map_err(|err| RestartSessionError::Launch(error_chain(&err)).into())
+    }
+
+    async fn list_models(&self) -> AdapterResult<Vec<ModelOption>> {
+        let reply = self
+            .rpc
+            .call(methods::LIST_MODELS, None, self.timeouts.conversation)
+            .await;
+        match reply {
+            Ok(raw) => Ok(self
+                .decode::<ListModelsResult>(methods::LIST_MODELS, raw)?
+                .models),
+            Err(err) if err.is_method_not_found() => Ok(Vec::new()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    async fn set_model(
+        &self,
+        session: &SessionSnapshot,
+        model: &str,
+    ) -> AdapterResult<SetModelResult> {
+        if !self.manifest.supports_model_selection {
+            return Err(self.model_unsupported());
+        }
+        let params = Self::encode(
+            methods::SET_MODEL,
+            &SetModelParams {
+                session_id: session.session_id.clone(),
+                model: model.to_string(),
+            },
+        )?;
+        let reply = match self
+            .rpc
+            .call(methods::SET_MODEL, Some(params), self.timeouts.send)
+            .await
+        {
+            Ok(raw) => self.decode::<SetModelResult>(methods::SET_MODEL, raw),
+            Err(err) if err.is_method_not_found() => return Err(self.model_unsupported()),
+            Err(err) => Err(err.into()),
+        };
+        reply.map_err(|err| SetModelError::Failed(error_chain(&err)).into())
     }
 
     async fn shutdown(&self) {

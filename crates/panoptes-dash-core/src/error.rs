@@ -6,6 +6,8 @@
 //! - [`SendError`]: why a message was not delivered to a session.
 //! - [`StartSessionError`]: why a new session could not be started for a provider.
 //! - [`ResumeSessionError`]: why a closed session could not be resumed.
+//! - [`RestartSessionError`]: why a session could not be restarted.
+//! - [`SetModelError`]: why a session's model could not be changed.
 //! - [`AdapterError`]: why an [`AgentAdapter`](crate::adapter::AgentAdapter) call failed.
 //! - [`PluginHostError`](crate::plugin_host::PluginHostError): why a stdio plugin did not
 //!   start.
@@ -59,6 +61,9 @@ pub enum StartSessionError {
     /// The initial prompt is invalid (e.g. too long) after sanitizing.
     #[error("invalid prompt: {0}")]
     InvalidPrompt(String),
+    /// The requested model identifier is invalid.
+    #[error("invalid model: {0}")]
+    InvalidModel(String),
     /// No registered provider for `agent_id` supports starting new sessions.
     #[error("provider '{agent_id}' does not support starting sessions")]
     Unsupported {
@@ -90,9 +95,116 @@ pub enum ResumeSessionError {
     /// no longer exists).
     #[error("session cannot be resumed: {0}")]
     NotResumable(String),
+    /// The requested model identifier is invalid.
+    #[error("invalid model: {0}")]
+    InvalidModel(String),
     /// Reopening the session was attempted and failed.
     #[error("resume failed: {0}")]
     Launch(String),
+}
+
+/// Why a session could not be restarted.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum RestartSessionError {
+    /// No session with that endpoint is known to the dashboard.
+    #[error("session not found")]
+    NotFound,
+    /// The session's provider cannot restart sessions.
+    #[error("provider '{agent_id}' does not support restarting sessions")]
+    Unsupported {
+        /// The provider that was asked to restart the session.
+        agent_id: String,
+    },
+    /// The session is blocked on an interactive prompt; resolve it before restarting.
+    #[error("session is waiting for input ({detail}); switch to its terminal first")]
+    WaitingForInput {
+        /// What the session is waiting on, e.g. `"permission prompt"`.
+        detail: String,
+    },
+    /// The provider can restart sessions, but not this one (for example, an IDE session).
+    #[error("session cannot be restarted: {0}")]
+    NotRestartable(String),
+    /// The requested model identifier is invalid.
+    #[error("invalid model: {0}")]
+    InvalidModel(String),
+    /// Stopping the running process failed or timed out.
+    #[error("failed to stop running session: {0}")]
+    StopFailed(String),
+    /// Reopening the session after stopping failed.
+    #[error("restart launch failed: {0}")]
+    Launch(String),
+}
+
+impl From<ResumeSessionError> for RestartSessionError {
+    fn from(err: ResumeSessionError) -> Self {
+        match err {
+            ResumeSessionError::NotFound => Self::NotFound,
+            ResumeSessionError::StillOpen => {
+                Self::StopFailed("session process is still running".into())
+            }
+            ResumeSessionError::Unsupported { agent_id } => Self::Unsupported { agent_id },
+            ResumeSessionError::NotResumable(reason) => Self::NotRestartable(reason),
+            ResumeSessionError::InvalidModel(reason) => Self::InvalidModel(reason),
+            ResumeSessionError::Launch(reason) => Self::Launch(reason),
+        }
+    }
+}
+
+impl From<StartSessionError> for RestartSessionError {
+    fn from(err: StartSessionError) -> Self {
+        match err {
+            StartSessionError::InvalidCwd(reason) => {
+                Self::NotRestartable(format!("invalid working directory: {reason}"))
+            }
+            StartSessionError::InvalidModel(reason) => Self::InvalidModel(reason),
+            StartSessionError::Launch(reason) => Self::Launch(reason),
+            other => Self::Launch(other.to_string()),
+        }
+    }
+}
+
+/// Why a session's model could not be changed.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum SetModelError {
+    /// No session with that endpoint is known to the dashboard.
+    #[error("session not found")]
+    NotFound,
+    /// The session has ended; resume or restart it with `--model` instead.
+    #[error("session is closed")]
+    Closed,
+    /// The session is blocked on an interactive prompt; typing into it could answer the prompt.
+    #[error("session is waiting for input ({detail}); switch to its terminal first")]
+    WaitingForInput {
+        /// What the session is waiting on, e.g. `"permission prompt"`.
+        detail: String,
+    },
+    /// The requested model identifier is invalid.
+    #[error("invalid model: {0}")]
+    InvalidModel(String),
+    /// The session's provider cannot change models on live sessions.
+    #[error("provider '{agent_id}' does not support selecting models")]
+    Unsupported {
+        /// The provider that was asked to change the model.
+        agent_id: String,
+    },
+    /// Changing the model was attempted and failed.
+    #[error("model change failed: {0}")]
+    Failed(String),
+}
+
+impl From<SendError> for SetModelError {
+    fn from(err: SendError) -> Self {
+        match err {
+            SendError::NotFound => Self::NotFound,
+            SendError::Closed => Self::Closed,
+            SendError::WaitingForInput { detail } => Self::WaitingForInput { detail },
+            SendError::InvalidMessage(reason) => Self::InvalidModel(reason),
+            SendError::Unsupported { agent_id } => Self::Unsupported { agent_id },
+            SendError::Delivery(reason) => Self::Failed(reason),
+        }
+    }
 }
 
 impl From<StartSessionError> for ResumeSessionError {
@@ -122,6 +234,12 @@ pub enum AdapterError {
     /// Resuming a closed session was refused or failed.
     #[error(transparent)]
     ResumeSession(#[from] ResumeSessionError),
+    /// Restarting a session was refused or failed.
+    #[error(transparent)]
+    RestartSession(#[from] RestartSessionError),
+    /// Changing a session's model was refused or failed.
+    #[error(transparent)]
+    SetModel(#[from] SetModelError),
     /// A JSON-RPC call to a stdio plugin failed: the plugin answered with an error, or no
     /// usable answer arrived.
     #[error(transparent)]

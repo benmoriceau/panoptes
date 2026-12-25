@@ -11,8 +11,9 @@ use super::widgets::footer::Footer;
 use super::widgets::header::HeaderBar;
 use super::widgets::modals::{
     AssignTabGroupModal, ConfirmDeleteModal, ConfirmDeleteTabGroupModal, NewSessionModal,
-    NewTabGroupModal,
+    NewTabGroupModal, RestartSessionModal, SelectModelModal,
 };
+use super::widgets::summary_bar::SummaryBar;
 use super::widgets::tab_bar::TabBar;
 use super::widgets::tile_grid::TileGrid;
 use crate::format::ClockZone;
@@ -67,6 +68,18 @@ impl Widget for DashboardScreen<'_> {
             theme,
         }
         .render(screen.tabs, buf);
+
+        if screen.summary.height > 0 {
+            SummaryBar {
+                active_tab: &app.active_tab,
+                tab_groups: &app.tab_groups,
+                summaries: &app.group_summaries,
+                sessions: &state.sessions,
+                now_ms,
+                theme,
+            }
+            .render(screen.summary, buf);
+        }
 
         if frame.visible.is_empty() && !frame.has_new_session {
             EmptyState {
@@ -156,6 +169,16 @@ impl Widget for DashboardScreen<'_> {
                 theme,
             }
             .render(area, buf),
+            Modal::RestartSession(dialog) => RestartSessionModal {
+                state: dialog,
+                theme,
+            }
+            .render(area, buf),
+            Modal::SelectModel(dialog) => SelectModelModal {
+                state: dialog,
+                theme,
+            }
+            .render(area, buf),
         }
     }
 }
@@ -210,8 +233,10 @@ mod tests {
                 "$5.46",
                 "Est: $22.1",
                 "s: Switch",
-                "d: Delete",
-                "o: Sort",
+                "R: Restart",
+                "M: Model",
+                "x: Delete",
+                "f: Filter",
             ],
         );
     }
@@ -520,7 +545,7 @@ mod tests {
     #[test]
     fn new_group_dialog_shows_validation_errors() {
         let mut app = app();
-        let mut dialog = NewTabGroupState::new(None);
+        let mut dialog = NewTabGroupState::new(None, Vec::new(), None);
         dialog.editor.insert_str("All");
         dialog.error = Some(app.tab_groups.create_group("All").unwrap_err().to_string());
         app.modal = Modal::NewTabGroup(dialog);

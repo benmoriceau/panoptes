@@ -1,0 +1,7 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/summary_bar.rs
+expression: rendered
+---
+╭ Summary ─────────────────────────────────────────────────────────────────────────────────────────╮
+│ This feature is not available because no orchestrator is present.                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯

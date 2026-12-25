@@ -558,6 +558,7 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
         .start_session(&panoptes_dash_protocol::StartSessionParams {
             cwd: Some(home.path().display().to_string()),
             prompt: Some("Audit tests".into()),
+            model: Some("opus".into()),
         })
         .await
         .unwrap();
@@ -569,6 +570,7 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
         .start_session(&panoptes_dash_protocol::StartSessionParams {
             cwd: Some(home.path().display().to_string()),
             prompt: Some("-p not-a-flag".into()),
+            model: None,
         })
         .await
         .unwrap();
@@ -578,6 +580,7 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
         .start_session(&panoptes_dash_protocol::StartSessionParams {
             cwd: Some(home.path().display().to_string()),
             prompt: None,
+            model: None,
         })
         .await
         .unwrap();
@@ -585,7 +588,7 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
     let launched = launcher.launched();
     assert_eq!(launched.len(), 3);
     assert_eq!(launched[0].program, "claude");
-    assert_eq!(launched[0].args, ["Audit tests"]);
+    assert_eq!(launched[0].args, ["--model=opus", "Audit tests"]);
     assert_eq!(launched[0].cwd, home.path());
     assert_eq!(launched[1].args, ["--", "-p not-a-flag"]);
     assert!(launched[2].args.is_empty());
@@ -601,6 +604,7 @@ async fn start_session_refuses_nonexistent_directory() {
         .start_session(&panoptes_dash_protocol::StartSessionParams {
             cwd: Some(missing.display().to_string()),
             prompt: None,
+            model: None,
         })
         .await
         .unwrap_err();
@@ -654,7 +658,7 @@ async fn closed_session_is_resumed_with_claude_in_its_project_directory() {
     };
     let res = engine
         .conversation_service()
-        .resume_session(&endpoint)
+        .resume_session(&endpoint, None)
         .await
         .unwrap();
 
@@ -678,7 +682,7 @@ async fn session_reopened_since_the_last_poll_is_not_resumed_twice() {
     assert_eq!(session.status, SessionStatus::Close);
 
     home.write_pid_file(&PidJson::new(live_pid(), "reopened"));
-    let err = adapter.resume_session(&session).await.unwrap_err();
+    let err = adapter.resume_session(&session, None).await.unwrap_err();
 
     assert!(
         matches!(
@@ -700,7 +704,7 @@ async fn session_whose_project_was_deleted_is_not_resumed_elsewhere() {
     let session = find(&poll(&adapter).await, "orphan").clone();
     fs::remove_dir_all(&project).unwrap();
 
-    let err = adapter.resume_session(&session).await.unwrap_err();
+    let err = adapter.resume_session(&session, None).await.unwrap_err();
 
     assert!(
         matches!(

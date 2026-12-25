@@ -1,17 +1,20 @@
 //! [`App::update`]: applying a user [`Action`].
 
 use super::App;
+use crate::control_plane::{control_plane_prompt, worker_registration_prompt};
 use crate::tui::action::{Action, Effect};
 use crate::tui::layout::navigation::{SpatialDir, move_spatial};
 use crate::tui::layout::scene::{build_scene, grid_columns};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
-    ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteState,
-    ConfirmDeleteTabGroupState, DetailState, Modal, NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS,
-    NewSessionState, NewTabGroupState, PendingAttachment, StatusFilter, endpoint_of, find_session,
-    neighbour_tab, numbered_tab, resumes_on_switch,
+    ActiveTab, AssignTabGroupState, AssignTarget, BulkScope, ComposerState, ConfirmDeleteState,
+    ConfirmDeleteTabGroupState, DetailState, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS,
+    NOTICE_SHORT_MS, NewSessionState, NewTabGroupState, PendingAttachment, RestartSessionState,
+    SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab, numbered_tab,
+    resumes_on_switch,
 };
 use panoptes_dash_core::error::SendError;
+use panoptes_dash_core::provider_support::process::validate_model_name;
 use panoptes_dash_core::terminal::{ensure_sendable, sanitize_message};
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus, StartSessionParams};
 use std::time::Duration;
@@ -55,7 +58,7 @@ impl App {
                 }
             }
             Action::ConfirmDelete => return self.confirm_delete(),
-            Action::OpenNewTabGroup => self.modal = Modal::NewTabGroup(NewTabGroupState::new(None)),
+            Action::OpenNewTabGroup => self.open_new_tab_group(None),
             Action::OpenNewSession => self.open_new_session(),
             Action::SubmitNewSession => return self.submit_new_session(),
             Action::OpenAssignTabGroup => self.open_assign_picker(),
@@ -64,7 +67,7 @@ impl App {
             Action::NewTabGroupForTarget => {
                 if let Modal::AssignTabGroup(picker) = &self.modal {
                     let target = picker.target.clone();
-                    self.modal = Modal::NewTabGroup(NewTabGroupState::new(Some(target)));
+                    self.open_new_tab_group(Some(target));
                 }
             }
             Action::AssignTabGroup(group) => return self.assign_tab_group(group.as_deref()),
@@ -79,6 +82,10 @@ impl App {
                 }
             }
             Action::SubmitMessage => return self.submit_message(),
+            Action::OpenRestartSession => return self.open_restart_session(),
+            Action::SubmitRestartSession => return self.submit_restart_session(),
+            Action::OpenSelectModel => return self.open_select_model(),
+            Action::SubmitSelectModel => return self.submit_select_model(),
         }
         Vec::new()
     }
@@ -139,8 +146,29 @@ impl App {
         effects
     }
 
+    /// Default working directory for launching a new session: the selected session's cwd, or
+    /// the directory the dashboard was launched from.
+    fn default_launch_cwd(&self) -> Option<String> {
+        self.selected_session()
+            .and_then(|s| s.cwd)
+            .or_else(|| self.info.default_cwd.clone())
+    }
+
+    /// Opens the "new tab group" dialog, pre-filling launchable providers and working directory
+    /// for its optional control-plane session.
+    fn open_new_tab_group(&mut self, assign_on_create: Option<AssignTarget>) {
+        let providers = self.launchable_providers();
+        let default_cwd = self.default_launch_cwd();
+        self.modal = Modal::NewTabGroup(NewTabGroupState::new(
+            assign_on_create,
+            providers,
+            default_cwd.as_deref(),
+        ));
+    }
+
     /// Opens the "start new session" dialog, pre-filling the folder from the selected session
-    /// or the dashboard's launch directory, and capturing the active group tab if any.
+    /// or the dashboard's launch directory, and capturing the active group tab (and its control
+    /// plane, if any).
     fn open_new_session(&mut self) {
         let providers = self.launchable_providers();
         if providers.is_empty() {
@@ -150,18 +178,19 @@ impl App {
             );
             return;
         }
-        let default_cwd = self
-            .selected_session()
-            .and_then(|s| s.cwd)
-            .or_else(|| self.info.default_cwd.clone());
+        let default_cwd = self.default_launch_cwd();
         let target_group = match &self.active_tab {
             ActiveTab::TabGroup(name) => Some(name.clone()),
             ActiveTab::All | ActiveTab::Ungrouped => None,
         };
+        let control_plane = target_group
+            .as_deref()
+            .and_then(|group| self.tab_groups.control_plane_for(group).cloned());
         self.modal = Modal::NewSession(NewSessionState::new(
             providers,
             default_cwd.as_deref(),
             target_group,
+            control_plane,
         ));
     }
 
@@ -182,9 +211,26 @@ impl App {
             }
             dir => Some(dir.to_string()),
         };
-        let prompt = match dialog.prompt.text() {
-            raw if raw.trim().is_empty() => None,
-            raw => match sanitize_message(raw) {
+        let live_control_plane = dialog
+            .target_group
+            .as_deref()
+            .and_then(|group| self.tab_groups.control_plane_for(group).cloned());
+        let raw_user_prompt = dialog.prompt.text();
+        let combined_prompt = match (&dialog.target_group, &live_control_plane) {
+            (Some(group), Some(cp)) => {
+                Some(worker_registration_prompt(group, cp, Some(raw_user_prompt)))
+            }
+            _ => {
+                if raw_user_prompt.trim().is_empty() {
+                    None
+                } else {
+                    Some(raw_user_prompt.to_string())
+                }
+            }
+        };
+        let prompt = match combined_prompt {
+            None => None,
+            Some(raw) => match sanitize_message(&raw) {
                 Ok(clean) => Some(clean.into_string()),
                 Err(err) => {
                     dialog.error = Some(err.to_string());
@@ -211,6 +257,7 @@ impl App {
                 cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
                 known,
                 created_ms: self.now_ms,
+                is_control_plane: false,
             });
         }
         self.modal = Modal::None;
@@ -219,7 +266,11 @@ impl App {
             ticket,
             agent_id,
             display_name,
-            params: StartSessionParams { cwd, prompt },
+            params: StartSessionParams {
+                cwd,
+                prompt,
+                model: None,
+            },
         }]
     }
 
@@ -358,12 +409,30 @@ impl App {
         });
     }
 
-    /// Creates the tab group named in the dialog (assigning the dialog's tile to it), or shows
-    /// why the name is refused.
+    /// Creates the tab group named in the dialog (assigning the dialog's tile and/or launching a
+    /// control-plane session if requested), or shows why the input is refused.
     fn submit_new_tab_group(&mut self) -> Vec<Effect> {
         let Modal::NewTabGroup(dialog) = &mut self.modal else {
             return Vec::new();
         };
+        let control_plane_launch = if dialog.start_control_plane {
+            let Some(provider) = dialog.provider().cloned() else {
+                dialog.error = Some("No provider selected".into());
+                return Vec::new();
+            };
+            let cwd = match dialog.cwd.text().trim() {
+                "" => None,
+                dir if dir.chars().any(char::is_control) => {
+                    dialog.error = Some("Folder must not contain control characters".into());
+                    return Vec::new();
+                }
+                dir => Some(dir.to_string()),
+            };
+            Some((provider, cwd))
+        } else {
+            None
+        };
+
         let created = match self.tab_groups.create_group(dialog.editor.text()) {
             Ok(created) => created,
             Err(err) => {
@@ -373,26 +442,83 @@ impl App {
         };
         let assign = dialog.assign_on_create.take();
         self.modal = Modal::None;
-        match assign {
-            Some(target) => {
-                match self.tab_groups.assign_session(
-                    &target.agent_id,
-                    &target.session_id,
-                    Some(&created),
-                ) {
-                    Ok(()) => self.inform(
-                        format!(
-                            "Created group '{created}' and assigned {}",
-                            target.peer_label
-                        ),
-                        NOTICE_MS,
-                    ),
-                    Err(err) => self.warn(format!("Assign failed: {err}"), NOTICE_MS),
-                }
+
+        let mut assigned_label = None;
+        let mut assign_error = None;
+        if let Some(target) = assign {
+            match self.tab_groups.assign_session(
+                &target.agent_id,
+                &target.session_id,
+                Some(&created),
+            ) {
+                Ok(()) => assigned_label = Some(target.peer_label),
+                Err(err) => assign_error = Some(err),
             }
-            None => self.inform(format!("Created group '{created}'"), NOTICE_MS),
         }
-        vec![self.save_tab_groups()]
+
+        let mut effects = vec![self.save_tab_groups()];
+
+        if let Some((provider, cwd)) = control_plane_launch {
+            let display_name = provider.display_name;
+            let agent_id = provider.agent_id;
+            let ticket = self.take_launch_ticket();
+            let known = self
+                .state
+                .sessions
+                .iter()
+                .filter(|s| s.agent_id == agent_id)
+                .map(|s| s.session_id.clone())
+                .collect();
+            self.pending_attachments.push(PendingAttachment {
+                ticket,
+                agent_id: agent_id.clone(),
+                group: created.clone(),
+                cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
+                known,
+                created_ms: self.now_ms,
+                is_control_plane: true,
+            });
+            let prompt = control_plane_prompt(&created);
+            effects.push(Effect::StartSession {
+                ticket,
+                agent_id,
+                display_name: display_name.clone(),
+                params: StartSessionParams {
+                    cwd,
+                    prompt: Some(prompt),
+                    model: None,
+                },
+            });
+            if let Some(err) = assign_error {
+                self.warn(
+                    format!("Assign failed: {err}; starting {display_name} control plane…"),
+                    NOTICE_LONG_MS,
+                );
+            } else if let Some(peer_label) = assigned_label {
+                self.inform(
+                    format!(
+                        "Created group '{created}', assigned {peer_label}, starting {display_name} control plane…"
+                    ),
+                    NOTICE_LONG_MS,
+                );
+            } else {
+                self.inform(
+                    format!("Created group '{created}' and starting {display_name} control plane…"),
+                    NOTICE_LONG_MS,
+                );
+            }
+        } else if let Some(err) = assign_error {
+            self.warn(format!("Assign failed: {err}"), NOTICE_MS);
+        } else if let Some(peer_label) = assigned_label {
+            self.inform(
+                format!("Created group '{created}' and assigned {peer_label}"),
+                NOTICE_MS,
+            );
+        } else {
+            self.inform(format!("Created group '{created}'"), NOTICE_MS);
+        }
+
+        effects
     }
 
     /// Assigns the picker's tile to `group` (or unassigns it) and closes the picker.
@@ -441,7 +567,15 @@ impl App {
                     format!("Deleted group '{name}' ({unassigned} unassigned)")
                 };
                 self.inform(text, NOTICE_MS);
-                vec![self.save_tab_groups()]
+                self.group_summaries.remove_in_memory(name);
+                let mut effects = vec![self.save_tab_groups()];
+                if let Some(dir) = self.group_summaries.persist_dir() {
+                    effects.push(Effect::DeleteGroupSummary {
+                        dir: dir.to_path_buf(),
+                        group: name.to_string(),
+                    });
+                }
+                effects
             }
             Err(err) => {
                 self.warn(format!("Delete group failed: {err}"), NOTICE_MS);
@@ -489,12 +623,265 @@ impl App {
                     format!("Deleted group '{name}' ({unassigned} moved to Ungrouped)")
                 };
                 self.inform(text, NOTICE_MS);
-                vec![self.save_tab_groups()]
+                self.group_summaries.remove_in_memory(&name);
+                let mut effects = vec![self.save_tab_groups()];
+                if let Some(dir) = self.group_summaries.persist_dir() {
+                    effects.push(Effect::DeleteGroupSummary {
+                        dir: dir.to_path_buf(),
+                        group: name,
+                    });
+                }
+                effects
             }
             Err(err) => {
                 self.warn(format!("Delete group failed: {err}"), NOTICE_MS);
                 Vec::new()
             }
         }
+    }
+
+    fn active_session_for_modal(&self) -> Option<SessionSnapshot> {
+        if let Some(detail) = self.modal.detail() {
+            return find_session(&self.state, &detail.target)
+                .cloned()
+                .or_else(|| Some(detail.last_seen.clone()));
+        }
+        self.selected_session()
+    }
+
+    fn active_tab_label(&self) -> String {
+        match &self.active_tab {
+            ActiveTab::All => "All".to_string(),
+            ActiveTab::Ungrouped => "Ungrouped".to_string(),
+            ActiveTab::TabGroup(name) => name.clone(),
+        }
+    }
+
+    fn restart_capable(&self, agent_id: &str) -> bool {
+        self.state
+            .providers
+            .iter()
+            .any(|p| p.agent_id == agent_id && p.supports_restart_session)
+    }
+
+    fn model_capable(&self, agent_id: &str) -> bool {
+        self.state
+            .providers
+            .iter()
+            .any(|p| p.agent_id == agent_id && p.supports_model_selection)
+    }
+
+    /// Opens the "restart session(s)" dialog and loads the provider's model catalog.
+    fn open_restart_session(&mut self) -> Vec<Effect> {
+        let Some(session) = self.active_session_for_modal() else {
+            self.warn("No session selected to restart", NOTICE_SHORT_MS);
+            return Vec::new();
+        };
+        if !self.restart_capable(&session.agent_id) {
+            self.warn(
+                format!(
+                    "{} does not support restarting sessions",
+                    session.agent_display_name
+                ),
+                NOTICE_MS,
+            );
+            return Vec::new();
+        }
+        let eligible_count = self
+            .visible_sessions()
+            .into_iter()
+            .filter(|s| self.restart_capable(&s.agent_id))
+            .count()
+            .max(1);
+        let agent_id = session.agent_id.clone();
+        let target = AssignTarget {
+            agent_id: session.agent_id.clone(),
+            session_id: session.session_id.clone(),
+            peer_label: short_peer_label(&session),
+        };
+        self.modal = Modal::RestartSession(RestartSessionState::new(
+            target,
+            self.active_tab_label(),
+            eligible_count,
+        ));
+        vec![Effect::LoadModels { agent_id }]
+    }
+
+    /// Executes the restart dialog for either the selected session or all eligible sessions
+    /// in the active tab.
+    fn submit_restart_session(&mut self) -> Vec<Effect> {
+        let Modal::RestartSession(dialog) = &mut self.modal else {
+            return Vec::new();
+        };
+        let model = match dialog.chosen_model() {
+            Some(raw) => match validate_model_name(&raw) {
+                Ok(clean) => Some(clean),
+                Err(err) => {
+                    dialog.error = Some(err);
+                    return Vec::new();
+                }
+            },
+            None => None,
+        };
+        let scope = dialog.scope;
+        let target = dialog.target.clone();
+        self.modal = Modal::None;
+
+        let targets: Vec<(SessionEndpoint, String)> = match scope {
+            BulkScope::Selected => vec![(
+                SessionEndpoint {
+                    agent_id: target.agent_id,
+                    session_id: target.session_id,
+                },
+                target.peer_label,
+            )],
+            BulkScope::AllInTab => self
+                .visible_sessions()
+                .into_iter()
+                .filter(|s| self.restart_capable(&s.agent_id))
+                .map(|s| {
+                    let label = short_peer_label(&s);
+                    (endpoint_of(&s), label)
+                })
+                .collect(),
+        };
+        if targets.is_empty() {
+            self.warn("No eligible sessions to restart", NOTICE_MS);
+            return Vec::new();
+        }
+        let msg = if targets.len() == 1 {
+            format!("Restarting {}…", targets[0].1)
+        } else {
+            format!("Restarting {} sessions…", targets.len())
+        };
+        self.inform(msg, NOTICE_LONG_MS);
+        targets
+            .into_iter()
+            .map(|(target, label)| Effect::RestartSession {
+                target,
+                label,
+                model: model.clone(),
+            })
+            .collect()
+    }
+
+    /// Opens the "select model" dialog and loads the provider's model catalog.
+    fn open_select_model(&mut self) -> Vec<Effect> {
+        let Some(session) = self.active_session_for_modal() else {
+            self.warn("No session selected", NOTICE_SHORT_MS);
+            return Vec::new();
+        };
+        let can_live = self.model_capable(&session.agent_id);
+        let can_restart = self.restart_capable(&session.agent_id);
+        if !can_live && !can_restart {
+            self.warn(
+                format!(
+                    "{} does not support selecting models",
+                    session.agent_display_name
+                ),
+                NOTICE_MS,
+            );
+            return Vec::new();
+        }
+        let default_mode = if session.status.is_open() && can_live {
+            ModelApplyMode::Live
+        } else {
+            ModelApplyMode::Restart
+        };
+        let eligible_count = self
+            .visible_sessions()
+            .into_iter()
+            .filter(|s| self.model_capable(&s.agent_id) || self.restart_capable(&s.agent_id))
+            .count()
+            .max(1);
+        let agent_id = session.agent_id.clone();
+        let current_model = session.usage.as_ref().and_then(|u| u.model.clone());
+        let target = AssignTarget {
+            agent_id: session.agent_id.clone(),
+            session_id: session.session_id.clone(),
+            peer_label: short_peer_label(&session),
+        };
+        self.modal = Modal::SelectModel(SelectModelState::new(
+            target,
+            current_model,
+            self.active_tab_label(),
+            eligible_count,
+            default_mode,
+        ));
+        vec![Effect::LoadModels { agent_id }]
+    }
+
+    /// Applies the chosen model (either live via `/model` or by restarting with `--model`) to
+    /// the selected session or all eligible sessions in the active tab.
+    fn submit_select_model(&mut self) -> Vec<Effect> {
+        let Modal::SelectModel(dialog) = &mut self.modal else {
+            return Vec::new();
+        };
+        let Some(raw_model) = dialog.chosen_model() else {
+            dialog.error = Some("Pick a model or type a model id".into());
+            return Vec::new();
+        };
+        let model = match validate_model_name(&raw_model) {
+            Ok(clean) => clean,
+            Err(err) => {
+                dialog.error = Some(err);
+                return Vec::new();
+            }
+        };
+        let scope = dialog.scope;
+        let mode = dialog.mode;
+        let target = dialog.target.clone();
+        self.modal = Modal::None;
+
+        let targets: Vec<(SessionEndpoint, String)> = match scope {
+            BulkScope::Selected => vec![(
+                SessionEndpoint {
+                    agent_id: target.agent_id,
+                    session_id: target.session_id,
+                },
+                target.peer_label,
+            )],
+            BulkScope::AllInTab => self
+                .visible_sessions()
+                .into_iter()
+                .filter(|s| match mode {
+                    ModelApplyMode::Live => s.status.is_open() && self.model_capable(&s.agent_id),
+                    ModelApplyMode::Restart => self.restart_capable(&s.agent_id),
+                })
+                .map(|s| {
+                    let label = short_peer_label(&s);
+                    (endpoint_of(&s), label)
+                })
+                .collect(),
+        };
+        if targets.is_empty() {
+            self.warn("No eligible sessions for model switch", NOTICE_MS);
+            return Vec::new();
+        }
+        let action_verb = match mode {
+            ModelApplyMode::Live => "Switching model to",
+            ModelApplyMode::Restart => "Restarting with model",
+        };
+        let msg = if targets.len() == 1 {
+            format!("{action_verb} {model} on {}…", targets[0].1)
+        } else {
+            format!("{action_verb} {model} on {} sessions…", targets.len())
+        };
+        self.inform(msg, NOTICE_LONG_MS);
+        targets
+            .into_iter()
+            .map(|(target, label)| match mode {
+                ModelApplyMode::Live => Effect::SetModel {
+                    target,
+                    label,
+                    model: model.clone(),
+                },
+                ModelApplyMode::Restart => Effect::RestartSession {
+                    target,
+                    label,
+                    model: Some(model.clone()),
+                },
+            })
+            .collect()
     }
 }

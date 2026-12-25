@@ -276,6 +276,7 @@ async fn direct_app_dir_fallback_works_without_sqlite_db() {
             super::state::AntigravityEnv {
                 deliver: Box::new(|_, _| unreachable!()),
                 launch: Box::new(|_| unreachable!()),
+                terminate: Box::new(|_| unreachable!()),
                 runner: Arc::new(FakeRunner::new()),
                 clock: Arc::new(panoptes_dash_core::clock::FixedClock(NOW_MS)),
             },
@@ -1213,6 +1214,7 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
         .start_session(&panoptes_dash_protocol::StartSessionParams {
             cwd: Some(home.path().display().to_string()),
             prompt: Some("Refactor parser".into()),
+            model: Some("gemini-4-neon-high".into()),
         })
         .await
         .unwrap();
@@ -1223,6 +1225,7 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
         .start_session(&panoptes_dash_protocol::StartSessionParams {
             cwd: Some(home.path().display().to_string()),
             prompt: None,
+            model: None,
         })
         .await
         .unwrap();
@@ -1232,7 +1235,11 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
     assert_eq!(launched[0].program, "agy");
     assert_eq!(
         launched[0].args,
-        ["--prompt-interactive", "Refactor parser"]
+        [
+            "--model=gemini-4-neon-high",
+            "--prompt-interactive",
+            "Refactor parser"
+        ]
     );
     assert_eq!(launched[0].cwd, home.path());
     assert_eq!(launched[1].program, "agy");
@@ -1249,6 +1256,7 @@ async fn start_session_refuses_nonexistent_directory() {
         .start_session(&panoptes_dash_protocol::StartSessionParams {
             cwd: Some(missing.display().to_string()),
             prompt: None,
+            model: None,
         })
         .await
         .unwrap_err();
@@ -1306,7 +1314,7 @@ async fn closed_cli_conversation_is_resumed_with_agy_in_its_workspace() {
     };
     let res = engine
         .conversation_service()
-        .resume_session(&endpoint)
+        .resume_session(&endpoint, None)
         .await
         .unwrap();
 
@@ -1330,7 +1338,7 @@ async fn conversation_reopened_since_the_last_poll_is_not_resumed_twice() {
     assert_eq!(session.status, SessionStatus::Close);
 
     let _lock = home.hold_lock("antigravity-cli", "reopened");
-    let err = adapter.resume_session(&session).await.unwrap_err();
+    let err = adapter.resume_session(&session, None).await.unwrap_err();
 
     assert!(matches!(
         err,
@@ -1348,7 +1356,7 @@ async fn conversation_whose_workspace_was_deleted_is_not_resumed_elsewhere() {
     let session = find(&adapter.poll_sessions(&RECENT).await.unwrap(), "orphan").clone();
     fs::remove_dir(&workspace).unwrap();
 
-    let err = adapter.resume_session(&session).await.unwrap_err();
+    let err = adapter.resume_session(&session, None).await.unwrap_err();
 
     assert!(
         matches!(
@@ -1379,7 +1387,7 @@ async fn closed_ide_conversation_is_not_resumed_with_agy() {
     let session = find(&adapter.poll_sessions(&RECENT).await.unwrap(), "ide-chat").clone();
     assert_eq!(session.agent_display_name, "Antigravity IDE");
 
-    let err = adapter.resume_session(&session).await.unwrap_err();
+    let err = adapter.resume_session(&session, None).await.unwrap_err();
 
     assert!(matches!(
         err,
@@ -1494,7 +1502,7 @@ async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resum
     assert!(delivered.take().is_empty());
 
     // Resuming a live subagent without its own CLI lock must also be refused.
-    let resume_err = adapter.resume_session(child).await.unwrap_err();
+    let resume_err = adapter.resume_session(child, None).await.unwrap_err();
     assert!(
         matches!(
             resume_err,
@@ -1502,4 +1510,26 @@ async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resum
         ),
         "{resume_err:?}"
     );
+}
+
+#[tokio::test]
+async fn list_models_parses_agy_models_output() {
+    let home = AntigravityHome::new();
+    let runner = FakeRunner::new().on_prefix(
+        &["agy", "models"],
+        CommandOutput::ok(
+            "Fetching available models...\n\
+             gemini-4-neon-high\tGemini Neon (High)\n\
+             claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n",
+        ),
+    );
+    let (adapter, _) = home.launching_adapter_with(runner);
+    let models = adapter.list_models().await.unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "gemini-4-neon-high");
+    assert_eq!(
+        models[0].display_name.as_deref(),
+        Some("Gemini Neon (High)")
+    );
+    assert_eq!(models[1].id, "claude-opus-5-5-medium");
 }

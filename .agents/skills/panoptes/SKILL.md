@@ -13,7 +13,7 @@ description: >-
 
 ## Overview
 
-Non-intrusively inspect live coding-agent sessions discovered by built-in providers and attached 3rd-party agent plugins via the `panoptes` CLI (`list` / `show` / `send` / `start` / `resume`). Each command polls once and exits; there is no server to query. Pass `--provider-dir <AGENT_ID>=<DIR>` (repeatable) to override a built-in provider's default state directory.
+Non-intrusively inspect live coding-agent sessions discovered by built-in providers and attached 3rd-party agent plugins via the `panoptes` CLI (`list` / `show` / `send` / `start` / `resume` / `restart` / `model` / `summary`). Each command polls once and exits; there is no server to query. Pass `--provider-dir <AGENT_ID>=<DIR>` (repeatable) to override a built-in provider's default state directory.
 
 ## 1. Locate the Binary
 
@@ -82,11 +82,43 @@ Messages reach only sessions discovered by their own provider (whose manifest se
 
 ```bash
 # Closed session (status "close") of a provider with `supports_resume_session: true`
-"$BIN" resume <session-id-or-prefix>
+"$BIN" resume <session-id-or-prefix> [--model <model>]
 "$BIN" resume <session-id-or-prefix> --json
 ```
 
 The provider reopens the session with its agent CLI's own resume command in a new terminal tab/pane/window (built in: Claude Code sessions, via `claude --resume=<id>` in the directory the session started in; Antigravity CLI conversations, via `agy --conversation=<id>` in the conversation's workspace). `resume` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout) when the session is unknown, ambiguous or still running (`Error: session is still running`; use it directly instead), its provider cannot resume sessions, the session cannot be resumed (e.g. an Antigravity IDE conversation, a Claude Code session whose transcript was deleted, or a workspace that no longer exists), or the launch fails.
+
+### Restart Sessions & Switch Models
+
+```bash
+# Restart a single session (stops live process via SIGTERM, then resumes with optional --model)
+"$BIN" restart <session-id-or-prefix> [--model <model>] [--json]
+
+# Restart all open sessions (optionally filtered by --agent or --group)
+"$BIN" restart --all [--agent <agent_id>] [--group <group>] [--model <model>] [--json]
+
+# List available models for a provider
+"$BIN" model --list <agent_id> [--json]
+
+# Switch model live (/model <model> in terminal) or via restart (--restart)
+"$BIN" model <session-id-or-prefix> --set <model> [--restart] [--json]
+"$BIN" model --all --set <model> [--agent <agent_id>] [--group <group>] [--restart] [--json]
+```
+
+### Persist & Read Control-Plane Group Summaries
+
+```bash
+# Update (persist on disk) the control plane's concise live status for a group (max 160 chars)
+"$BIN" summary set "<group>" "Coordinating 2 workers: auth refactor active, API tests queued" [--json]
+
+# Read the persisted summary for one group (or all groups if omitted)
+"$BIN" summary get ["<group>"] [--json]
+
+# Clear a group's persisted summary
+"$BIN" summary clear "<group>" [--json]
+```
+
+`summary set` requires `<group>` to exist and have a registered control plane; it writes atomically under `<config_dir>/panoptes/summaries/` so the dashboard's `Summary` header updates live and survives restarts.
 
 ### Analyze Context Window, Token Usage, & Cost
 
@@ -105,7 +137,7 @@ For full JSON field definitions and enum values, read [references/schema.md](./r
 
 ## 3. Common Pitfalls
 
-- **Never run bare `panoptes` without a subcommand** from an agent shell tool: bare `panoptes` enters full-screen `ratatui` alternate-screen raw mode and blocks waiting for keyboard input. Always use `list`, `show`, `send`, `start`, or `resume`.
+- **Never run bare `panoptes` without a subcommand** from an agent shell tool: bare `panoptes` enters full-screen `ratatui` alternate-screen raw mode and blocks waiting for keyboard input. Always use `list`, `show`, `send`, `start`, `resume`, `restart`, or `model`.
 - **Exact status strings**: serialized `status` values are lowercase (`"waiting for input"`, `"working"`, `"idle"`, `"close"`).
 - **Prefix ambiguity in `show` / `send` / `resume`**: if a short ID prefix matches multiple sessions, pass more characters of `session_id` (the error lists the matches).
 - **No server**: there is no `serve` subcommand, HTTP API, `--port`, `--no-server`, `--allow-api-send` or `--allow-origin` flag any more; they are usage errors. Use the CLI subcommands.

@@ -473,6 +473,10 @@ pub enum DashboardCommand {
     NewSession,
     /// Focus the terminal running the selected session, or resume it if it is closed.
     SwitchTo,
+    /// Open the restart-session dialog (single or all in tab).
+    RestartSession,
+    /// Open the select-model dialog (single or all in tab).
+    SelectModel,
     /// Remove the selected session from the dashboard (asks first).
     Delete,
     /// Show or hide closed sessions.
@@ -536,15 +540,17 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
             .show_keys(1),
         Binding::new(&[K::ch('g')], C::AssignTabGroup)
             .hint("Grp")
-            .placement(Placement::Both),
+            .placement(Placement::TabBar),
         Binding::new(&[K::ch('n')], C::NewTabGroup)
             .hint("New")
-            .placement(Placement::Both),
+            .placement(Placement::TabBar),
         Binding::new(&[K::ch('D')], C::DeleteTabGroup)
             .hint("Del")
             .placement(Placement::TabBar),
         Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
-        Binding::new(&[K::ch('d')], C::Delete).hint("Delete"),
+        Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
+        Binding::new(&[K::ch('M')], C::SelectModel).hint("Model"),
+        Binding::new(&[K::ch('x')], C::Delete).hint("Delete"),
         Binding::new(&[K::ch('c')], C::ToggleClosed).toggle_hint("Show", "Close"),
         Binding::new(&[K::ch('f')], C::CycleFilter).hint("Filter"),
         Binding::new(&[K::ch('o')], C::ToggleSort).hint("Sort"),
@@ -574,6 +580,10 @@ pub enum DetailCommand {
     ComposeMessage,
     /// Focus the session's terminal.
     SwitchTo,
+    /// Restart the session.
+    RestartSession,
+    /// Select a model for the session.
+    SelectModel,
     /// Close the detail view.
     Close,
 }
@@ -602,6 +612,8 @@ pub static DETAIL: &[Binding<DetailCommand>] = {
             .hint("Message")
             .tone(HintTone::Primary),
         Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
+        Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
+        Binding::new(&[K::ch('M')], C::SelectModel).hint("Model"),
         Binding::new(
             &[K::key(KeyCode::Esc), K::key(KeyCode::Enter), K::ch('q')],
             C::Close,
@@ -750,7 +762,7 @@ pub static ASSIGN_TAB_GROUP: &[Binding<AssignCommand>] = {
         Binding::new(&[K::ch('n')], C::NewTabGroup).hint("New"),
         Binding::new(
             &[
-                K::ch('d'),
+                K::ch('D'),
                 K::key(KeyCode::Delete),
                 K::key(KeyCode::Backspace),
             ],
@@ -766,14 +778,18 @@ pub static ASSIGN_TAB_GROUP: &[Binding<AssignCommand>] = {
     ]
 };
 
-/// Commands of the new-tab-group name input.
+/// Commands of the new-tab-group dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewTabGroupCommand {
-    /// Create the tab group.
+    /// Create the tab group (and optionally start its control plane).
     Create,
+    /// Focus the next field.
+    NextField,
+    /// Focus the previous field.
+    PrevField,
     /// Close the dialog.
     Cancel,
-    /// Edit the name.
+    /// Edit the focused text field (or toggle/cycle the focused control).
     Edit(EditCommand),
 }
 
@@ -786,14 +802,124 @@ pub static NEW_TAB_GROUP: &[Binding<NewTabGroupCommand>] = {
         Binding::new(&[K::key(KeyCode::Enter)], C::Create)
             .hint("Create")
             .tone(HintTone::Primary),
+        Binding::new(
+            &[
+                K::key(KeyCode::Tab).without(KeyModifiers::SHIFT),
+                K::key(KeyCode::Down),
+            ],
+            C::NextField,
+        )
+        .hint("Field")
+        .show_keys(1),
+        Binding::new(
+            &[
+                K::key(KeyCode::BackTab),
+                K::shift(KeyCode::Tab),
+                K::key(KeyCode::Up),
+            ],
+            C::PrevField,
+        ),
         Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
         Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
         Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
         Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
         Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
-        Binding::new(&[K::key(KeyCode::Home)], C::Edit(E::LineStart)),
-        Binding::new(&[K::key(KeyCode::End)], C::Edit(E::LineEnd)),
+        Binding::new(
+            &[K::key(KeyCode::Home), K::ctrl('a')],
+            C::Edit(E::LineStart),
+        ),
+        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
         Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
+        Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
+    ]
+};
+
+/// Commands of the "restart session" / "select model" dialogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelActionCommand {
+    /// Execute the restart or model change.
+    Submit,
+    /// Focus the next field (or cycle scope/mode).
+    NextField,
+    /// Focus the previous field.
+    PrevField,
+    /// Highlight the next model in the list.
+    SelectNext,
+    /// Highlight the previous model in the list.
+    SelectPrev,
+    /// Close the dialog.
+    Cancel,
+    /// Edit the custom model input (or toggle scope/mode when focused).
+    Edit(EditCommand),
+}
+
+/// Restart-session dialog bindings.
+pub static RESTART_SESSION: &[Binding<ModelActionCommand>] = {
+    use EditCommand as E;
+    use KeySpec as K;
+    use ModelActionCommand as C;
+    &[
+        Binding::new(&[K::key(KeyCode::Enter)], C::Submit)
+            .hint("Restart")
+            .tone(HintTone::Primary),
+        Binding::new(
+            &[K::key(KeyCode::Tab).without(KeyModifiers::SHIFT)],
+            C::NextField,
+        )
+        .hint("Field"),
+        Binding::new(
+            &[K::key(KeyCode::BackTab), K::shift(KeyCode::Tab)],
+            C::PrevField,
+        ),
+        Binding::new(&[K::key(KeyCode::Down)], C::SelectNext).hint("Select"),
+        Binding::new(&[K::key(KeyCode::Up)], C::SelectPrev),
+        Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
+        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(
+            &[K::key(KeyCode::Home), K::ctrl('a')],
+            C::Edit(E::LineStart),
+        ),
+        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
+        Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
+    ]
+};
+
+/// Select-model dialog bindings.
+pub static SELECT_MODEL: &[Binding<ModelActionCommand>] = {
+    use EditCommand as E;
+    use KeySpec as K;
+    use ModelActionCommand as C;
+    &[
+        Binding::new(&[K::key(KeyCode::Enter)], C::Submit)
+            .hint("Apply")
+            .tone(HintTone::Primary),
+        Binding::new(
+            &[K::key(KeyCode::Tab).without(KeyModifiers::SHIFT)],
+            C::NextField,
+        )
+        .hint("Field"),
+        Binding::new(
+            &[K::key(KeyCode::BackTab), K::shift(KeyCode::Tab)],
+            C::PrevField,
+        ),
+        Binding::new(&[K::key(KeyCode::Down)], C::SelectNext).hint("Select"),
+        Binding::new(&[K::key(KeyCode::Up)], C::SelectPrev),
+        Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
+        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(
+            &[K::key(KeyCode::Home), K::ctrl('a')],
+            C::Edit(E::LineStart),
+        ),
+        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
+        Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
     ]
 };
 
@@ -993,7 +1119,8 @@ mod tests {
     #[case::arrow_moves(plain(KeyCode::Left), Some(DashboardCommand::MoveLeft))]
     #[case::space_opens(plain(KeyCode::Char(' ')), Some(DashboardCommand::OpenDetail))]
     #[case::i_composes(plain(KeyCode::Char('i')), Some(DashboardCommand::ComposeMessage))]
-    #[case::d_deletes_session(plain(KeyCode::Char('d')), Some(DashboardCommand::Delete))]
+    #[case::x_deletes_session(plain(KeyCode::Char('x')), Some(DashboardCommand::Delete))]
+    #[case::d_is_unbound_on_dashboard(plain(KeyCode::Char('d')), None)]
     #[case::upper_d_deletes_group(
         ev(KeyCode::Char('D'), KeyModifiers::SHIFT),
         Some(DashboardCommand::DeleteTabGroup)
@@ -1054,8 +1181,8 @@ mod tests {
         let footer = render(&hints(DASHBOARD, Placement::Footer, |_| false));
         assert_eq!(
             footer,
-            "q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • \
-             d: Delete • c: Close • f: Filter • o: Sort • +: Start"
+            "q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • \
+             x: Delete • c: Close • f: Filter • o: Sort • +: Start"
         );
     }
 
@@ -1086,7 +1213,7 @@ mod tests {
         assert_eq!(
             detail,
             "jk/↓↑: Scroll • ud: Page • gG: Top/Live-End • t: Tools(on) • i/m: Message • \
-             s: Resume • Esc/Enter/q: Close"
+             s: Resume • R: Restart • M: Model • Esc/Enter/q: Close"
         );
         let detail = render(&hints(DETAIL, Placement::Footer, |_| false));
         assert!(detail.contains("t: Tools(off)") && detail.contains("s: Switch"));
@@ -1109,11 +1236,11 @@ mod tests {
         );
         assert_eq!(
             render(&hints(ASSIGN_TAB_GROUP, Placement::Footer, |_| false)),
-            "jk/↓↑: Select • Enter: Apply • n: New • d: Del • Esc: Cancel"
+            "jk/↓↑: Select • Enter: Apply • n: New • D: Del • Esc: Cancel"
         );
         assert_eq!(
             render(&hints(NEW_TAB_GROUP, Placement::Footer, |_| false)),
-            "Enter: Create • Esc: Cancel"
+            "Enter: Create • Tab: Field • Esc: Cancel"
         );
     }
 

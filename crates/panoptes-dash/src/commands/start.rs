@@ -24,6 +24,7 @@ pub async fn run(runtime: Runtime, args: &StartArgs) -> Result<()> {
     let params = StartSessionParams {
         cwd: args.cwd.as_ref().map(|p| p.display().to_string()),
         prompt: args.prompt.clone(),
+        model: args.model.clone(),
     };
     let answer = runtime
         .engine

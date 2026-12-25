@@ -3,7 +3,9 @@
 mod bootstrap;
 mod cli;
 mod commands;
+mod control_plane;
 mod format;
+mod group_summaries;
 mod tab_groups;
 #[cfg(test)]
 mod test_support;
@@ -28,6 +30,11 @@ async fn main() -> anyhow::Result<()> {
         "panoptes starting"
     );
 
+    if let Some(Command::Summary(args)) = &command {
+        commands::print_warnings(&log_warnings);
+        return commands::summary::run(args);
+    }
+
     let mut runtime = Runtime::start(&global).await;
     if dashboard {
         // The TUI shows (and logs) its startup warnings; stderr is not visible behind it.
@@ -42,6 +49,9 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Send(args)) => commands::send::run(runtime, &args).await,
         Some(Command::Start(args)) => commands::start::run(runtime, &args).await,
         Some(Command::Resume(args)) => commands::resume::run(runtime, &args).await,
+        Some(Command::Restart(args)) => commands::restart::run(runtime, &args).await,
+        Some(Command::Model(args)) => commands::model::run(runtime, &args).await,
+        Some(Command::Summary(_)) => unreachable!("handled before Runtime::start"),
         None => commands::dashboard::run(runtime, &global).await,
     }
 }

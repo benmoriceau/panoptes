@@ -9,12 +9,14 @@
 
 use super::layout::navigation::SpatialDir;
 use super::state::LoadTicket;
+use crate::group_summaries::GroupSummaryStore;
 use crate::tab_groups::TabGroupStore;
 use crossterm::event::{Event, KeyEvent, KeyEventKind};
 use panoptes_dash_protocol::{
-    DashboardState, ResumeSessionResult, SessionConversation, SessionEndpoint, SessionSnapshot,
-    StartSessionParams, StartSessionResult,
+    DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
+    SessionEndpoint, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
 };
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// A user intent, produced by a component's `handle_key`.
@@ -80,6 +82,14 @@ pub enum Action {
     SubmitMessage,
     /// Focus the terminal of this session, or resume it if it is closed.
     SwitchTo(SessionEndpoint),
+    /// Open the restart-session dialog for the selected session (or detail target).
+    OpenRestartSession,
+    /// Execute the restart configured in the restart-session dialog.
+    SubmitRestartSession,
+    /// Open the select-model dialog for the selected session (or detail target).
+    OpenSelectModel,
+    /// Apply the model configured in the select-model dialog.
+    SubmitSelectModel,
 }
 
 /// I/O requested by [`App::update`](super::app::App::update), performed by the event loop.
@@ -126,6 +136,30 @@ pub enum Effect {
         /// Short label for notices.
         label: String,
     },
+    /// Restart a session through its provider (stopping any live process and reopening it,
+    /// optionally with a new model); answers [`AppEvent::SessionRestarted`].
+    RestartSession {
+        /// The session to restart.
+        target: SessionEndpoint,
+        /// Short label for notices.
+        label: String,
+        /// Optional model to pass when reopening.
+        model: Option<String>,
+    },
+    /// Load available models for `agent_id`; answers [`AppEvent::ModelsLoaded`].
+    LoadModels {
+        /// Provider `agent_id`.
+        agent_id: String,
+    },
+    /// Switch the model of a live session; answers [`AppEvent::ModelSet`].
+    SetModel {
+        /// Target session.
+        target: SessionEndpoint,
+        /// Short label for notices.
+        label: String,
+        /// Model id or alias.
+        model: String,
+    },
     /// Launch a new coding-agent session through a provider; answers [`AppEvent::SessionStarted`].
     StartSession {
         /// Launch ticket matching any pending tab-group attachment.
@@ -140,6 +174,15 @@ pub enum Effect {
     /// Write the tab groups to disk; answers [`AppEvent::TabGroupsSaved`] (saves run in order,
     /// and a save is skipped when a newer one is already waiting).
     SaveTabGroups(TabGroupStore),
+    /// Reload persisted group summaries from `dir`; answers [`AppEvent::GroupSummariesLoaded`].
+    ReloadGroupSummaries(PathBuf),
+    /// Remove the persisted summary file for a deleted tab group.
+    DeleteGroupSummary {
+        /// Summaries directory.
+        dir: PathBuf,
+        /// Canonical group name whose summary file should be removed.
+        group: String,
+    },
 }
 
 /// Something that happened: input, a dashboard update, the animation tick, or the result of
@@ -195,6 +238,29 @@ pub enum AppEvent {
         /// The launch outcome, or the error.
         result: Result<ResumeSessionResult, String>,
     },
+    /// [`Effect::RestartSession`] finished.
+    SessionRestarted {
+        /// Short label of the session.
+        label: String,
+        /// The restart outcome, or the error.
+        result: Result<RestartSessionResult, String>,
+    },
+    /// [`Effect::LoadModels`] finished.
+    ModelsLoaded {
+        /// Provider `agent_id`.
+        agent_id: String,
+        /// Available models, or error text.
+        result: Result<Vec<ModelOption>, String>,
+    },
+    /// [`Effect::SetModel`] finished.
+    ModelSet {
+        /// Short label of the session.
+        label: String,
+        /// Selected model id.
+        model: String,
+        /// The outcome, or the error.
+        result: Result<SetModelResult, String>,
+    },
     /// [`Effect::StartSession`] finished.
     SessionStarted {
         /// Launch ticket from [`Effect::StartSession`].
@@ -208,6 +274,8 @@ pub enum AppEvent {
     },
     /// [`Effect::SaveTabGroups`] finished.
     TabGroupsSaved(Result<(), String>),
+    /// [`Effect::ReloadGroupSummaries`] finished.
+    GroupSummariesLoaded(GroupSummaryStore),
 }
 
 impl AppEvent {

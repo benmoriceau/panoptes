@@ -4,10 +4,11 @@
 use super::App;
 use crate::tui::action::Effect;
 use crate::tui::state::{
-    ComposerState, LoadAnswer, LoadTicket, NOTICE_LONG_MS, NOTICE_MS, find_session,
+    ComposerState, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, find_session,
 };
 use panoptes_dash_protocol::{
-    DashboardState, ResumeSessionResult, SessionConversation, SessionEndpoint, StartSessionResult,
+    DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
+    SessionEndpoint, SetModelResult, StartSessionResult,
 };
 use std::time::Duration;
 
@@ -31,6 +32,9 @@ impl App {
         let mut effects = Vec::new();
         if attached {
             effects.push(self.save_tab_groups());
+        }
+        if let Some(dir) = self.group_summaries.persist_dir() {
+            effects.push(Effect::ReloadGroupSummaries(dir.to_path_buf()));
         }
         let Some(detail) = self.modal.detail_mut() else {
             return effects;
@@ -80,6 +84,74 @@ impl App {
                 self.inform(format!("Resumed {label}{via}"), NOTICE_LONG_MS);
             }
             Err(err) => self.warn(format!("Resume failed: {err}"), NOTICE_LONG_MS),
+        }
+    }
+
+    pub(super) fn on_session_restarted(
+        &mut self,
+        label: &str,
+        result: Result<RestartSessionResult, String>,
+    ) {
+        match result {
+            Ok(restarted) => {
+                let via = restarted
+                    .launch
+                    .as_deref()
+                    .map(|l| format!(" ({l})"))
+                    .unwrap_or_default();
+                self.inform(format!("Restarted {label}{via}"), NOTICE_LONG_MS);
+            }
+            Err(err) => self.warn(format!("Restart failed ({label}): {err}"), NOTICE_LONG_MS),
+        }
+    }
+
+    pub(super) fn on_models_loaded(
+        &mut self,
+        agent_id: &str,
+        result: Result<Vec<ModelOption>, String>,
+    ) {
+        let models = result.unwrap_or_default();
+        match &mut self.modal {
+            Modal::RestartSession(dialog) if dialog.agent_id == agent_id => {
+                dialog.models = Some(models);
+                let max_row = dialog.model_row_count().saturating_sub(1);
+                dialog.selected_model = dialog.selected_model.min(max_row);
+            }
+            Modal::SelectModel(dialog) if dialog.agent_id == agent_id => {
+                if let Some(current) = dialog.current_model.as_deref()
+                    && let Some(idx) = models
+                        .iter()
+                        .position(|m| m.id.eq_ignore_ascii_case(current))
+                {
+                    dialog.selected_model = idx;
+                } else {
+                    dialog.selected_model = 0;
+                }
+                dialog.models = Some(models);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn on_model_set(
+        &mut self,
+        label: &str,
+        model: &str,
+        result: Result<SetModelResult, String>,
+    ) {
+        match result {
+            Ok(set) => {
+                let via = set
+                    .detail
+                    .as_deref()
+                    .map(|d| format!(" ({d})"))
+                    .unwrap_or_default();
+                self.inform(format!("Switched {label} to {model}{via}"), NOTICE_LONG_MS);
+            }
+            Err(err) => self.warn(
+                format!("Model switch failed ({label}): {err}"),
+                NOTICE_LONG_MS,
+            ),
         }
     }
 
@@ -186,13 +258,26 @@ impl App {
                     && let Some(pending) = self.pending_attachments.take_by_ticket(ticket)
                     && self.tab_groups.contains_group(&pending.group)
                     && self.tab_groups.group_for(agent_id, &session_id).is_none()
-                    && self
-                        .tab_groups
-                        .assign_session(agent_id, &session_id, Some(&pending.group))
-                        .is_ok()
                 {
-                    self.sync_selection();
-                    return vec![self.save_tab_groups()];
+                    let assigned = if pending.is_control_plane {
+                        self.tab_groups
+                            .set_control_plane(
+                                &pending.group,
+                                Some(SessionEndpoint {
+                                    agent_id: agent_id.to_string(),
+                                    session_id,
+                                }),
+                            )
+                            .is_ok()
+                    } else {
+                        self.tab_groups
+                            .assign_session(agent_id, &session_id, Some(&pending.group))
+                            .is_ok()
+                    };
+                    if assigned {
+                        self.sync_selection();
+                        return vec![self.save_tab_groups()];
+                    }
                 }
                 Vec::new()
             }

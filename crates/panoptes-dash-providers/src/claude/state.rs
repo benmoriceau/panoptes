@@ -17,16 +17,21 @@ use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
 use super::transcript::TranscriptMetadata;
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
-use panoptes_dash_core::error::{ResumeSessionError, SendError, StartSessionError};
-use panoptes_dash_core::provider_support::jsonl::{IncrementalFile, modified_ms, refresh_cached};
-use panoptes_dash_core::provider_support::process::is_process_alive;
-use panoptes_dash_core::provider_support::{
-    Deliver, Launch, lock_cache_or_reset, resolve_launch_cwd, system_deliver, system_launch,
+use panoptes_dash_core::error::{
+    RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
 };
-use panoptes_dash_core::terminal::{CommandRunner, LaunchCommand, SanitizedMessage, SystemRunner};
+use panoptes_dash_core::provider_support::jsonl::{IncrementalFile, modified_ms, refresh_cached};
+use panoptes_dash_core::provider_support::process::{is_process_alive, validate_model_name};
+use panoptes_dash_core::provider_support::{
+    Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd, system_deliver,
+    system_launch, system_terminate,
+};
+use panoptes_dash_core::terminal::{
+    CommandRunner, LaunchCommand, SanitizedMessage, SystemRunner, sanitize_message,
+};
 use panoptes_dash_protocol::{
-    ResumeSessionResult, SendMessageResult, SessionConversation, SessionLink, SessionSnapshot,
-    StartSessionParams, StartSessionResult,
+    ModelOption, RestartSessionResult, ResumeSessionResult, SendMessageResult, SessionConversation,
+    SessionLink, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -42,6 +47,8 @@ pub(super) struct ClaudeEnv {
     pub deliver: Deliver,
     /// Launches an interactive `claude` CLI session, new or resumed, in a terminal.
     pub launch: Launch,
+    /// Terminates a verified live `claude` process before restarting it.
+    pub terminate: Terminate,
     /// Runs `ps` to learn when a process started.
     pub runner: Arc<dyn CommandRunner>,
     /// The current time.
@@ -54,6 +61,7 @@ impl ClaudeEnv {
         Self {
             deliver: system_deliver(),
             launch: system_launch(),
+            terminate: system_terminate(),
             runner: Arc::new(SystemRunner::new()),
             clock: Arc::new(SystemClock),
         }
@@ -279,16 +287,27 @@ impl ClaudeState {
         params: &StartSessionParams,
     ) -> Result<StartSessionResult, StartSessionError> {
         let cwd = resolve_launch_cwd(params.cwd.as_deref(), dirs::home_dir().as_deref(), None)?;
-        let args = match params
+        let mut args = Vec::new();
+        if let Some(model) = params
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let clean = validate_model_name(model).map_err(StartSessionError::InvalidModel)?;
+            args.push(format!("--model={clean}"));
+        }
+        if let Some(prompt) = params
             .prompt
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(prompt) if prompt.starts_with('-') => vec!["--".to_string(), prompt.to_string()],
-            Some(prompt) => vec![prompt.to_string()],
-            None => Vec::new(),
-        };
+            if prompt.starts_with('-') {
+                args.push("--".to_string());
+            }
+            args.push(prompt.to_string());
+        }
         let cmd = LaunchCommand {
             program: "claude".to_string(),
             args,
@@ -303,22 +322,98 @@ impl ClaudeState {
     }
 
     /// Re-verifies on disk that `session` is closed and resumable, then runs
-    /// `claude --resume=<id>` in a terminal window/tab, in the directory Claude Code filed the
-    /// session under. Refusals are typed [`ResumeSessionError`]s.
-    pub fn resume_session(&self, session: &SessionSnapshot) -> AdapterResult<ResumeSessionResult> {
+    /// `claude --resume=<id> [--model=<model>]` in a terminal window/tab, in the directory
+    /// Claude Code filed the session under. Refusals are typed [`ResumeSessionError`]s.
+    pub fn resume_session(
+        &self,
+        session: &SessionSnapshot,
+        model: Option<&str>,
+    ) -> AdapterResult<ResumeSessionResult> {
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))?;
         let cwd = resolve_launch_cwd(Some(&dir), dirs::home_dir().as_deref(), None)
             .map_err(ResumeSessionError::from)?;
         let cmd = LaunchCommand {
             program: "claude".to_string(),
-            args: resume_args(&session.session_id),
+            args: resume_args(&session.session_id, model),
             cwd,
         };
         let launch = (self.env.launch)(&cmd).map_err(ResumeSessionError::from)?;
         Ok(ResumeSessionResult {
             ok: true,
             launch: Some(launch),
+        })
+    }
+
+    /// Restarts `session`: if live, re-verifies its PID file, sends `SIGTERM` and waits for
+    /// exit, then reopens it via `claude --resume=<id> [--model=<model>]`.
+    pub fn restart_session(
+        &self,
+        session: &SessionSnapshot,
+        model: Option<&str>,
+    ) -> AdapterResult<RestartSessionResult> {
+        if session.status.is_open() {
+            let process_start = |pid| process_start_ms(&*self.env.runner, pid, self.now_ms());
+            match verify_send_target(&self.sessions_dir(), session, &process_start) {
+                Ok(verified) => {
+                    if let Some(pid) = verified.pid {
+                        (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
+                    }
+                }
+                Err(SendError::Closed) => {
+                    // Already exited since last poll; proceed to resume.
+                }
+                Err(SendError::WaitingForInput { detail }) => {
+                    return Err(RestartSessionError::WaitingForInput { detail }.into());
+                }
+                Err(SendError::NotFound) => return Err(RestartSessionError::NotFound.into()),
+                Err(other) => return Err(RestartSessionError::StopFailed(other.to_string()).into()),
+            }
+        }
+        let dir =
+            verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))
+                .map_err(|err| match err {
+                    AdapterError::ResumeSession(r) => AdapterError::RestartSession(r.into()),
+                    other => other,
+                })?;
+        let cwd = resolve_launch_cwd(Some(&dir), dirs::home_dir().as_deref(), None)
+            .map_err(RestartSessionError::from)?;
+        let cmd = LaunchCommand {
+            program: "claude".to_string(),
+            args: resume_args(&session.session_id, model),
+            cwd,
+        };
+        let launch = (self.env.launch)(&cmd).map_err(RestartSessionError::from)?;
+        Ok(RestartSessionResult {
+            ok: true,
+            launch: Some(launch),
+        })
+    }
+
+    /// Lists models from the cached Claude model catalog (reloading from disk so newly
+    /// updated CLI catalogs appear immediately).
+    pub fn list_models(&self) -> Vec<ModelOption> {
+        let catalog = ModelCatalog::load(&self.claude_dir);
+        let models = catalog.list_models();
+        self.lock_cache().catalog = Some(catalog);
+        models
+    }
+
+    /// Switches the model of a live Claude Code session by typing `/model <model>` into its
+    /// verified terminal.
+    pub fn set_model(
+        &self,
+        session: &SessionSnapshot,
+        model: &str,
+    ) -> Result<SetModelResult, SetModelError> {
+        let clean = validate_model_name(model).map_err(SetModelError::InvalidModel)?;
+        let process_start = |pid| process_start_ms(&*self.env.runner, pid, self.now_ms());
+        let target = verify_send_target(&self.sessions_dir(), session, &process_start)?;
+        let command = sanitize_message(&format!("/model {clean}"))?;
+        let sent = (self.env.deliver)(&target, &command)?;
+        Ok(SetModelResult {
+            ok: sent.ok,
+            detail: sent.delivery,
         })
     }
 }

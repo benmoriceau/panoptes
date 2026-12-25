@@ -29,7 +29,7 @@ pub async fn run(mut runtime: Runtime, args: &ResumeArgs) -> Result<()> {
     let result = runtime
         .engine
         .conversation_service()
-        .resume_session(&endpoint)
+        .resume_session(&endpoint, args.model.as_deref())
         .await?;
 
     if args.json {

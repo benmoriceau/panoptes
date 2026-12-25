@@ -6,10 +6,13 @@ expression: rendered
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
   1: ╔ Agent Alpha · Conversation ════════════════════════════════════════════════════════════════════════════════╗
 ─────║⠋ working  │  Group: none  │  ID: e440dcda-14c0-41ef-8f02-e2a601b17da6  │  PID: 75177                       ║─────
-┏ ▶ A║Title: Snake game CLI tool  │  /tmp/snake  │  0 msgs · [LIVE]                                               ║────╮
-┃◆ wa║Usage: Ctx: 159.4k/1M (16%) · Tok: 5.08M · $5.46  ·  demo-model-pro                                         ║    │
-┃Buil║────────────────────────────────────────────────────────────────────────────────────────────────────────────║    │
-┃    ║Loading conversation…                                                                                       ║    │
+╭ Sum║Title: Snake game CLI tool  │  /tmp/snake  │  0 msgs · [LIVE]                                               ║────╮
+│ Thi║Usage: Ctx: 159.4k/1M (16%) · Tok: 5.08M · $5.46  ·  demo-model-pro                                         ║    │
+╰────║────────────────────────────────────────────────────────────────────────────────────────────────────────────║────╯
+┏ ▶ A║Loading conversation…                                                                                       ║────╮
+┃◆ wa║                                                                                                            ║    │
+┃Buil║                                                                                                            ║    │
+┃    ║                                                                                                            ║    │
 ┃ID: ║                                                                                                            ║    │
 ┃Ctx:║                                                                                                            ║    │
 ┃/tmp║                                                                                                            ║    │
@@ -25,14 +28,11 @@ expression: rendered
 │    ║                                                                                                            ║    │
 ╰────║                                                                                                            ║────╯
 ╭ New║                                                                                                            ║
-│    ║                                                                                                            ║
-│    ║                                                                                                            ║
-│    ║                                                                                                            ║
 │    ║╭ ✉ Send Instruction (queues into working session) ────────────────────────────────────────────────────────╮║
 │    ║│ Type follow-up instruction… (Enter to send, Ctrl+J for newline)                                          │║
 │    ║│                                                                                                          │║
 │    ║╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯║
-╰────║ Enter: Send • Ctrl+J: Newline (or \+Enter) • Ctrl+U: Clear • Esc: Cancel                                   ║
-     ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
-
- q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • d: Delete • c: Close • f: Filter • o: Sort
+│    ║ Enter: Send • Ctrl+J: Newline (or \+Enter) • Ctrl+U: Clear • Esc: Cancel                                   ║
+│    ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+│                                                          │
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Delete • c: Close • f: Filter

@@ -1,4 +1,10 @@
-//! Process-liveness helpers shared across built-in providers.
+//! Process-liveness, termination, and model-name validation helpers shared across built-in
+//! providers.
+
+use std::time::{Duration, Instant};
+
+/// Maximum length of a model identifier or alias.
+pub const MAX_MODEL_NAME_LEN: usize = 128;
 
 /// Checks whether process `pid` exists, using `kill(pid, 0)` (no signal is sent).
 #[cfg(unix)]
@@ -20,6 +26,71 @@ pub fn is_process_alive(pid: u32) -> bool {
 #[cfg(not(unix))]
 pub fn is_process_alive(_pid: u32) -> bool {
     true
+}
+
+/// Sends `SIGTERM` to `pid`. Returns `Ok(())` if the signal was delivered or the process had
+/// already exited (`ESRCH`).
+#[cfg(unix)]
+pub fn send_sigterm(pid: u32) -> Result<(), String> {
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| format!("invalid pid {pid}"))?;
+    match rustix::process::kill_process(pid, rustix::process::Signal::TERM) {
+        Ok(()) => Ok(()),
+        Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(err) => Err(format!(
+            "SIGTERM to pid {} failed: {err}",
+            pid.as_raw_nonzero()
+        )),
+    }
+}
+
+/// Non-Unix fallback: cannot signal processes.
+#[cfg(not(unix))]
+pub fn send_sigterm(_pid: u32) -> Result<(), String> {
+    Err("stopping a running session is not supported on this platform".into())
+}
+
+/// Sends `SIGTERM` to `pid` and polls until it exits or `timeout` elapses.
+///
+/// Blocking: must be called on Tokio's blocking pool.
+pub fn terminate_and_wait(pid: u32, timeout: Duration) -> Result<(), String> {
+    send_sigterm(pid)?;
+    let deadline = Instant::now() + timeout;
+    while is_process_alive(pid) {
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "process {pid} did not exit within {}s",
+                timeout.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// Validates and normalizes a model identifier or alias.
+///
+/// Rejects empty strings, leading `-` (which could be parsed as a CLI flag), control
+/// characters, whitespace, and names longer than [`MAX_MODEL_NAME_LEN`].
+pub fn validate_model_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("model name cannot be empty".into());
+    }
+    if trimmed.len() > MAX_MODEL_NAME_LEN {
+        return Err(format!(
+            "model name is too long (max {MAX_MODEL_NAME_LEN} characters)"
+        ));
+    }
+    if trimmed.starts_with('-') {
+        return Err("model name must not start with '-'".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("model name must not contain whitespace or control characters".into());
+    }
+    Ok(trimmed.to_string())
 }
 
 #[cfg(test)]

@@ -2,8 +2,9 @@
 
 pub(super) use crate::pricing::{ONE_MILLION_TOKENS, has_1m_marker};
 use crate::pricing::{claude_family_context_limit, normalize_model_id};
+use panoptes_dash_protocol::ModelOption;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -89,6 +90,50 @@ impl ModelCatalog {
     /// The default model from `settings.json`, if configured.
     pub fn default_model(&self) -> Option<ModelSpec<'_>> {
         self.default_model.as_deref().map(ModelSpec::parse)
+    }
+
+    /// Available models in display order: common Claude aliases first, followed by any
+    /// catalog aliases and concrete model IDs from `~/.claude/cache/model-catalog/`.
+    pub fn list_models(&self) -> Vec<ModelOption> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (alias, label) in [
+            ("opus", "Claude Opus (latest)"),
+            ("sonnet", "Claude Sonnet (latest)"),
+            ("haiku", "Claude Haiku (latest)"),
+        ] {
+            seen.insert(alias.to_string());
+            let resolved = self
+                .aliases
+                .get(alias)
+                .map(|target| format!("{label} → {target}"))
+                .unwrap_or_else(|| label.to_string());
+            out.push(ModelOption {
+                id: alias.to_string(),
+                display_name: Some(resolved),
+            });
+        }
+        let mut extra_aliases: Vec<_> = self.aliases.iter().collect();
+        extra_aliases.sort_by(|a, b| a.0.cmp(b.0));
+        for (alias, target) in extra_aliases {
+            if seen.insert(alias.clone()) {
+                out.push(ModelOption {
+                    id: alias.clone(),
+                    display_name: Some(format!("alias → {target}")),
+                });
+            }
+        }
+        let mut ids: Vec<_> = self.limits.keys().cloned().collect();
+        ids.sort();
+        for id in ids {
+            if seen.insert(id.clone()) {
+                out.push(ModelOption {
+                    id,
+                    display_name: None,
+                });
+            }
+        }
+        out
     }
 
     fn merge_catalog_file(&mut self, json: &Value) {
