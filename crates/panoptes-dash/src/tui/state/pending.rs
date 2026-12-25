@@ -7,7 +7,7 @@
 //! expires after [`PENDING_ATTACHMENT_TTL_MS`].
 
 use crate::tab_groups::TabGroupStore;
-use panoptes_dash_protocol::SessionSnapshot;
+use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use std::collections::HashSet;
 
 /// How long a pending attachment waits for its session to appear before expiring (2 minutes).
@@ -29,6 +29,8 @@ pub struct PendingAttachment {
     pub known: HashSet<String>,
     /// Timestamp when the launch was submitted, in Unix milliseconds.
     pub created_ms: u64,
+    /// Whether this launched session should also be recorded as the group's control plane.
+    pub is_control_plane: bool,
 }
 
 /// FIFO queue of recently launched sessions waiting to be attached to a tab group.
@@ -91,10 +93,26 @@ impl PendingAttachments {
                 .max_by(|a, b| compare_candidates(a, b, pending.cwd.as_deref()));
 
             if let Some(matched) = best {
-                if tab_groups
-                    .assign_session(&matched.agent_id, &matched.session_id, Some(&pending.group))
-                    .is_ok()
-                {
+                let assigned = if pending.is_control_plane {
+                    tab_groups
+                        .set_control_plane(
+                            &pending.group,
+                            Some(SessionEndpoint {
+                                agent_id: matched.agent_id.clone(),
+                                session_id: matched.session_id.clone(),
+                            }),
+                        )
+                        .is_ok()
+                } else {
+                    tab_groups
+                        .assign_session(
+                            &matched.agent_id,
+                            &matched.session_id,
+                            Some(&pending.group),
+                        )
+                        .is_ok()
+                };
+                if assigned {
                     assigned_any = true;
                 }
             } else {
@@ -179,6 +197,7 @@ mod tests {
             cwd: cwd.map(str::to_string),
             known: known.iter().map(|s| (*s).to_string()).collect(),
             created_ms,
+            is_control_plane: false,
         }
     }
 

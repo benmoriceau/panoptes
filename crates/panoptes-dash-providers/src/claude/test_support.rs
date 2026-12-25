@@ -81,6 +81,7 @@ impl ClaudeHome {
                 launch_sink.record(cmd);
                 Ok("recorded-terminal".into())
             }),
+            terminate: Box::new(|_| Ok(())),
             runner: Arc::new(runner),
             clock: Arc::new(SystemClock),
         };
@@ -105,6 +106,7 @@ impl ClaudeHome {
                 launch_sink.record(cmd);
                 Ok("recorded-terminal".into())
             }),
+            terminate: Box::new(|_| Ok(())),
             runner: Arc::new(FakeRunner::new().on_program("ps", CommandOutput::failed(""))),
             clock: Arc::new(SystemClock),
         };

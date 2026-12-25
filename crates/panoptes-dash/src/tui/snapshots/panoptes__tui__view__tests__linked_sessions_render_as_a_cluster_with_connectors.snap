@@ -6,6 +6,9 @@ expression: rendered
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
   1: All (4)   2: Ungrouped (4)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • D: Del
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭ Summary ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ This feature is not available because no orchestrator is present.                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ 🔗 Linked Group #1 · 3 sessions · 5 msgs ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                                                              │
 │                                                 ╭ ⇄ Peer #1 Agent Alpha (minesweeper-b0) ──────────────────╮                                                 │
@@ -30,7 +33,4 @@ expression: rendered
 │                                                                                                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Agent Alpha ──────────────────────────────────────╮╭ New Session ───────────────────────────────────────╮
-│○ close                                            ││                          │                         │
-│Multiplayer army attacks                           ││                        ──┼──                       │
-│                                                   ││                          │                         │
- q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • d: Delete • c: Close • f: Filter • o: Sort • +: Start
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Delete • c: Close • f: Filter • o: Sort • +: Start

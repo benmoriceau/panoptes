@@ -14,6 +14,7 @@
 use super::clustering::SessionMap;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
 use crate::error::{ResumeSessionError, error_chain};
+use crate::provider_support::process::validate_model_name;
 use panoptes_dash_protocol::{ResumeSessionResult, SessionEndpoint};
 use std::sync::Arc;
 
@@ -22,14 +23,19 @@ pub(super) async fn resume(
     registry: &AdapterRegistry,
     targets: &SessionMap,
     endpoint: &SessionEndpoint,
+    model: Option<&str>,
 ) -> Result<ResumeSessionResult, ResumeSessionError> {
+    let model = match model.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(raw) => Some(validate_model_name(raw).map_err(ResumeSessionError::InvalidModel)?),
+        None => None,
+    };
     let adapter = resume_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(ResumeSessionError::NotFound)?;
     if target.status.is_open() {
         return Err(ResumeSessionError::StillOpen);
     }
     let result = adapter
-        .resume_session(target)
+        .resume_session(target, model.as_deref())
         .await
         .map_err(into_resume_error)?;
     if !result.ok {
@@ -105,7 +111,7 @@ mod tests {
     ) -> ResumeSessionError {
         engine
             .conversation_service()
-            .resume_session(&endpoint(agent_id, session_id))
+            .resume_session(&endpoint(agent_id, session_id), None)
             .await
             .unwrap_err()
     }
@@ -117,7 +123,7 @@ mod tests {
 
         let res = engine
             .conversation_service()
-            .resume_session(&endpoint("ag", "s1"))
+            .resume_session(&endpoint("ag", "s1"), None)
             .await
             .unwrap();
 
@@ -135,7 +141,7 @@ mod tests {
 
         engine
             .conversation_service()
-            .resume_session(&endpoint("ag", "s1"))
+            .resume_session(&endpoint("ag", "s1"), None)
             .await
             .unwrap();
         let resumed = adapter.resumed();
@@ -225,7 +231,7 @@ mod tests {
 
         engine
             .conversation_service()
-            .resume_session(&endpoint("ag", "s1"))
+            .resume_session(&endpoint("ag", "s1"), None)
             .await
             .unwrap();
         assert_eq!(adapter.resumed()[0].cwd, None);

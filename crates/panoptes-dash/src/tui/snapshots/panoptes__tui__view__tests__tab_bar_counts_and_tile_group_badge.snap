@@ -6,6 +6,9 @@ expression: rendered
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
   1: All (4)   2: Ungrouped (3)   3: Frontend (1)   4: Backend (0)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭ Summary ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ This feature is not available because no orchestrator is present.                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ┏ ▶ Agent Alpha (minesweeper-b0) ━━━━━━━━━━━━━━ [Frontend] ┓╭ Agent Alpha (snake-c9) ──────────────────────────────────╮
 ┃◆ waiting for input · permission prompt                   ┃│⠋ working                                                 │
 ┃Build minesweeper CLI game                                ┃│Snake game CLI tool                                       │
@@ -30,7 +33,4 @@ expression: rendered
 │                             │                            │
 │                    + Start new session                   │
 │                 Agent Alpha · Agent Beta                 │
-│                     Press Enter or +                     │
-│                                                          │
-╰──────────────────────────────────────────────────────────╯
- q: Quit • hjkl: Move • Enter: Open • m: Msg • g: Grp • n: New • s: Switch • d: Delete • c: Close • f: Filter • o: Sort
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Delete • c: Close • f: Filter

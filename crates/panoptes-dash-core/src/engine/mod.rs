@@ -8,10 +8,14 @@
 //! - `send`: message routing and trust policy.
 //! - `start`: session-launch routing and parameter validation.
 //! - `resume`: resume routing and trust policy.
+//! - `restart`: restart routing and trust policy.
+//! - `model`: model discovery and live model-selection routing and trust policy.
 
 mod clustering;
 mod conversation;
 mod links;
+mod model;
+mod restart;
 mod resume;
 mod send;
 mod start;

@@ -38,12 +38,15 @@ mod tests;
 
 use async_trait::async_trait;
 use panoptes_dash_core::adapter::{AdapterResult, AgentAdapter, PollContext};
-use panoptes_dash_core::error::{ResumeSessionError, SendError, StartSessionError};
+use panoptes_dash_core::error::{
+    RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
+};
 use panoptes_dash_core::provider_support::run_blocking;
 use panoptes_dash_core::terminal::SanitizedMessage;
 use panoptes_dash_protocol::{
-    PROTOCOL_VERSION, ProviderManifest, ResumeSessionResult, SendMessageResult,
-    SessionConversation, SessionLink, SessionSnapshot, StartSessionParams, StartSessionResult,
+    ModelOption, PROTOCOL_VERSION, ProviderManifest, RestartSessionResult, ResumeSessionResult,
+    SendMessageResult, SessionConversation, SessionLink, SessionSnapshot, SetModelResult,
+    StartSessionParams, StartSessionResult,
 };
 use state::{AntigravityEnv, AntigravityState};
 use std::path::PathBuf;
@@ -95,6 +98,8 @@ impl AgentAdapter for AntigravityAdapter {
             supports_send_message: true,
             supports_start_session: true,
             supports_resume_session: true,
+            supports_restart_session: true,
+            supports_model_selection: true,
         }
     }
 
@@ -158,12 +163,54 @@ impl AgentAdapter for AntigravityAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
+        model: Option<&str>,
     ) -> AdapterResult<ResumeSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
-        let resumed = tokio::task::spawn_blocking(move || state.resume_session(&session))
-            .await
-            .map_err(|err| ResumeSessionError::Launch(format!("resume task failed: {err}")))?;
+        let model = model.map(str::to_string);
+        let resumed =
+            tokio::task::spawn_blocking(move || state.resume_session(&session, model.as_deref()))
+                .await
+                .map_err(|err| ResumeSessionError::Launch(format!("resume task failed: {err}")))?;
         Ok(resumed?)
+    }
+
+    async fn restart_session(
+        &self,
+        session: &SessionSnapshot,
+        model: Option<&str>,
+    ) -> AdapterResult<RestartSessionResult> {
+        let state = Arc::clone(&self.state);
+        let session = session.clone();
+        let model = model.map(str::to_string);
+        let restarted =
+            tokio::task::spawn_blocking(move || state.restart_session(&session, model.as_deref()))
+                .await
+                .map_err(|err| {
+                    RestartSessionError::Launch(format!("restart task failed: {err}"))
+                })?;
+        Ok(restarted?)
+    }
+
+    async fn list_models(&self) -> AdapterResult<Vec<ModelOption>> {
+        let state = Arc::clone(&self.state);
+        run_blocking(AGENT_DISPLAY_NAME, "list models", move || {
+            Ok(state.list_models())
+        })
+        .await
+    }
+
+    async fn set_model(
+        &self,
+        session: &SessionSnapshot,
+        model: &str,
+    ) -> AdapterResult<SetModelResult> {
+        let state = Arc::clone(&self.state);
+        let session = session.clone();
+        let model = model.to_string();
+        let res = tokio::task::spawn_blocking(move || state.set_model(&session, &model))
+            .await
+            .map_err(|err| SetModelError::Failed(format!("set_model task failed: {err}")))?;
+        Ok(res?)
     }
 }

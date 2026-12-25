@@ -1,15 +1,17 @@
 ---
 source: crates/panoptes-dash/src/tui/widgets/modals/new_tab_group.rs
-expression: "render(&NewTabGroupState::new(None))"
+expression: "render(&NewTabGroupState::new(None, providers(), Some(\"/tmp/repo\")))"
 ---
 
-   ╔ New Group ═════════════════════════════════════════════╗
-   ║Create a new group tab:                                 ║
-   ║                                                        ║
-   ║Name:                                                   ║
-   ║                                                        ║
-   ║0/32 chars (All/Ungrouped reserved)                     ║
-   ║                                                        ║
-   ║[Enter] Create    [Esc] Cancel                          ║
-   ║                                                        ║
-   ╚════════════════════════════════════════════════════════╝
+   ╔ New Group ═════════════════════════════════════════════════╗
+   ║Create a new group tab:                                     ║
+   ║                                                            ║
+   ║▶ Name:                                                     ║
+   ║                                                            ║
+   ║  [ ] Start control plane session                           ║
+   ║                                                            ║
+   ║0/32 chars (All/Ungrouped reserved)                         ║
+   ║                                                            ║
+   ║[Enter] Create    [Tab] Field    [Esc] Cancel               ║
+   ║                                                            ║
+   ╚════════════════════════════════════════════════════════════╝

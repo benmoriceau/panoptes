@@ -3,6 +3,7 @@
 //! nothing here blocks the event loop.
 
 use super::action::{AppEvent, Effect};
+use crate::group_summaries::{GroupSummaryStore, delete_group_file};
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_core::engine::ConversationService;
 use panoptes_dash_core::terminal::focus_session;
@@ -135,10 +136,55 @@ impl EffectRunner {
                 let results = self.results.clone();
                 tokio::spawn(async move {
                     let result = conversations
-                        .resume_session(&target)
+                        .resume_session(&target, None)
                         .await
                         .map_err(|err| err.to_string());
                     let _ = results.send(AppEvent::SessionResumed { label, result });
+                });
+            }
+            Effect::RestartSession {
+                target,
+                label,
+                model,
+            } => {
+                let conversations = self.conversations.clone();
+                let results = self.results.clone();
+                tokio::spawn(async move {
+                    let result = conversations
+                        .restart_session(&target, model.as_deref())
+                        .await
+                        .map_err(|err| err.to_string());
+                    let _ = results.send(AppEvent::SessionRestarted { label, result });
+                });
+            }
+            Effect::LoadModels { agent_id } => {
+                let conversations = self.conversations.clone();
+                let results = self.results.clone();
+                tokio::spawn(async move {
+                    let result = conversations
+                        .list_models(&agent_id)
+                        .await
+                        .map_err(|err| err.to_string());
+                    let _ = results.send(AppEvent::ModelsLoaded { agent_id, result });
+                });
+            }
+            Effect::SetModel {
+                target,
+                label,
+                model,
+            } => {
+                let conversations = self.conversations.clone();
+                let results = self.results.clone();
+                tokio::spawn(async move {
+                    let result = conversations
+                        .set_model(&target, &model)
+                        .await
+                        .map_err(|err| err.to_string());
+                    let _ = results.send(AppEvent::ModelSet {
+                        label,
+                        model,
+                        result,
+                    });
                 });
             }
             Effect::StartSession {
@@ -163,6 +209,23 @@ impl EffectRunner {
                 });
             }
             Effect::SaveTabGroups(store) => self.saver.save(store),
+            Effect::ReloadGroupSummaries(dir) => {
+                let results = self.results.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (store, warnings) = GroupSummaryStore::load_from_dir(dir);
+                    for warning in warnings {
+                        tracing::warn!("group summary reload: {warning}");
+                    }
+                    let _ = results.send(AppEvent::GroupSummariesLoaded(store));
+                });
+            }
+            Effect::DeleteGroupSummary { dir, group } => {
+                tokio::task::spawn_blocking(move || {
+                    if let Err(err) = delete_group_file(&dir, &group) {
+                        tracing::warn!("delete group summary '{group}': {err}");
+                    }
+                });
+            }
         }
         Flow::Continue
     }
@@ -394,5 +457,43 @@ mod tests {
             h.results.recv().await.unwrap(),
             AppEvent::TabGroupsSaved(Err(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn reload_and_delete_group_summaries_run_in_background() {
+        let dir = TempDir::new().unwrap();
+        let summaries_dir = dir.path().join("summaries");
+        let (mut store, _) = GroupSummaryStore::load_from_dir(summaries_dir.clone());
+        store
+            .set("Backend", "Coordinating workers", 1_000, None)
+            .unwrap();
+        store.save_group("Backend").unwrap();
+
+        let mut h = harness(StubConversations::default());
+        h.runner
+            .run(Effect::ReloadGroupSummaries(summaries_dir.clone()));
+        match h.results.recv().await.unwrap() {
+            AppEvent::GroupSummariesLoaded(loaded) => {
+                assert_eq!(
+                    loaded.get("Backend").map(|s| s.summary.as_str()),
+                    Some("Coordinating workers")
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        h.runner.run(Effect::DeleteGroupSummary {
+            dir: summaries_dir.clone(),
+            group: "Backend".into(),
+        });
+        // Wait briefly for the blocking delete to finish, then reload.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        h.runner.run(Effect::ReloadGroupSummaries(summaries_dir));
+        match h.results.recv().await.unwrap() {
+            AppEvent::GroupSummariesLoaded(loaded) => {
+                assert!(loaded.get("Backend").is_none());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

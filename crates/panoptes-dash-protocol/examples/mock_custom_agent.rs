@@ -140,6 +140,8 @@ impl PluginHandler for MockCustomAgent {
             supports_send_message: true,
             supports_start_session: true,
             supports_resume_session: true,
+            supports_restart_session: true,
+            supports_model_selection: true,
         }
     }
 

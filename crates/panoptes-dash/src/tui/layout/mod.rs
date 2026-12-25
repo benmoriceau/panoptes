@@ -19,13 +19,15 @@ use panoptes_dash_protocol::SessionSnapshot;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use scene::{DashboardScene, build_scene, grid_columns};
 
-/// The four horizontal regions of the dashboard.
+/// The five horizontal regions of the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenAreas {
     /// Title and counters.
     pub header: Rect,
     /// Group tabs.
     pub tabs: Rect,
+    /// Control-plane summary header for the active group.
+    pub summary: Rect,
     /// Tile grid (or empty state).
     pub body: Rect,
     /// Key hints and notices.
@@ -35,11 +37,13 @@ pub struct ScreenAreas {
 impl ScreenAreas {
     /// Splits the terminal area.
     pub fn split(area: Rect) -> Self {
+        let summary_height = if area.height >= 10 { 3 } else { 0 };
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(2),
                 Constraint::Length(2),
+                Constraint::Length(summary_height),
                 Constraint::Min(1),
                 Constraint::Length(1),
             ])
@@ -47,8 +51,9 @@ impl ScreenAreas {
         Self {
             header: chunks[0],
             tabs: chunks[1],
-            body: chunks[2],
-            footer: chunks[3],
+            summary: chunks[2],
+            body: chunks[3],
+            footer: chunks[4],
         }
     }
 }

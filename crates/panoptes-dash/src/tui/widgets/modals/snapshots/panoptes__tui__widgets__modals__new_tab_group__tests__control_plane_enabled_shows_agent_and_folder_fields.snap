@@ -1,0 +1,21 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/new_tab_group.rs
+expression: out
+---
+
+    ╔ New Group ═══════════════════════════════════════════════════════╗
+    ║Create a new group tab:                                           ║
+    ║                                                                  ║
+    ║  Name:   Ops                                                     ║
+    ║                                                                  ║
+    ║  [x] Start control plane session                                 ║
+    ║                                                                  ║
+    ║▶ Agent:   [1:● Agent Alpha]    [2:○ Agent Beta]                  ║
+    ║                                                                  ║
+    ║  Folder: /tmp/repo                                               ║
+    ║                                                                  ║
+    ║←/→ or 1-9: choose agent · launches in a new terminal             ║
+    ║                                                                  ║
+    ║[Enter] Create    [Tab] Field    [Esc] Cancel                     ║
+    ║                                                                  ║
+    ╚══════════════════════════════════════════════════════════════════╝

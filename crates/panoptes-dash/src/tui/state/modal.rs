@@ -5,8 +5,9 @@
 
 use super::{DetailState, TextArea};
 use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
+use panoptes_dash_core::provider_support::process::MAX_MODEL_NAME_LEN;
 use panoptes_dash_core::terminal::MAX_MESSAGE_CHARS;
-use panoptes_dash_protocol::{ProviderManifest, SessionSnapshot};
+use panoptes_dash_protocol::{ModelOption, ProviderManifest, SessionEndpoint, SessionSnapshot};
 
 /// Maximum length of a working-directory input in the "Start New Session" modal.
 pub const MAX_CWD_CHARS: usize = 512;
@@ -27,6 +28,10 @@ pub enum Modal {
     ConfirmDelete(Box<ConfirmDeleteState>),
     /// "Delete this tab group?"
     ConfirmDeleteTabGroup(ConfirmDeleteTabGroupState),
+    /// "Restart session(s)" dialog.
+    RestartSession(RestartSessionState),
+    /// "Select model" dialog.
+    SelectModel(SelectModelState),
     /// The conversation detail view (with its optional message composer).
     Detail(Box<DetailState>),
 }
@@ -60,11 +65,35 @@ pub struct AssignTarget {
     pub peer_label: String,
 }
 
-/// The "new tab group" name dialog.
+/// Focused field in [`NewTabGroupState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NewTabGroupField {
+    /// Group name text input.
+    #[default]
+    Name,
+    /// Toggle to launch a control-plane session for the new group.
+    ControlPlane,
+    /// Provider selector for the control-plane session (only when enabled).
+    Agent,
+    /// Working directory input for the control-plane session (only when enabled).
+    Directory,
+}
+
+/// The "new tab group" dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTabGroupState {
     /// The name being typed.
     pub editor: TextArea,
+    /// Whether to start a control-plane session for this group upon creation.
+    pub start_control_plane: bool,
+    /// Launchable providers (`supports_start_session == true`), in display order.
+    pub providers: Vec<ProviderManifest>,
+    /// Highlighted provider index into `providers`.
+    pub selected_provider: usize,
+    /// Working directory input for the control-plane session.
+    pub cwd: TextArea,
+    /// Currently focused field.
+    pub focus: NewTabGroupField,
     /// Validation error from the last create attempt.
     pub error: Option<String>,
     /// Session to assign to the tab group once it is created.
@@ -72,12 +101,102 @@ pub struct NewTabGroupState {
 }
 
 impl NewTabGroupState {
-    /// An empty dialog, optionally assigning `target` to the created tab group.
-    pub fn new(assign_on_create: Option<AssignTarget>) -> Self {
+    /// An empty dialog, optionally assigning `target` to the created tab group, with
+    /// launchable `providers` and an optional pre-filled working directory for the control-plane
+    /// session.
+    pub fn new(
+        assign_on_create: Option<AssignTarget>,
+        providers: Vec<ProviderManifest>,
+        default_cwd: Option<&str>,
+    ) -> Self {
+        let mut cwd = TextArea::single_line(MAX_CWD_CHARS);
+        if let Some(dir) = default_cwd {
+            cwd.insert_str(dir);
+        }
         Self {
             editor: TextArea::single_line(MAX_TAB_GROUP_NAME_CHARS),
+            start_control_plane: false,
+            providers,
+            selected_provider: 0,
+            cwd,
+            focus: NewTabGroupField::Name,
             error: None,
             assign_on_create,
+        }
+    }
+
+    /// The currently selected provider manifest for the control-plane session, if any.
+    pub fn provider(&self) -> Option<&ProviderManifest> {
+        self.providers.get(self.selected_provider)
+    }
+
+    /// Toggles the control-plane option; refuses with an inline error when no launchable
+    /// provider is registered.
+    pub fn toggle_control_plane(&mut self) {
+        if self.start_control_plane {
+            self.start_control_plane = false;
+            self.error = None;
+            if matches!(
+                self.focus,
+                NewTabGroupField::Agent | NewTabGroupField::Directory
+            ) {
+                self.focus = NewTabGroupField::ControlPlane;
+            }
+        } else if self.providers.is_empty() {
+            self.error = Some("No registered provider supports starting sessions".into());
+        } else {
+            self.start_control_plane = true;
+            self.error = None;
+        }
+    }
+
+    /// Moves focus to the next active field in tab order.
+    pub fn next_field(&mut self) {
+        self.focus = match (self.focus, self.start_control_plane) {
+            (NewTabGroupField::Name, _) => NewTabGroupField::ControlPlane,
+            (NewTabGroupField::ControlPlane, false) => NewTabGroupField::Name,
+            (NewTabGroupField::ControlPlane, true) => NewTabGroupField::Agent,
+            (NewTabGroupField::Agent, true) => NewTabGroupField::Directory,
+            (NewTabGroupField::Directory, true)
+            | (NewTabGroupField::Agent | NewTabGroupField::Directory, false) => {
+                NewTabGroupField::Name
+            }
+        };
+    }
+
+    /// Moves focus to the previous active field in tab order.
+    pub fn prev_field(&mut self) {
+        self.focus = match (self.focus, self.start_control_plane) {
+            (NewTabGroupField::Name, false) => NewTabGroupField::ControlPlane,
+            (NewTabGroupField::Name, true) => NewTabGroupField::Directory,
+            (NewTabGroupField::ControlPlane, _) => NewTabGroupField::Name,
+            (NewTabGroupField::Agent, _) => NewTabGroupField::ControlPlane,
+            (NewTabGroupField::Directory, true) => NewTabGroupField::Agent,
+            (NewTabGroupField::Directory, false) => NewTabGroupField::ControlPlane,
+        };
+    }
+
+    /// Moves the provider selection forward or backward, wrapping around.
+    pub fn step_provider(&mut self, forward: bool) {
+        let len = self.providers.len();
+        if len == 0 {
+            return;
+        }
+        self.selected_provider = if forward {
+            (self.selected_provider + 1) % len
+        } else {
+            (self.selected_provider + len - 1) % len
+        };
+        self.error = None;
+    }
+
+    /// Selects the one-based provider number (`1..=providers.len()`).
+    pub fn select_provider_number(&mut self, number: usize) {
+        if let Some(idx) = number.checked_sub(1)
+            && idx < self.providers.len()
+        {
+            self.selected_provider = idx;
+            self.error = None;
         }
     }
 }
@@ -122,6 +241,227 @@ pub struct ConfirmDeleteTabGroupState {
     pub name: String,
     /// Number of currently loaded sessions assigned to this tab group.
     pub tile_count: usize,
+}
+
+/// Scope of a restart or model-selection action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BulkScope {
+    /// Only the selected session.
+    #[default]
+    Selected,
+    /// Every eligible session in the active tab.
+    AllInTab,
+}
+
+impl BulkScope {
+    /// Toggles between single-session and all-in-tab scope.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Selected => Self::AllInTab,
+            Self::AllInTab => Self::Selected,
+        }
+    }
+}
+
+/// How a model change is applied to live sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelApplyMode {
+    /// Type `/model <model>` into the live terminal without restarting.
+    #[default]
+    Live,
+    /// Stop and restart the session with `--model=<model>`.
+    Restart,
+}
+
+impl ModelApplyMode {
+    /// Toggles between live `/model` and restart `--model`.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Live => Self::Restart,
+            Self::Restart => Self::Live,
+        }
+    }
+}
+
+/// Focused field in [`RestartSessionState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RestartField {
+    /// Single session vs all sessions in tab.
+    #[default]
+    Scope,
+    /// Optional model override (pick from list or type custom id).
+    Model,
+}
+
+impl RestartField {
+    /// Next field.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Scope => Self::Model,
+            Self::Model => Self::Scope,
+        }
+    }
+}
+
+/// The "restart session(s)" dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartSessionState {
+    /// Primary session being acted on.
+    pub target: AssignTarget,
+    /// Provider `agent_id` whose models are loaded.
+    pub agent_id: String,
+    /// Human-readable active tab name (for bulk scope label).
+    pub tab_label: String,
+    /// Number of eligible sessions in the active tab.
+    pub tab_session_count: usize,
+    /// Single session or all eligible sessions in tab.
+    pub scope: BulkScope,
+    /// Currently focused field.
+    pub focus: RestartField,
+    /// Models returned by the provider (`None` while loading).
+    pub models: Option<Vec<ModelOption>>,
+    /// Highlighted row in the model list (`0` = keep default / custom input, `1..=n` = `models`).
+    pub selected_model: usize,
+    /// Optional custom model name typed by the user.
+    pub custom_model: TextArea,
+    /// Inline validation error.
+    pub error: Option<String>,
+}
+
+impl RestartSessionState {
+    /// Creates a restart dialog for `target`.
+    pub fn new(target: AssignTarget, tab_label: String, tab_session_count: usize) -> Self {
+        let agent_id = target.agent_id.clone();
+        Self {
+            target,
+            agent_id,
+            tab_label,
+            tab_session_count,
+            scope: BulkScope::Selected,
+            focus: RestartField::Scope,
+            models: None,
+            selected_model: 0,
+            custom_model: TextArea::single_line(MAX_MODEL_NAME_LEN),
+            error: None,
+        }
+    }
+
+    /// Number of rows in the model list: row 0 is "(keep current / custom)", followed by models.
+    pub fn model_row_count(&self) -> usize {
+        self.models.as_ref().map_or(0, Vec::len) + 1
+    }
+
+    /// Returns the chosen model override, if any.
+    pub fn chosen_model(&self) -> Option<String> {
+        let typed = self.custom_model.text().trim();
+        if !typed.is_empty() {
+            return Some(typed.to_string());
+        }
+        self.selected_model
+            .checked_sub(1)
+            .and_then(|idx| self.models.as_ref()?.get(idx))
+            .map(|m| m.id.clone())
+    }
+}
+
+/// Focused field in [`SelectModelState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectModelField {
+    /// Pick from the model list or type a custom model id.
+    #[default]
+    Model,
+    /// Single session vs all sessions in tab.
+    Scope,
+    /// Live `/model` vs Restart `--model`.
+    Mode,
+}
+
+impl SelectModelField {
+    /// Next field.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Model => Self::Scope,
+            Self::Scope => Self::Mode,
+            Self::Mode => Self::Model,
+        }
+    }
+
+    /// Previous field.
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Model => Self::Mode,
+            Self::Scope => Self::Model,
+            Self::Mode => Self::Scope,
+        }
+    }
+}
+
+/// The "select model" dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectModelState {
+    /// Primary session being acted on.
+    pub target: AssignTarget,
+    /// Provider `agent_id` whose models are loaded.
+    pub agent_id: String,
+    /// Current model reported on the session, if known.
+    pub current_model: Option<String>,
+    /// Human-readable active tab name (for bulk scope label).
+    pub tab_label: String,
+    /// Number of eligible sessions in the active tab.
+    pub tab_session_count: usize,
+    /// Single session or all eligible sessions in tab.
+    pub scope: BulkScope,
+    /// Live `/model` switch or restart with `--model`.
+    pub mode: ModelApplyMode,
+    /// Currently focused field.
+    pub focus: SelectModelField,
+    /// Models returned by the provider (`None` while loading).
+    pub models: Option<Vec<ModelOption>>,
+    /// Highlighted index in `models`.
+    pub selected_model: usize,
+    /// Optional custom model name typed by the user (overrides list selection when non-empty).
+    pub custom_model: TextArea,
+    /// Inline validation error.
+    pub error: Option<String>,
+}
+
+impl SelectModelState {
+    /// Creates a select-model dialog for `target`.
+    pub fn new(
+        target: AssignTarget,
+        current_model: Option<String>,
+        tab_label: String,
+        tab_session_count: usize,
+        default_mode: ModelApplyMode,
+    ) -> Self {
+        let agent_id = target.agent_id.clone();
+        Self {
+            target,
+            agent_id,
+            current_model,
+            tab_label,
+            tab_session_count,
+            scope: BulkScope::Selected,
+            mode: default_mode,
+            focus: SelectModelField::Model,
+            models: None,
+            selected_model: 0,
+            custom_model: TextArea::single_line(MAX_MODEL_NAME_LEN),
+            error: None,
+        }
+    }
+
+    /// Returns the chosen model id (typed custom text wins, otherwise the highlighted list item).
+    pub fn chosen_model(&self) -> Option<String> {
+        let typed = self.custom_model.text().trim();
+        if !typed.is_empty() {
+            return Some(typed.to_string());
+        }
+        self.models
+            .as_ref()
+            .and_then(|list| list.get(self.selected_model))
+            .map(|m| m.id.clone())
+    }
 }
 
 /// Focused field in [`NewSessionState`].
@@ -171,17 +511,22 @@ pub struct NewSessionState {
     pub focus: NewSessionField,
     /// Tab group the new session will be attached to, if started from a group tab.
     pub target_group: Option<String>,
+    /// Control-plane session of `target_group`, if one is registered (registration instructions
+    /// will be appended automatically on submit).
+    pub control_plane: Option<SessionEndpoint>,
     /// Validation error from the last submit attempt.
     pub error: Option<String>,
 }
 
 impl NewSessionState {
-    /// Creates a new dialog with `providers`, an optional pre-filled working directory, and an
-    /// optional tab group to attach the launched session to.
+    /// Creates a new dialog with `providers`, an optional pre-filled working directory, an
+    /// optional tab group to attach the launched session to, and that group's control plane if
+    /// any.
     pub fn new(
         providers: Vec<ProviderManifest>,
         default_cwd: Option<&str>,
         target_group: Option<String>,
+        control_plane: Option<SessionEndpoint>,
     ) -> Self {
         let mut cwd = TextArea::single_line(MAX_CWD_CHARS);
         if let Some(dir) = default_cwd {
@@ -194,6 +539,7 @@ impl NewSessionState {
             prompt: TextArea::single_line(MAX_MESSAGE_CHARS),
             focus: NewSessionField::Agent,
             target_group,
+            control_plane,
             error: None,
         }
     }

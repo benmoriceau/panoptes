@@ -91,6 +91,8 @@ mod tests {
                 supports_send_message: true,
                 supports_start_session: true,
                 supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
             },
             ProviderManifest {
                 agent_id: "agent-beta".into(),
@@ -101,13 +103,15 @@ mod tests {
                 supports_send_message: true,
                 supports_start_session: true,
                 supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
             },
         ]
     }
 
     #[test]
     fn cycles_providers_fields_and_edits_inputs() {
-        let mut dialog = NewSessionState::new(providers(), Some("/tmp/init"), None);
+        let mut dialog = NewSessionState::new(providers(), Some("/tmp/init"), None, None);
         assert_eq!(dialog.selected_provider, 0);
         assert_eq!(dialog.focus, NewSessionField::Agent);
 
@@ -143,7 +147,7 @@ mod tests {
 
     #[test]
     fn paste_is_ignored_on_agent_field() {
-        let mut dialog = NewSessionState::new(providers(), Some("/tmp/init"), None);
+        let mut dialog = NewSessionState::new(providers(), Some("/tmp/init"), None, None);
         dialog.paste("ignored");
         assert_eq!(dialog.cwd.text(), "/tmp/init");
         assert_eq!(dialog.prompt.text(), "");

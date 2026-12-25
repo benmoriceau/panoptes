@@ -12,6 +12,7 @@ use super::terminal::TerminalSession;
 use super::theme::Theme;
 use super::view::DashboardScreen;
 use crate::format::ClockZone;
+use crate::group_summaries::GroupSummaryStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::Result;
 use crossterm::event::{Event, EventStream};
@@ -38,6 +39,7 @@ pub async fn run_tui(
     interval_ms: u64,
     startup_warnings: Vec<String>,
     tab_groups: TabGroupStore,
+    group_summaries: GroupSummaryStore,
 ) -> Result<()> {
     let info = AppInfo {
         interval_ms,
@@ -46,7 +48,7 @@ pub async fn run_tui(
             .ok()
             .map(|p| p.display().to_string()),
     };
-    let app = App::new(info, state_rx.borrow().clone(), tab_groups);
+    let app = App::with_summaries(info, state_rx.borrow().clone(), tab_groups, group_summaries);
     let mut session = TerminalSession::enter()?;
     let io = LoopIo {
         state_rx,
@@ -257,7 +259,7 @@ mod tests {
             &rig,
             &[
                 key(KeyCode::Char('s')),
-                key(KeyCode::Char('d')),
+                key(KeyCode::Char('x')),
                 key(KeyCode::Char('y')),
             ],
         );

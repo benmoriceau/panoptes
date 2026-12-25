@@ -1,11 +1,14 @@
 //! Adapter trait and registry for coding-agent session providers.
 
-use crate::error::{ResumeSessionError, SendError, StartSessionError};
+use crate::error::{
+    RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
+};
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
 use panoptes_dash_protocol::{
-    ProviderManifest, ResumeSessionResult, SendMessageResult, SessionConversation, SessionLink,
-    SessionSnapshot, StartSessionParams, StartSessionResult,
+    ModelOption, ProviderManifest, RestartSessionResult, ResumeSessionResult, SendMessageResult,
+    SessionConversation, SessionLink, SessionSnapshot, SetModelResult, StartSessionParams,
+    StartSessionResult,
 };
 
 pub use crate::error::{AdapterError, AdapterResult};
@@ -104,8 +107,50 @@ pub trait AgentAdapter: Send + Sync {
     async fn resume_session(
         &self,
         _session: &SessionSnapshot,
+        _model: Option<&str>,
     ) -> AdapterResult<ResumeSessionResult> {
         Err(ResumeSessionError::Unsupported {
+            agent_id: self.manifest().agent_id,
+        }
+        .into())
+    }
+
+    /// Restarts a session: terminates any live process after re-verifying it on disk, waits for
+    /// exit, and reopens it with the agent's resume command (optionally with `model`).
+    ///
+    /// Called only by the engine's restart path, when this adapter's manifest declares
+    /// `supports_restart_session`, with the session exactly as this adapter's own poll last
+    /// reported it.
+    async fn restart_session(
+        &self,
+        _session: &SessionSnapshot,
+        _model: Option<&str>,
+    ) -> AdapterResult<RestartSessionResult> {
+        Err(RestartSessionError::Unsupported {
+            agent_id: self.manifest().agent_id,
+        }
+        .into())
+    }
+
+    /// Lists available models for this provider.
+    ///
+    /// Defaults to an empty list when the provider does not expose a model catalog.
+    async fn list_models(&self) -> AdapterResult<Vec<ModelOption>> {
+        Ok(Vec::new())
+    }
+
+    /// Changes the model of a live session (for example, by typing `/model <model>` into its
+    /// terminal after re-verifying the target).
+    ///
+    /// Called only by the engine's model-selection path, when this adapter's manifest declares
+    /// `supports_model_selection`, with the session exactly as this adapter's own poll last
+    /// reported it.
+    async fn set_model(
+        &self,
+        _session: &SessionSnapshot,
+        _model: &str,
+    ) -> AdapterResult<SetModelResult> {
+        Err(SetModelError::Unsupported {
             agent_id: self.manifest().agent_id,
         }
         .into())
@@ -175,6 +220,8 @@ mod tests {
                 supports_send_message: false,
                 supports_start_session: false,
                 supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
             }
         }
 
@@ -245,10 +292,26 @@ mod tests {
         let closed = crate::test_support::session("mini", "sess-99")
             .status(panoptes_dash_protocol::SessionStatus::Close)
             .build();
-        let err = minimal().resume_session(&closed).await.unwrap_err();
+        let err = minimal().resume_session(&closed, None).await.unwrap_err();
         assert!(matches!(
             err,
             AdapterError::ResumeSession(ResumeSessionError::Unsupported { agent_id }) if agent_id == "mini"
+        ));
+    }
+
+    #[tokio::test]
+    async fn default_restart_and_model_methods_are_unsupported_or_empty() {
+        let sess = crate::test_support::session("mini", "sess-99").build();
+        let err = minimal().restart_session(&sess, None).await.unwrap_err();
+        assert!(matches!(
+            err,
+            AdapterError::RestartSession(RestartSessionError::Unsupported { agent_id }) if agent_id == "mini"
+        ));
+        assert!(minimal().list_models().await.unwrap().is_empty());
+        let err = minimal().set_model(&sess, "opus").await.unwrap_err();
+        assert!(matches!(
+            err,
+            AdapterError::SetModel(SetModelError::Unsupported { agent_id }) if agent_id == "mini"
         ));
     }
 

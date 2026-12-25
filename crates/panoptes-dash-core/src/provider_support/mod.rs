@@ -39,6 +39,16 @@ pub fn system_launch() -> Launch {
     Box::new(terminal::launch_in_terminal)
 }
 
+/// Callback that sends `SIGTERM` to a verified process PID and waits briefly for it to exit.
+///
+/// Production providers use [`system_terminate`]; tests substitute an in-memory recorder.
+pub type Terminate = Box<dyn Fn(u32) -> Result<(), String> + Send + Sync>;
+
+/// Default [`Terminate`] implementation backed by [`process::terminate_and_wait`] (5s timeout).
+pub fn system_terminate() -> Terminate {
+    Box::new(|pid| process::terminate_and_wait(pid, std::time::Duration::from_secs(5)))
+}
+
 /// Resolves and validates a requested working directory for a local coding-agent launch.
 ///
 /// Expands a leading `~` or `~/` using `home_dir`, falls back to `default_dir` (or

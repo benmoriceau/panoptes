@@ -17,13 +17,26 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
 /// Smallest inner size that still shows the tile's content lines.
 const MIN_INNER: (u16, u16) = (8, 4);
 
-/// The tab group a tile belongs to, shown as `[name]`.
+/// The tab group a tile belongs to, shown as `[name]` (or `[★ name]` for a control plane).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TabGroupBadge<'a> {
     /// Tab group name.
     pub name: &'a str,
     /// Badge colour.
     pub color: Color,
+    /// Whether this session is the group's control plane.
+    pub is_control_plane: bool,
+}
+
+impl TabGroupBadge<'_> {
+    /// Display text inside brackets (`★ name` for a control plane, `name` otherwise).
+    pub fn label(self) -> String {
+        if self.is_control_plane {
+            format!("★ {}", self.name)
+        } else {
+            self.name.to_string()
+        }
+    }
 }
 
 /// The tab group badge of `session`, if it is assigned to a tab group.
@@ -39,6 +52,7 @@ pub fn tab_group_badge<'a>(
             color: groups
                 .group_index(name)
                 .map_or(theme.badge_fallback, |idx| theme.tab_group_color(idx)),
+            is_control_plane: groups.is_control_plane(&session.agent_id, &session.session_id),
         })
 }
 
@@ -116,7 +130,8 @@ impl SessionTile<'_> {
         let mut fallback = None;
         if let Some(badge) = self.tab_group_badge {
             if avail_top >= 5 {
-                let label = format!(" [{}] ", truncate_end(badge.name, avail_top - 4));
+                let text = badge.label();
+                let label = format!(" [{}] ", truncate_end(&text, avail_top - 4));
                 block = block.title_top(
                     Line::from(Span::styled(label, t.bold(badge.color))).right_aligned(),
                 );
@@ -132,7 +147,7 @@ impl SessionTile<'_> {
         let mut spans = vec![StatusBadge::new(self.session.status, self.spinner_frame, t).span()];
         if let Some(badge) = fallback {
             spans.push(Span::styled(
-                format!(" · [{}]", badge.name),
+                format!(" · [{}]", badge.label()),
                 t.bold(badge.color),
             ));
         }
@@ -275,6 +290,7 @@ mod tests {
                 tab_group_badge: Some(TabGroupBadge {
                     name: "Backend",
                     color: theme.tab_group_color(1),
+                    is_control_plane: false,
                 }),
                 ..tile(session, &theme)
             },
@@ -293,6 +309,7 @@ mod tests {
                 tab_group_badge: Some(TabGroupBadge {
                     name: "Frontend",
                     color: theme.tab_group_color(0),
+                    is_control_plane: false,
                 }),
                 ..tile(session, &theme)
             },
@@ -341,7 +358,8 @@ mod tests {
             badge,
             TabGroupBadge {
                 name: "B",
-                color: theme.tab_group_color(1)
+                color: theme.tab_group_color(1),
+                is_control_plane: false,
             }
         );
         assert!(tab_group_badge(&groups, &theme, &sample_sessions()[1]).is_none());

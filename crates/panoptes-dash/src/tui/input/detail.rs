@@ -18,6 +18,8 @@ impl DetailState {
             DetailCommand::ToggleTools => return Some(Action::ToggleTools),
             DetailCommand::ComposeMessage => return Some(Action::OpenComposer),
             DetailCommand::SwitchTo => return Some(Action::SwitchTo(self.target.clone())),
+            DetailCommand::RestartSession => return Some(Action::OpenRestartSession),
+            DetailCommand::SelectModel => return Some(Action::OpenSelectModel),
             DetailCommand::ScrollUp => self.scroll_up(1),
             DetailCommand::ScrollDown => self.scroll_down(1),
             DetailCommand::PageUp => self.scroll_up(page),

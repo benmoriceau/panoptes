@@ -19,6 +19,7 @@ use super::state::{
     TabSummary, ViewOptions, tab_index, tab_summaries, visible_sessions,
 };
 use super::theme::SPINNER_FRAMES;
+use crate::group_summaries::GroupSummaryStore;
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_protocol::{DashboardState, ProviderManifest, SessionSnapshot};
 
@@ -29,6 +30,8 @@ pub struct App {
     pub state: DashboardState,
     /// The user's tab groups.
     pub tab_groups: TabGroupStore,
+    /// Persisted per-group control-plane status summaries.
+    pub group_summaries: GroupSummaryStore,
     /// Filters, sort order and detail-view preferences.
     pub view: ViewOptions,
     /// Active tab.
@@ -57,10 +60,22 @@ pub struct App {
 
 impl App {
     /// A dashboard showing `state`, with nothing selected or open yet.
+    #[cfg(test)]
     pub fn new(info: AppInfo, state: DashboardState, tab_groups: TabGroupStore) -> Self {
+        Self::with_summaries(info, state, tab_groups, GroupSummaryStore::new_in_memory())
+    }
+
+    /// A dashboard showing `state` with preloaded persisted group summaries.
+    pub fn with_summaries(
+        info: AppInfo,
+        state: DashboardState,
+        tab_groups: TabGroupStore,
+        group_summaries: GroupSummaryStore,
+    ) -> Self {
         let mut app = Self {
             state,
             tab_groups,
+            group_summaries,
             view: ViewOptions::default(),
             active_tab: ActiveTab::All,
             selection: Selection::default(),
@@ -118,6 +133,22 @@ impl App {
                 self.on_session_resumed(&label, result);
                 Vec::new()
             }
+            AppEvent::SessionRestarted { label, result } => {
+                self.on_session_restarted(&label, result);
+                Vec::new()
+            }
+            AppEvent::ModelsLoaded { agent_id, result } => {
+                self.on_models_loaded(&agent_id, result);
+                Vec::new()
+            }
+            AppEvent::ModelSet {
+                label,
+                model,
+                result,
+            } => {
+                self.on_model_set(&label, &model, result);
+                Vec::new()
+            }
             AppEvent::SessionStarted {
                 ticket,
                 agent_id,
@@ -126,6 +157,10 @@ impl App {
             } => self.on_session_started(ticket, &agent_id, &display_name, result),
             AppEvent::TabGroupsSaved(result) => {
                 self.on_tab_groups_saved(result);
+                Vec::new()
+            }
+            AppEvent::GroupSummariesLoaded(summaries) => {
+                self.group_summaries = summaries;
                 Vec::new()
             }
         }

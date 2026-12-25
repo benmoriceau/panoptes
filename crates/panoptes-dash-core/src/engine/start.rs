@@ -7,6 +7,7 @@
 
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
 use crate::error::{SendError, StartSessionError, error_chain};
+use crate::provider_support::process::validate_model_name;
 use crate::terminal;
 use panoptes_dash_protocol::{StartSessionParams, StartSessionResult};
 use std::sync::Arc;
@@ -58,7 +59,12 @@ fn validate_params(params: &StartSessionParams) -> Result<StartSessionParams, St
         }
     };
 
-    Ok(StartSessionParams { cwd, prompt })
+    let model = match params.model.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => Some(validate_model_name(raw).map_err(StartSessionError::InvalidModel)?),
+    };
+
+    Ok(StartSessionParams { cwd, prompt, model })
 }
 
 fn into_start_error(err: AdapterError) -> StartSessionError {
@@ -109,6 +115,7 @@ mod tests {
                 &StartSessionParams {
                     cwd: Some("  /tmp/repo  ".into()),
                     prompt: Some("Fix\x1b[31m tests\n\n".into()),
+                    model: Some("  opus  ".into()),
                 },
             )
             .await
@@ -121,6 +128,7 @@ mod tests {
             vec![StartSessionParams {
                 cwd: Some("/tmp/repo".into()),
                 prompt: Some("Fix[31m tests".into()),
+                model: Some("opus".into()),
             }]
         );
     }
@@ -137,6 +145,7 @@ mod tests {
                 &StartSessionParams {
                     cwd: Some("   ".into()),
                     prompt: Some("  \n\t ".into()),
+                    model: Some("   ".into()),
                 },
             )
             .await
@@ -157,6 +166,7 @@ mod tests {
                 &StartSessionParams {
                     cwd: Some("/tmp/repo\nrm -rf /".into()),
                     prompt: None,
+                    model: None,
                 },
             )
             .await
@@ -178,6 +188,7 @@ mod tests {
                 &StartSessionParams {
                     cwd: None,
                     prompt: Some("x".repeat(MAX_MESSAGE_CHARS + 1)),
+                    model: None,
                 },
             )
             .await

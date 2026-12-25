@@ -152,6 +152,7 @@ impl AntigravityHome {
                 })
             }),
             launch: Box::new(|_| Ok("recorded-terminal".into())),
+            terminate: Box::new(|_| Ok(())),
             runner,
             clock: Arc::new(FixedClock(now_ms)),
         };
@@ -183,6 +184,7 @@ impl AntigravityHome {
                 sink.record(cmd);
                 Ok("recorded-terminal".into())
             }),
+            terminate: Box::new(|_| Ok(())),
             runner: Arc::new(runner),
             clock: Arc::new(FixedClock(NOW_MS)),
         };

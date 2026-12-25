@@ -194,6 +194,8 @@ pub(crate) struct FakeAdapter {
     supports_send_message: bool,
     supports_start_session: bool,
     supports_resume_session: bool,
+    supports_restart_session: bool,
+    supports_model_selection: bool,
     pub(crate) sessions: Mutex<Vec<SessionSnapshot>>,
     pub(crate) links: Mutex<Vec<SessionLink>>,
     pub(crate) conversations: Mutex<HashMap<String, SessionConversation>>,
@@ -209,6 +211,9 @@ pub(crate) struct FakeAdapter {
     pub(crate) started: Mutex<Vec<StartSessionParams>>,
     pub(crate) resume_failure: Mutex<Option<ResumeFailure>>,
     pub(crate) resumed: Mutex<Vec<SessionSnapshot>>,
+    pub(crate) restarted: Mutex<Vec<(SessionSnapshot, Option<String>)>>,
+    pub(crate) models: Mutex<Vec<panoptes_dash_protocol::ModelOption>>,
+    pub(crate) set_models: Mutex<Vec<(SessionSnapshot, String)>>,
     pub(crate) shutdown_called: Arc<AtomicBool>,
 }
 
@@ -221,6 +226,8 @@ impl FakeAdapter {
             supports_send_message: false,
             supports_start_session: false,
             supports_resume_session: false,
+            supports_restart_session: false,
+            supports_model_selection: false,
             sessions: Mutex::new(Vec::new()),
             links: Mutex::new(Vec::new()),
             conversations: Mutex::new(HashMap::new()),
@@ -235,6 +242,9 @@ impl FakeAdapter {
             started: Mutex::new(Vec::new()),
             resume_failure: Mutex::new(None),
             resumed: Mutex::new(Vec::new()),
+            restarted: Mutex::new(Vec::new()),
+            models: Mutex::new(Vec::new()),
+            set_models: Mutex::new(Vec::new()),
             shutdown_called: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -260,6 +270,23 @@ impl FakeAdapter {
     /// Declares `supports_resume_session: true`.
     pub(crate) fn resume_capable(mut self) -> Self {
         self.supports_resume_session = true;
+        self
+    }
+
+    /// Declares `supports_restart_session: true`.
+    pub(crate) fn restart_capable(mut self) -> Self {
+        self.supports_restart_session = true;
+        self
+    }
+
+    /// Declares `supports_model_selection: true`.
+    pub(crate) fn model_capable(mut self) -> Self {
+        self.supports_model_selection = true;
+        self
+    }
+
+    pub(crate) fn with_models(self, models: Vec<panoptes_dash_protocol::ModelOption>) -> Self {
+        *lock(&self.models) = models;
         self
     }
 
@@ -299,6 +326,14 @@ impl FakeAdapter {
         lock(&self.resumed).clone()
     }
 
+    pub(crate) fn restarted(&self) -> Vec<(SessionSnapshot, Option<String>)> {
+        lock(&self.restarted).clone()
+    }
+
+    pub(crate) fn set_models(&self) -> Vec<(SessionSnapshot, String)> {
+        lock(&self.set_models).clone()
+    }
+
     pub(crate) fn was_shut_down(&self) -> bool {
         self.shutdown_called.load(Ordering::SeqCst)
     }
@@ -316,6 +351,8 @@ impl AgentAdapter for FakeAdapter {
             supports_send_message: self.supports_send_message,
             supports_start_session: self.supports_start_session,
             supports_resume_session: self.supports_resume_session,
+            supports_restart_session: self.supports_restart_session,
+            supports_model_selection: self.supports_model_selection,
         }
     }
 
@@ -409,6 +446,7 @@ impl AgentAdapter for FakeAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
+        _model: Option<&str>,
     ) -> AdapterResult<ResumeSessionResult> {
         lock(&self.resumed).push(session.clone());
         match lock(&self.resume_failure).clone() {
@@ -423,6 +461,34 @@ impl AgentAdapter for FakeAdapter {
                 launch: Some(format!("fake:resumed:{}", session.session_id)),
             }),
         }
+    }
+
+    async fn restart_session(
+        &self,
+        session: &SessionSnapshot,
+        model: Option<&str>,
+    ) -> AdapterResult<panoptes_dash_protocol::RestartSessionResult> {
+        lock(&self.restarted).push((session.clone(), model.map(str::to_string)));
+        Ok(panoptes_dash_protocol::RestartSessionResult {
+            ok: true,
+            launch: Some(format!("fake:restarted:{}", session.session_id)),
+        })
+    }
+
+    async fn list_models(&self) -> AdapterResult<Vec<panoptes_dash_protocol::ModelOption>> {
+        Ok(lock(&self.models).clone())
+    }
+
+    async fn set_model(
+        &self,
+        session: &SessionSnapshot,
+        model: &str,
+    ) -> AdapterResult<panoptes_dash_protocol::SetModelResult> {
+        lock(&self.set_models).push((session.clone(), model.to_string()));
+        Ok(panoptes_dash_protocol::SetModelResult {
+            ok: true,
+            detail: Some(format!("fake:model:{}:{model}", session.session_id)),
+        })
     }
 
     async fn shutdown(&self) {

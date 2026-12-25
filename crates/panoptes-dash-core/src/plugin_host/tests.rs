@@ -558,6 +558,7 @@ async fn start_session_calls_plugin_and_decodes_result() {
     let params = panoptes_dash_protocol::StartSessionParams {
         cwd: Some("/tmp/repo".into()),
         prompt: Some("Audit".into()),
+        model: None,
     };
     let result = adapter.start_session(&params).await.unwrap();
     assert_eq!(result.session_id.as_deref(), Some("new-9"));
@@ -645,7 +646,7 @@ async fn resume_session_calls_plugin_with_the_session_id_and_decodes_result() {
         json!({ "result": { "ok": true, "launch": "plugin-rpc" } }),
     );
     let (adapter, installed) = spawn_plugin(plugin).await;
-    let result = adapter.resume_session(&closed("s9")).await.unwrap();
+    let result = adapter.resume_session(&closed("s9"), None).await.unwrap();
     assert!(result.ok);
     assert_eq!(result.launch.as_deref(), Some("plugin-rpc"));
     assert_eq!(
@@ -667,7 +668,10 @@ async fn resume_session_never_calls_a_plugin_without_support() {
     let plugin =
         FakePlugin::new(manifest).on(methods::RESUME_SESSION, json!({ "result": { "ok": true } }));
     let (adapter, installed) = spawn_plugin(plugin).await;
-    let err = adapter.resume_session(&closed("s1")).await.unwrap_err();
+    let err = adapter
+        .resume_session(&closed("s1"), None)
+        .await
+        .unwrap_err();
     assert_eq!(
         resume_error(&err),
         &ResumeSessionError::Unsupported {
@@ -680,7 +684,10 @@ async fn resume_session_never_calls_a_plugin_without_support() {
 #[tokio::test]
 async fn resume_session_method_not_found_maps_to_unsupported() {
     let (adapter, _plugin) = spawn_plugin(FakePlugin::capable("fake")).await;
-    let err = adapter.resume_session(&closed("s1")).await.unwrap_err();
+    let err = adapter
+        .resume_session(&closed("s1"), None)
+        .await
+        .unwrap_err();
     assert_eq!(
         resume_error(&err),
         &ResumeSessionError::Unsupported {
@@ -696,7 +703,10 @@ async fn resume_session_rpc_failure_maps_to_launch_error() {
         error_reply(error_codes::SERVER_ERROR, "already running"),
     );
     let (adapter, _plugin) = spawn_plugin(plugin).await;
-    let err = adapter.resume_session(&closed("s1")).await.unwrap_err();
+    let err = adapter
+        .resume_session(&closed("s1"), None)
+        .await
+        .unwrap_err();
     assert!(matches!(
         resume_error(&err),
         ResumeSessionError::Launch(detail) if detail.contains("already running")
@@ -710,7 +720,10 @@ async fn resume_session_malformed_result_maps_to_launch_error() {
         json!({ "result": { "launch": "missing ok" } }),
     );
     let (adapter, _plugin) = spawn_plugin(plugin).await;
-    let err = adapter.resume_session(&closed("s1")).await.unwrap_err();
+    let err = adapter
+        .resume_session(&closed("s1"), None)
+        .await
+        .unwrap_err();
     assert!(matches!(
         resume_error(&err),
         ResumeSessionError::Launch(detail) if detail.contains("agent.resume_session")

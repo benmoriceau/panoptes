@@ -67,7 +67,7 @@ impl DetailHeader<'_> {
             .map(|d| format!(" ({d})"))
             .unwrap_or_default();
         let group = match self.group {
-            Some(badge) => Span::styled(format!("Group: [{}]", badge.name), t.bold(badge.color)),
+            Some(badge) => Span::styled(format!("Group: [{}]", badge.label()), t.bold(badge.color)),
             None => Span::styled("Group: none", t.muted()),
         };
         let pid = s.pid.map_or_else(|| "-".to_string(), |p| p.to_string());
@@ -154,6 +154,7 @@ mod tests {
             group: Some(TabGroupBadge {
                 name: "Core",
                 color: theme.tab_group_color(0),
+                is_control_plane: false,
             }),
             peers: &peers,
             message_count: 12,

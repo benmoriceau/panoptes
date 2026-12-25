@@ -104,6 +104,12 @@ pub enum Command {
     Start(StartArgs),
     /// Reopen a closed session with its agent's resume command (accepts full ID or unique prefix)
     Resume(ResumeArgs),
+    /// Restart one session (or all active sessions with --all), optionally switching model
+    Restart(RestartArgs),
+    /// Switch the model of one or all sessions, or list available models for a provider
+    Model(ModelArgs),
+    /// Read, update, or clear a group's persistent control-plane status summary
+    Summary(SummaryArgs),
 }
 
 impl Command {
@@ -115,6 +121,9 @@ impl Command {
             Self::Send(_) => "send",
             Self::Start(_) => "start",
             Self::Resume(_) => "resume",
+            Self::Restart(_) => "restart",
+            Self::Model(_) => "model",
+            Self::Summary(_) => "summary",
         }
     }
 }
@@ -177,6 +186,10 @@ pub struct StartArgs {
     #[arg(long, value_name = "TEXT")]
     pub prompt: Option<String>,
 
+    /// Optional model identifier or alias to launch the session with
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+
     /// Output StartSessionResult as JSON
     #[arg(long)]
     pub json: bool,
@@ -187,7 +200,139 @@ pub struct ResumeArgs {
     /// Session ID or unique prefix of a closed session
     pub session_id: String,
 
+    /// Optional model identifier or alias to pass when reopening the session
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+
     /// Output ResumeSessionResult as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct RestartArgs {
+    /// Session ID or unique prefix (omit when using --all)
+    #[arg(required_unless_present = "all", conflicts_with = "all")]
+    pub session_id: Option<String>,
+
+    /// Restart all open restart-capable sessions (optionally filtered by --agent or --group)
+    #[arg(long)]
+    pub all: bool,
+
+    /// With --all, only restart sessions belonging to this provider agent_id
+    #[arg(long, value_name = "AGENT_ID", requires = "all")]
+    pub agent: Option<String>,
+
+    /// With --all, only restart sessions in this tab group
+    #[arg(long, value_name = "GROUP", requires = "all")]
+    pub group: Option<String>,
+
+    /// Optional model identifier or alias to pass when reopening
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+
+    /// Output result(s) as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ModelArgs {
+    /// List available models for the given provider agent_id
+    #[arg(long, value_name = "AGENT_ID", conflicts_with_all = ["session_id", "all", "model", "restart"])]
+    pub list: Option<String>,
+
+    /// Session ID or unique prefix (omit when using --all or --list)
+    #[arg(
+        required_unless_present_any = ["all", "list"],
+        conflicts_with_all = ["all", "list"]
+    )]
+    pub session_id: Option<String>,
+
+    /// Switch the model of all open eligible sessions (optionally filtered by --agent or --group)
+    #[arg(long, conflicts_with = "list")]
+    pub all: bool,
+
+    /// With --all, only update sessions belonging to this provider agent_id
+    #[arg(long, value_name = "AGENT_ID", requires = "all")]
+    pub agent: Option<String>,
+
+    /// With --all, only update sessions in this tab group
+    #[arg(long, value_name = "GROUP", requires = "all")]
+    pub group: Option<String>,
+
+    /// Restart each target session with `--model=<MODEL>` instead of live-switching via `/model`
+    #[arg(long, conflicts_with = "list")]
+    pub restart: bool,
+
+    /// Model identifier or alias to select
+    #[arg(
+        long = "set",
+        short = 'm',
+        value_name = "MODEL",
+        required_unless_present = "list"
+    )]
+    pub model: Option<String>,
+
+    /// Output result(s) as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct SummaryArgs {
+    /// Summary operation to perform
+    #[command(subcommand)]
+    pub action: SummaryAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum SummaryAction {
+    /// Persist the control plane's concise status summary for a group
+    Set(SummarySetArgs),
+    /// Read the persisted summary for one group (or all groups if omitted)
+    Get(SummaryGetArgs),
+    /// Clear the persisted summary for a group
+    Clear(SummaryClearArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct SummarySetArgs {
+    /// Tab group name (matched ignoring ASCII case)
+    pub group: String,
+
+    /// Concise single-line status describing what the control plane is currently doing
+    #[arg(required = true, num_args = 1..)]
+    pub status: Vec<String>,
+
+    /// Output the saved summary record as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+impl SummarySetArgs {
+    /// The status words joined with single spaces, as typed on the command line.
+    pub fn text(&self) -> String {
+        self.status.join(" ")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct SummaryGetArgs {
+    /// Tab group name (omit to list all persisted group summaries)
+    pub group: Option<String>,
+
+    /// Output summary record(s) as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct SummaryClearArgs {
+    /// Tab group name (matched ignoring ASCII case)
+    pub group: String,
+
+    /// Output result as JSON
     #[arg(long)]
     pub json: bool,
 }
@@ -255,16 +400,93 @@ mod tests {
             agent_id: "demo-agent".into(),
             cwd: Some(PathBuf::from("/tmp/work")),
             prompt: Some("Audit".into()),
+            model: None,
             json: true,
         })
     )]
     #[case::resume(
         &["resume", "abc123"],
-        Command::Resume(ResumeArgs { session_id: "abc123".into(), json: false })
+        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, json: false })
     )]
     #[case::resume_json(
         &["resume", "abc123", "--json"],
-        Command::Resume(ResumeArgs { session_id: "abc123".into(), json: true })
+        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, json: true })
+    )]
+    #[case::restart_single(
+        &["restart", "abc123", "--model", "opus"],
+        Command::Restart(RestartArgs {
+            session_id: Some("abc123".into()),
+            all: false,
+            agent: None,
+            group: None,
+            model: Some("opus".into()),
+            json: false,
+        })
+    )]
+    #[case::restart_all(
+        &["restart", "--all", "--agent", "claude-code", "--model", "opus", "--json"],
+        Command::Restart(RestartArgs {
+            session_id: None,
+            all: true,
+            agent: Some("claude-code".into()),
+            group: None,
+            model: Some("opus".into()),
+            json: true,
+        })
+    )]
+    #[case::model_list(
+        &["model", "--list", "claude-code", "--json"],
+        Command::Model(ModelArgs {
+            list: Some("claude-code".into()),
+            session_id: None,
+            all: false,
+            agent: None,
+            group: None,
+            restart: false,
+            model: None,
+            json: true,
+        })
+    )]
+    #[case::model_all(
+        &["model", "--all", "--set", "opus", "--restart"],
+        Command::Model(ModelArgs {
+            list: None,
+            session_id: None,
+            all: true,
+            agent: None,
+            group: None,
+            restart: true,
+            model: Some("opus".into()),
+            json: false,
+        })
+    )]
+    #[case::summary_set(
+        &["summary", "set", "Backend", "Coordinating", "2", "workers", "--json"],
+        Command::Summary(SummaryArgs {
+            action: SummaryAction::Set(SummarySetArgs {
+                group: "Backend".into(),
+                status: vec!["Coordinating".into(), "2".into(), "workers".into()],
+                json: true,
+            })
+        })
+    )]
+    #[case::summary_get(
+        &["summary", "get", "Backend"],
+        Command::Summary(SummaryArgs {
+            action: SummaryAction::Get(SummaryGetArgs {
+                group: Some("Backend".into()),
+                json: false,
+            })
+        })
+    )]
+    #[case::summary_clear(
+        &["summary", "clear", "Backend", "--json"],
+        Command::Summary(SummaryArgs {
+            action: SummaryAction::Clear(SummaryClearArgs {
+                group: "Backend".into(),
+                json: true,
+            })
+        })
     )]
     fn parses_subcommand(#[case] args: &[&str], #[case] expected: Command) {
         let command = parse(args).command;

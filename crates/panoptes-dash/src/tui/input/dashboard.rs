@@ -24,6 +24,8 @@ pub(super) fn handle_key(key: KeyEvent) -> Option<Action> {
         DashboardCommand::DeleteTabGroup => Action::RequestDeleteTabGroup,
         DashboardCommand::NewSession => Action::OpenNewSession,
         DashboardCommand::SwitchTo => Action::SwitchToSelected,
+        DashboardCommand::RestartSession => Action::OpenRestartSession,
+        DashboardCommand::SelectModel => Action::OpenSelectModel,
         DashboardCommand::Delete => Action::RequestDelete,
         DashboardCommand::ToggleClosed => Action::ToggleClosed,
         DashboardCommand::CycleFilter => Action::CycleFilter,
@@ -60,7 +62,7 @@ mod tests {
     #[case::upper_d(KeyCode::Char('D'), Action::RequestDeleteTabGroup)]
     #[case::plus(KeyCode::Char('+'), Action::OpenNewSession)]
     #[case::s(KeyCode::Char('s'), Action::SwitchToSelected)]
-    #[case::d(KeyCode::Char('d'), Action::RequestDelete)]
+    #[case::x(KeyCode::Char('x'), Action::RequestDelete)]
     #[case::digit(KeyCode::Char('3'), Action::JumpToTab(3))]
     fn keys_map_to_actions(#[case] code: KeyCode, #[case] expected: Action) {
         assert_eq!(handle_key(key(code)), Some(expected));

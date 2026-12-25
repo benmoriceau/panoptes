@@ -1,6 +1,6 @@
 //! "Start New Session" dialog.
 
-use crate::text::truncate_end;
+use crate::text::{fit_session_id, truncate_end};
 use crate::tui::keymap::{NEW_SESSION, Placement, hints};
 use crate::tui::layout::centered::centered_fixed;
 use crate::tui::state::{NewSessionField, NewSessionState};
@@ -117,6 +117,9 @@ impl NewSessionModal<'_> {
         let help = match self.state.focus {
             NewSessionField::Agent => "←/→ or 1-9: choose agent · launches in a new terminal",
             NewSessionField::Directory => "Working directory (leave empty for current directory)",
+            NewSessionField::Prompt if self.state.control_plane.is_some() => {
+                "Optional task prompt (control-plane registration appended)"
+            }
             NewSessionField::Prompt => {
                 "Optional initial prompt (leave empty for interactive shell)"
             }
@@ -137,6 +140,19 @@ impl NewSessionModal<'_> {
                 Span::styled(
                     truncate_end(group, width.saturating_sub(10)),
                     t.bold(t.accent),
+                ),
+            ]));
+        }
+        if let Some(cp) = &self.state.control_plane {
+            let short_id = fit_session_id(&cp.session_id, 14);
+            lines.push(Line::from(vec![
+                Span::styled("  Control:", t.dim()),
+                Span::styled(
+                    truncate_end(
+                        &format!(" ★ {short_id} (auto-registers)"),
+                        width.saturating_sub(10),
+                    ),
+                    t.bold(t.success),
                 ),
             ]));
         }
@@ -170,7 +186,8 @@ impl Widget for NewSessionModal<'_> {
         if area.width < MIN_AREA.0 || area.height < MIN_AREA.1 {
             return;
         }
-        let popup = centered_fixed(SIZE.0, SIZE.1, area);
+        let height = SIZE.1 + u16::from(self.state.control_plane.is_some());
+        let popup = centered_fixed(SIZE.0, height, area);
         let t = self.theme;
         Popup::new(" + Start New Session ", t.bold(t.success), t.fg(t.accent)).render(popup, buf);
         let inner = Popup::inner(popup);
@@ -198,6 +215,8 @@ mod tests {
                 supports_send_message: true,
                 supports_start_session: true,
                 supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
             },
             ProviderManifest {
                 agent_id: "agent-beta".into(),
@@ -208,6 +227,8 @@ mod tests {
                 supports_send_message: true,
                 supports_start_session: true,
                 supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
             },
         ]
     }
@@ -226,7 +247,7 @@ mod tests {
 
     #[test]
     fn renders_provider_picker_and_prefilled_cwd() {
-        let state = NewSessionState::new(providers(), Some("/tmp/repo"), None);
+        let state = NewSessionState::new(providers(), Some("/tmp/repo"), None, None);
         let out = render(&state);
         assert!(out.contains("+ Start New Session"));
         assert!(out.contains("Agent Alpha"));
@@ -237,15 +258,36 @@ mod tests {
 
     #[test]
     fn renders_target_group_when_opened_from_group_tab() {
-        let state = NewSessionState::new(providers(), Some("/tmp/repo"), Some("Frontend".into()));
+        let state = NewSessionState::new(
+            providers(),
+            Some("/tmp/repo"),
+            Some("Frontend".into()),
+            None,
+        );
         let out = render(&state);
         assert!(out.contains("Group:  Frontend"));
         insta::assert_snapshot!(out);
     }
 
     #[test]
+    fn renders_control_plane_notice_when_group_has_control_plane() {
+        let state = NewSessionState::new(
+            providers(),
+            Some("/tmp/repo"),
+            Some("Ops".into()),
+            Some(panoptes_dash_protocol::SessionEndpoint {
+                agent_id: "agent-alpha".into(),
+                session_id: "cp-12345678".into(),
+            }),
+        );
+        let out = render(&state);
+        assert!(out.contains("Group:  Ops"));
+        assert!(out.contains("Control: ★ cp-12345678 (auto-registers)"));
+    }
+
+    #[test]
     fn renders_focused_prompt_and_validation_error() {
-        let mut state = NewSessionState::new(providers(), Some("/tmp/repo"), None);
+        let mut state = NewSessionState::new(providers(), Some("/tmp/repo"), None, None);
         state.selected_provider = 1;
         state.focus = NewSessionField::Prompt;
         state.prompt.insert_str("Fix tests");

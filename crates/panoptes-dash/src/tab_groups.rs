@@ -110,6 +110,14 @@ struct TileAssignment {
     group: String,
 }
 
+/// On-disk association between a tab group and its control plane session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct GroupControlPlane {
+    group: String,
+    agent_id: String,
+    session_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct PersistedGroupsFile {
     #[serde(default = "default_version")]
@@ -118,18 +126,23 @@ struct PersistedGroupsFile {
     groups: Vec<String>,
     #[serde(default)]
     assignments: Vec<TileAssignment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    control_planes: Vec<GroupControlPlane>,
 }
 
 fn default_version() -> u32 {
     FILE_VERSION
 }
 
-/// User-created tab groups, single-group assignments, and the file they persist to.
+/// User-created tab groups, single-group assignments, optional per-group control planes, and
+/// the file they persist to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabGroupStore {
     groups: Vec<String>,
     /// Ordered so the saved file lists assignments by `(agent_id, session_id)`.
     assignments: BTreeMap<SessionEndpoint, String>,
+    /// Control plane session per canonical tab group name.
+    control_planes: BTreeMap<String, SessionEndpoint>,
     persist_path: Option<PathBuf>,
 }
 
@@ -143,6 +156,7 @@ impl TabGroupStore {
         Self {
             groups: Vec::new(),
             assignments: BTreeMap::new(),
+            control_planes: BTreeMap::new(),
             persist_path,
         }
     }
@@ -173,9 +187,11 @@ impl TabGroupStore {
             Ok(Some(file)) => {
                 let groups = sanitize_loaded_groups(file.groups);
                 let assignments = sanitize_loaded_assignments(file.assignments, &groups);
+                let control_planes = sanitize_loaded_control_planes(file.control_planes, &groups);
                 let store = Self {
                     groups,
                     assignments,
+                    control_planes,
                     persist_path: Some(path),
                 };
                 (store, None)
@@ -194,6 +210,11 @@ impl TabGroupStore {
         self.groups.iter().any(|g| g == name)
     }
 
+    /// Canonical stored spelling of `name` (matched ignoring ASCII case), if it exists.
+    pub fn canonical_group_name(&self, name: &str) -> Option<&str> {
+        self.find_group_ignoring_case(name).map(String::as_str)
+    }
+
     /// Position of the tab group named exactly `name` in [`Self::groups`].
     pub fn group_index(&self, name: &str) -> Option<usize> {
         self.groups.iter().position(|g| g == name)
@@ -204,6 +225,45 @@ impl TabGroupStore {
         self.assignments
             .get(&endpoint(agent_id, session_id))
             .map(String::as_str)
+    }
+
+    /// Control plane session registered for `group` (matched ignoring ASCII case), if any.
+    pub fn control_plane_for(&self, group: &str) -> Option<&SessionEndpoint> {
+        let canonical = self.find_group_ignoring_case(group)?;
+        self.control_planes.get(canonical)
+    }
+
+    /// Whether the given session is the control plane of its tab group.
+    pub fn is_control_plane(&self, agent_id: &str, session_id: &str) -> bool {
+        let key = endpoint(agent_id, session_id);
+        self.assignments
+            .get(&key)
+            .and_then(|group| self.control_planes.get(group))
+            .is_some_and(|cp| *cp == key)
+    }
+
+    /// Sets or clears the control plane session for `group` (matched ignoring ASCII case).
+    /// When setting `Some(ep)`, the session is also assigned to `group`.
+    ///
+    /// # Errors
+    /// The tab group does not exist.
+    pub fn set_control_plane(
+        &mut self,
+        group: &str,
+        control_plane: Option<SessionEndpoint>,
+    ) -> Result<(), TabGroupError> {
+        let canonical = self.canonical_group(group)?;
+        match control_plane {
+            None => {
+                self.control_planes.remove(&canonical);
+            }
+            Some(ep) => {
+                self.control_planes.retain(|_, existing| existing != &ep);
+                self.assignments.insert(ep.clone(), canonical.clone());
+                self.control_planes.insert(canonical, ep);
+            }
+        }
+        Ok(())
     }
 
     /// Strips control characters and trims surrounding whitespace from a candidate name.
@@ -255,9 +315,12 @@ impl TabGroupStore {
         match group {
             None => {
                 self.assignments.remove(&key);
+                self.control_planes.retain(|_, cp| cp != &key);
             }
             Some(target) => {
                 let canonical = self.canonical_group(target)?;
+                self.control_planes
+                    .retain(|g, cp| cp != &key || g == &canonical);
                 self.assignments.insert(key, canonical);
             }
         }
@@ -275,6 +338,7 @@ impl TabGroupStore {
                 name: group_name.to_string(),
             })?;
         let canonical = self.groups.remove(pos);
+        self.control_planes.remove(&canonical);
         let before = self.assignments.len();
         self.assignments.retain(|_, group| *group != canonical);
         Ok(before - self.assignments.len())
@@ -313,6 +377,15 @@ impl TabGroupStore {
                     agent_id: ep.agent_id.clone(),
                     session_id: ep.session_id.clone(),
                     group: group.clone(),
+                })
+                .collect(),
+            control_planes: self
+                .control_planes
+                .iter()
+                .map(|(group, ep)| GroupControlPlane {
+                    group: group.clone(),
+                    agent_id: ep.agent_id.clone(),
+                    session_id: ep.session_id.clone(),
                 })
                 .collect(),
         };
@@ -400,6 +473,31 @@ fn sanitize_loaded_assignments(
     assignments
 }
 
+/// Keeps control plane entries with non-empty IDs whose group exists (ignoring ASCII case),
+/// mapped to the group's stored spelling.
+fn sanitize_loaded_control_planes(
+    raw: Vec<GroupControlPlane>,
+    groups: &[String],
+) -> BTreeMap<String, SessionEndpoint> {
+    let mut control_planes = BTreeMap::new();
+    for item in raw {
+        if item.agent_id.is_empty() || item.session_id.is_empty() {
+            continue;
+        }
+        let clean_group = TabGroupStore::sanitize_name(&item.group);
+        if let Some(canonical) = find_ignoring_case(groups, &clean_group) {
+            control_planes.insert(
+                canonical.clone(),
+                SessionEndpoint {
+                    agent_id: item.agent_id,
+                    session_id: item.session_id,
+                },
+            );
+        }
+    }
+    control_planes
+}
+
 /// Writes `bytes` to a temporary file next to `path`, then renames it over `path`.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), TabGroupFileError> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
@@ -470,6 +568,7 @@ mod tests {
         let store = TabGroupStore {
             groups: vec!["Existing".to_string()],
             assignments: BTreeMap::from([(endpoint("a", "s1"), "Existing".to_string())]),
+            control_planes: BTreeMap::new(),
             persist_path: Some(bad_path),
         };
         (dir, store)
@@ -805,5 +904,66 @@ mod tests {
         store.create_group("Solo").unwrap();
         assert!(store.save().is_ok());
         assert!(store.persist_path.is_none());
+    }
+
+    // --- control planes ---
+
+    #[test]
+    fn set_control_plane_assigns_session_and_round_trips() {
+        let (_dir, path, mut store) = persisted_store();
+        store.create_group("Ops").unwrap();
+        let cp = endpoint(AGENT, "cp-1");
+        store.set_control_plane("ops", Some(cp.clone())).unwrap();
+
+        assert_eq!(store.control_plane_for("Ops"), Some(&cp));
+        assert_eq!(store.control_plane_for("ops"), Some(&cp));
+        assert_eq!(store.group_for(AGENT, "cp-1"), Some("Ops"));
+        assert!(store.is_control_plane(AGENT, "cp-1"));
+        assert!(!store.is_control_plane(AGENT, "worker-1"));
+
+        store.save().unwrap();
+        let (reloaded, warning) = TabGroupStore::load_from_path(path);
+        assert!(warning.is_none());
+        assert_eq!(reloaded.control_plane_for("Ops"), Some(&cp));
+        assert!(reloaded.is_control_plane(AGENT, "cp-1"));
+    }
+
+    #[test]
+    fn control_plane_is_cleared_on_delete_unassign_or_reassignment() {
+        let mut store = store_with(&["Ops", "Dev"]);
+        let cp = endpoint(AGENT, "cp-1");
+        store.set_control_plane("Ops", Some(cp.clone())).unwrap();
+
+        // Moving the control plane to another group clears it from the old group.
+        store.assign_session(AGENT, "cp-1", Some("Dev")).unwrap();
+        assert_eq!(store.control_plane_for("Ops"), None);
+        assert!(!store.is_control_plane(AGENT, "cp-1"));
+
+        // Setting again and unassigning clears it.
+        store.set_control_plane("Dev", Some(cp.clone())).unwrap();
+        store.assign_session(AGENT, "cp-1", None).unwrap();
+        assert_eq!(store.control_plane_for("Dev"), None);
+
+        // Deleting the group clears its control plane.
+        store.set_control_plane("Ops", Some(cp)).unwrap();
+        store.delete_group("Ops").unwrap();
+        assert_eq!(store.control_plane_for("Ops"), None);
+    }
+
+    #[test]
+    fn loading_drops_dangling_and_incomplete_control_planes() {
+        let (_dir, store) = load_json(&serde_json::json!({
+            "groups": ["Alpha"],
+            "control_planes": [
+                { "group": "Ghost", "agent_id": AGENT, "session_id": "s1" },
+                { "group": "Alpha", "agent_id": "", "session_id": "s2" },
+                { "group": "Alpha", "agent_id": AGENT, "session_id": "" },
+                { "group": "alpha", "agent_id": AGENT, "session_id": "cp-ok" }
+            ]
+        }));
+        assert_eq!(
+            store.control_plane_for("Alpha"),
+            Some(&endpoint(AGENT, "cp-ok"))
+        );
     }
 }
