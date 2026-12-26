@@ -134,6 +134,13 @@ fn pane_not_found(tty: &str) -> TerminalError {
     TerminalError::TargetNotFound(format!("no tmux pane found for {tty}"))
 }
 
+pub(in crate::terminal) fn find_session_for_tty(
+    env: &TerminalEnv<'_>,
+    tty: &str,
+) -> Option<String> {
+    find_pane(env, tty).map(|pane| pane.session_name)
+}
+
 fn find_pane(env: &TerminalEnv<'_>, tty: &str) -> Option<TmuxPane> {
     let spec = CommandSpec::new("tmux").args(["list-panes", "-a", "-F", LIST_PANES_FORMAT]);
     // Not installed, or no server running: either way there is no pane to target.

@@ -1,13 +1,13 @@
 //! One [`TerminalBackend`] per host terminal or multiplexer.
 
 mod iterm2;
-mod kitty;
+pub(super) mod kitty;
 mod macos_app;
 pub(super) mod osascript;
 mod terminal_app;
-mod tmux;
+pub(super) mod tmux;
 mod tty;
-mod wezterm;
+pub(super) mod wezterm;
 
 pub use iterm2::ITerm2;
 pub use kitty::Kitty;

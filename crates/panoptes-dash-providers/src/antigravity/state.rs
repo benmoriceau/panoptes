@@ -16,7 +16,7 @@ use super::send::verify_send_target;
 use super::snapshot::{CandidateInputs, RankedSnapshot, build_snapshot, deduplicate_snapshots};
 use super::summary_db::{DbStamp, DbSummaryRow, parse_timestamp_ms, read_summary_db};
 use super::transcript::TranscriptMetadata;
-use panoptes_dash_core::adapter::{AdapterError, AdapterResult, PollContext};
+use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
@@ -522,6 +522,7 @@ impl AntigravityState {
     pub fn start_session(
         &self,
         params: &StartSessionParams,
+        options: &LaunchOptions,
     ) -> Result<StartSessionResult, StartSessionError> {
         let cwd = resolve_launch_cwd(params.cwd.as_deref(), dirs::home_dir().as_deref(), None)?;
         let mut args = Vec::new();
@@ -547,6 +548,7 @@ impl AntigravityState {
             program: "agy".to_string(),
             args,
             cwd,
+            anchor_pid: options.anchor_pid,
         };
         let launch = (self.env.launch)(&cmd)?;
         Ok(StartSessionResult {
@@ -565,6 +567,7 @@ impl AntigravityState {
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
+        options: &LaunchOptions,
     ) -> Result<ResumeSessionResult, ResumeSessionError> {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             ResumeSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
@@ -576,6 +579,7 @@ impl AntigravityState {
             program: "agy".to_string(),
             args: resume_args(&session.session_id, model),
             cwd,
+            anchor_pid: options.anchor_pid,
         };
         let launch = (self.env.launch)(&cmd)?;
         Ok(ResumeSessionResult {
@@ -591,6 +595,7 @@ impl AntigravityState {
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
+        options: &LaunchOptions,
     ) -> Result<RestartSessionResult, RestartSessionError> {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             RestartSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
@@ -625,6 +630,7 @@ impl AntigravityState {
             program: "agy".to_string(),
             args: resume_args(&session.session_id, model),
             cwd,
+            anchor_pid: options.anchor_pid,
         };
         let launch = (self.env.launch)(&cmd)?;
         Ok(RestartSessionResult {

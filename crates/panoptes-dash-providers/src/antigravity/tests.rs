@@ -1211,22 +1211,30 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
     assert!(adapter.manifest().supports_start_session);
 
     let res = adapter
-        .start_session(&panoptes_dash_protocol::StartSessionParams {
-            cwd: Some(home.path().display().to_string()),
-            prompt: Some("Refactor parser".into()),
-            model: Some("gemini-4-neon-high".into()),
-        })
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams {
+                cwd: Some(home.path().display().to_string()),
+                prompt: Some("Refactor parser".into()),
+                model: Some("gemini-4-neon-high".into()),
+            },
+            &panoptes_dash_core::adapter::LaunchOptions {
+                anchor_pid: Some(8765),
+            },
+        )
         .await
         .unwrap();
     assert!(res.ok);
     assert_eq!(res.launch.as_deref(), Some("recorded-terminal"));
 
     adapter
-        .start_session(&panoptes_dash_protocol::StartSessionParams {
-            cwd: Some(home.path().display().to_string()),
-            prompt: None,
-            model: None,
-        })
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams {
+                cwd: Some(home.path().display().to_string()),
+                prompt: None,
+                model: None,
+            },
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -1242,8 +1250,10 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
         ]
     );
     assert_eq!(launched[0].cwd, home.path());
+    assert_eq!(launched[0].anchor_pid, Some(8765));
     assert_eq!(launched[1].program, "agy");
     assert!(launched[1].args.is_empty());
+    assert_eq!(launched[1].anchor_pid, None);
 }
 
 #[tokio::test]
@@ -1253,11 +1263,14 @@ async fn start_session_refuses_nonexistent_directory() {
     let missing = home.path().join("no-such-workspace");
 
     let err = adapter
-        .start_session(&panoptes_dash_protocol::StartSessionParams {
-            cwd: Some(missing.display().to_string()),
-            prompt: None,
-            model: None,
-        })
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams {
+                cwd: Some(missing.display().to_string()),
+                prompt: None,
+                model: None,
+            },
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(
@@ -1314,7 +1327,7 @@ async fn closed_cli_conversation_is_resumed_with_agy_in_its_workspace() {
     };
     let res = engine
         .conversation_service()
-        .resume_session(&endpoint, None)
+        .resume_session(&endpoint, None, None)
         .await
         .unwrap();
 
@@ -1338,7 +1351,14 @@ async fn conversation_reopened_since_the_last_poll_is_not_resumed_twice() {
     assert_eq!(session.status, SessionStatus::Close);
 
     let _lock = home.hold_lock("antigravity-cli", "reopened");
-    let err = adapter.resume_session(&session, None).await.unwrap_err();
+    let err = adapter
+        .resume_session(
+            &session,
+            None,
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
+        .await
+        .unwrap_err();
 
     assert!(matches!(
         err,
@@ -1356,7 +1376,14 @@ async fn conversation_whose_workspace_was_deleted_is_not_resumed_elsewhere() {
     let session = find(&adapter.poll_sessions(&RECENT).await.unwrap(), "orphan").clone();
     fs::remove_dir(&workspace).unwrap();
 
-    let err = adapter.resume_session(&session, None).await.unwrap_err();
+    let err = adapter
+        .resume_session(
+            &session,
+            None,
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
+        .await
+        .unwrap_err();
 
     assert!(
         matches!(
@@ -1387,7 +1414,14 @@ async fn closed_ide_conversation_is_not_resumed_with_agy() {
     let session = find(&adapter.poll_sessions(&RECENT).await.unwrap(), "ide-chat").clone();
     assert_eq!(session.agent_display_name, "Antigravity IDE");
 
-    let err = adapter.resume_session(&session, None).await.unwrap_err();
+    let err = adapter
+        .resume_session(
+            &session,
+            None,
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
+        .await
+        .unwrap_err();
 
     assert!(matches!(
         err,
@@ -1502,7 +1536,14 @@ async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resum
     assert!(delivered.take().is_empty());
 
     // Resuming a live subagent without its own CLI lock must also be refused.
-    let resume_err = adapter.resume_session(child, None).await.unwrap_err();
+    let resume_err = adapter
+        .resume_session(
+            child,
+            None,
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
+        .await
+        .unwrap_err();
     assert!(
         matches!(
             resume_err,

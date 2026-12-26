@@ -29,7 +29,7 @@ pub async fn run(runtime: Runtime, args: &StartArgs) -> Result<()> {
     let answer = runtime
         .engine
         .conversation_service()
-        .start_session(&args.agent_id, &params)
+        .start_session(&args.agent_id, &params, None)
         .await?;
     let result = ensure_started(answer)?;
 

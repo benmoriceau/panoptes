@@ -237,7 +237,7 @@ fn switch_on_a_closed_session_resumes_it_and_reports_the_outcome() {
     let mut app = app();
     select(&mut app, 3);
     let effects = press(&mut app, key(KeyCode::Char('s')));
-    let [Effect::ResumeSession { target, label }] = &effects[..] else {
+    let [Effect::ResumeSession { target, label, .. }] = &effects[..] else {
         panic!("unexpected {effects:?}");
     };
     assert_eq!(target, &endpoint(CLOSED_ID));
@@ -908,6 +908,7 @@ fn plus_key_opens_new_session_modal_and_submits_selected_agent() {
                 prompt: Some("Audit docs".into()),
                 model: None,
             },
+            co_locate_with: None,
         }]
     );
     assert!(notice_text(&app).contains("Starting Agent Beta session"));
@@ -1344,10 +1345,12 @@ fn creating_group_with_control_plane_launches_session_and_records_on_immediate_i
         agent_id,
         display_name,
         params,
+        co_locate_with,
     } = &effects[1]
     else {
         panic!("expected StartSession effect, got {effects:?}");
     };
+    assert_eq!(*co_locate_with, None);
     let ticket = *ticket;
     let agent_id = agent_id.clone();
     let display_name = display_name.clone();
@@ -1583,4 +1586,84 @@ fn lowercase_d_does_not_delete_tiles_or_groups() {
     app.set_active_tab(ActiveTab::TabGroup("Ops".into()));
     assert!(press(&mut app, key(KeyCode::Char('d'))).is_empty());
     assert!(matches!(app.modal, Modal::None));
+}
+
+#[test]
+fn group_session_start_resume_and_restart_co_locate_with_open_control_plane_excluding_self() {
+    let mut store = TabGroupStore::new_in_memory();
+    store.create_group("Ops").unwrap();
+    // WORKING_ID is open -> Control Plane; IDLE_ID (open) and CLOSED_ID (closed) are workers.
+    store
+        .assign_session(AGENT_ID, WORKING_ID, Some("Ops"))
+        .unwrap();
+    store
+        .set_control_plane("Ops", Some(endpoint(WORKING_ID)))
+        .unwrap();
+    store
+        .assign_session(AGENT_ID, IDLE_ID, Some("Ops"))
+        .unwrap();
+    store
+        .assign_session(AGENT_ID, CLOSED_ID, Some("Ops"))
+        .unwrap();
+
+    let mut app = app_with_groups(store);
+    app.view.hide_closed = false;
+    app.set_active_tab(ActiveTab::TabGroup("Ops".into()));
+
+    // 1. Starting a new session in the group tab co-locates with the open Control Plane.
+    press(&mut app, key(KeyCode::Char('+')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(
+        &effects[..],
+        [Effect::StartSession { co_locate_with, .. }]
+            if co_locate_with.as_ref() == Some(&endpoint(WORKING_ID))
+    ));
+
+    // 2. Resuming a closed worker in the group co-locates with the open Control Plane.
+    let effects = act(&mut app, Action::SwitchTo(endpoint(CLOSED_ID)));
+    assert!(matches!(
+        &effects[..],
+        [Effect::ResumeSession { target, co_locate_with, .. }]
+            if *target == endpoint(CLOSED_ID)
+                && co_locate_with.as_ref() == Some(&endpoint(WORKING_ID))
+    ));
+
+    // 3. Restarting all sessions in the tab co-locates workers with the CP, but excludes CP itself.
+    press(&mut app, key(KeyCode::Char('R')));
+    press(&mut app, key(KeyCode::Char(' '))); // BulkScope::AllInTab
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(effects.len(), 3);
+    for effect in &effects {
+        let Effect::RestartSession {
+            target,
+            co_locate_with,
+            ..
+        } = effect
+        else {
+            panic!("expected RestartSession, got {effect:?}");
+        };
+        if *target == endpoint(WORKING_ID) {
+            assert_eq!(*co_locate_with, None, "CP must not co-locate with itself");
+        } else {
+            assert_eq!(
+                co_locate_with.as_ref(),
+                Some(&endpoint(WORKING_ID)),
+                "worker {target:?} must co-locate with open CP"
+            );
+        }
+    }
+
+    // 4. When the Control Plane is closed, new sessions do not co-locate with it.
+    app.tab_groups
+        .set_control_plane("Ops", Some(endpoint(CLOSED_ID)))
+        .unwrap();
+    press(&mut app, key(KeyCode::Char('+')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(
+        &effects[..],
+        [Effect::StartSession {
+            co_locate_with: None,
+            ..
+        }]
+    ));
 }

@@ -56,7 +56,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
             session_id: session.session_id.clone(),
         };
         let result = if args.restart {
-            let res = svc.restart_session(&endpoint, Some(model)).await?;
+            let res = svc.restart_session(&endpoint, Some(model), None).await?;
             SetModelResult {
                 ok: res.ok,
                 detail: res.launch,
@@ -105,7 +105,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
             session_id: session.session_id.clone(),
         };
         let outcome = if args.restart {
-            svc.restart_session(&endpoint, Some(model))
+            svc.restart_session(&endpoint, Some(model), None)
                 .await
                 .map(|r| (r.ok, r.launch))
                 .map_err(|e| e.to_string())

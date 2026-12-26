@@ -27,6 +27,15 @@ impl Default for PollContext {
     }
 }
 
+/// Core-only options for launching a session in a terminal (not part of the plugin wire
+/// protocol).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LaunchOptions {
+    /// Verified PID of a live session (e.g. a group's Control Plane) whose terminal window or
+    /// tmux session the new shell should co-locate with, if any.
+    pub anchor_pid: Option<u32>,
+}
+
 /// Core abstraction implemented by every built-in coding agent adapter
 /// (e.g. built-in coding-agent providers) and by
 /// [`StdioPluginAdapter`](crate::plugin_host::StdioPluginAdapter).
@@ -87,6 +96,7 @@ pub trait AgentAdapter: Send + Sync {
     async fn start_session(
         &self,
         _params: &StartSessionParams,
+        _options: &LaunchOptions,
     ) -> AdapterResult<StartSessionResult> {
         Err(StartSessionError::Unsupported {
             agent_id: self.manifest().agent_id,
@@ -108,6 +118,7 @@ pub trait AgentAdapter: Send + Sync {
         &self,
         _session: &SessionSnapshot,
         _model: Option<&str>,
+        _options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         Err(ResumeSessionError::Unsupported {
             agent_id: self.manifest().agent_id,
@@ -125,6 +136,7 @@ pub trait AgentAdapter: Send + Sync {
         &self,
         _session: &SessionSnapshot,
         _model: Option<&str>,
+        _options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         Err(RestartSessionError::Unsupported {
             agent_id: self.manifest().agent_id,
@@ -278,7 +290,7 @@ mod tests {
     #[tokio::test]
     async fn default_start_session_is_unsupported() {
         let err = minimal()
-            .start_session(&StartSessionParams::default())
+            .start_session(&StartSessionParams::default(), &LaunchOptions::default())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -292,7 +304,10 @@ mod tests {
         let closed = crate::test_support::session("mini", "sess-99")
             .status(panoptes_dash_protocol::SessionStatus::Close)
             .build();
-        let err = minimal().resume_session(&closed, None).await.unwrap_err();
+        let err = minimal()
+            .resume_session(&closed, None, &LaunchOptions::default())
+            .await
+            .unwrap_err();
         assert!(matches!(
             err,
             AdapterError::ResumeSession(ResumeSessionError::Unsupported { agent_id }) if agent_id == "mini"
@@ -302,7 +317,10 @@ mod tests {
     #[tokio::test]
     async fn default_restart_and_model_methods_are_unsupported_or_empty() {
         let sess = crate::test_support::session("mini", "sess-99").build();
-        let err = minimal().restart_session(&sess, None).await.unwrap_err();
+        let err = minimal()
+            .restart_session(&sess, None, &LaunchOptions::default())
+            .await
+            .unwrap_err();
         assert!(matches!(
             err,
             AdapterError::RestartSession(RestartSessionError::Unsupported { agent_id }) if agent_id == "mini"

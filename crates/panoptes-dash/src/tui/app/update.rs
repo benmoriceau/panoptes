@@ -241,6 +241,9 @@ impl App {
         let target_group = dialog.target_group.take();
         let display_name = provider.display_name;
         let agent_id = provider.agent_id;
+        let co_locate_with = target_group
+            .as_deref()
+            .and_then(|group| self.open_control_plane_for_group(group, None));
         let ticket = self.take_launch_ticket();
         if let Some(group) = target_group {
             let known = self
@@ -271,6 +274,7 @@ impl App {
                 prompt,
                 model: None,
             },
+            co_locate_with,
         }]
     }
 
@@ -350,10 +354,13 @@ impl App {
     fn switch_effect(&mut self, session: SessionSnapshot) -> Vec<Effect> {
         let label = short_peer_label(&session);
         if resumes_on_switch(&self.state, &session) {
+            let target = endpoint_of(&session);
+            let co_locate_with = self.co_location_target_for_session(&target);
             self.inform(format!("Resuming {label}…"), NOTICE_MS);
             return vec![Effect::ResumeSession {
-                target: endpoint_of(&session),
+                target,
                 label,
+                co_locate_with,
             }];
         }
         if session.status == SessionStatus::Close {
@@ -488,6 +495,7 @@ impl App {
                     prompt: Some(prompt),
                     model: None,
                 },
+                co_locate_with: None,
             });
             if let Some(err) = assign_error {
                 self.warn(
@@ -664,6 +672,33 @@ impl App {
             .any(|p| p.agent_id == agent_id && p.supports_restart_session)
     }
 
+    /// Returns the active, open Control Plane endpoint for `group` (if any), excluding
+    /// `exclude` so a Control Plane session never co-locates with itself.
+    fn open_control_plane_for_group(
+        &self,
+        group: &str,
+        exclude: Option<&SessionEndpoint>,
+    ) -> Option<SessionEndpoint> {
+        let cp = self.tab_groups.control_plane_for(group)?;
+        if exclude == Some(cp) {
+            return None;
+        }
+        let session = find_session(&self.state, cp)?;
+        session.status.is_open().then(|| cp.clone())
+    }
+
+    /// Returns the active, open Control Plane endpoint for the tab group containing
+    /// `endpoint`, excluding `endpoint` itself.
+    fn co_location_target_for_session(
+        &self,
+        endpoint: &SessionEndpoint,
+    ) -> Option<SessionEndpoint> {
+        let group = self
+            .tab_groups
+            .group_for(&endpoint.agent_id, &endpoint.session_id)?;
+        self.open_control_plane_for_group(group, Some(endpoint))
+    }
+
     fn model_capable(&self, agent_id: &str) -> bool {
         self.state
             .providers
@@ -757,10 +792,14 @@ impl App {
         self.inform(msg, NOTICE_LONG_MS);
         targets
             .into_iter()
-            .map(|(target, label)| Effect::RestartSession {
-                target,
-                label,
-                model: model.clone(),
+            .map(|(target, label)| {
+                let co_locate_with = self.co_location_target_for_session(&target);
+                Effect::RestartSession {
+                    target,
+                    label,
+                    model: model.clone(),
+                    co_locate_with,
+                }
             })
             .collect()
     }
@@ -876,11 +915,15 @@ impl App {
                     label,
                     model: model.clone(),
                 },
-                ModelApplyMode::Restart => Effect::RestartSession {
-                    target,
-                    label,
-                    model: Some(model.clone()),
-                },
+                ModelApplyMode::Restart => {
+                    let co_locate_with = self.co_location_target_for_session(&target);
+                    Effect::RestartSession {
+                        target,
+                        label,
+                        model: Some(model.clone()),
+                        co_locate_with,
+                    }
+                }
             })
             .collect()
     }

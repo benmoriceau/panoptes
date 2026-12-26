@@ -1,6 +1,6 @@
 //! Shared builders and fakes for the core crate's unit tests.
 
-use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, PollContext};
+use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, LaunchOptions, PollContext};
 use crate::error::{ResumeSessionError, SendError, StartSessionError};
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
@@ -209,9 +209,12 @@ pub(crate) struct FakeAdapter {
     pub(crate) sent: Mutex<Vec<SentMessage>>,
     pub(crate) start_failure: Mutex<Option<StartFailure>>,
     pub(crate) started: Mutex<Vec<StartSessionParams>>,
+    pub(crate) started_options: Mutex<Vec<LaunchOptions>>,
     pub(crate) resume_failure: Mutex<Option<ResumeFailure>>,
     pub(crate) resumed: Mutex<Vec<SessionSnapshot>>,
+    pub(crate) resumed_options: Mutex<Vec<LaunchOptions>>,
     pub(crate) restarted: Mutex<Vec<(SessionSnapshot, Option<String>)>>,
+    pub(crate) restarted_options: Mutex<Vec<LaunchOptions>>,
     pub(crate) models: Mutex<Vec<panoptes_dash_protocol::ModelOption>>,
     pub(crate) set_models: Mutex<Vec<(SessionSnapshot, String)>>,
     pub(crate) shutdown_called: Arc<AtomicBool>,
@@ -240,9 +243,12 @@ impl FakeAdapter {
             sent: Mutex::new(Vec::new()),
             start_failure: Mutex::new(None),
             started: Mutex::new(Vec::new()),
+            started_options: Mutex::new(Vec::new()),
             resume_failure: Mutex::new(None),
             resumed: Mutex::new(Vec::new()),
+            resumed_options: Mutex::new(Vec::new()),
             restarted: Mutex::new(Vec::new()),
+            restarted_options: Mutex::new(Vec::new()),
             models: Mutex::new(Vec::new()),
             set_models: Mutex::new(Vec::new()),
             shutdown_called: Arc::new(AtomicBool::new(false)),
@@ -321,13 +327,25 @@ impl FakeAdapter {
         lock(&self.started).clone()
     }
 
+    pub(crate) fn started_options(&self) -> Vec<LaunchOptions> {
+        lock(&self.started_options).clone()
+    }
+
     /// The sessions handed to `resume_session`, in order.
     pub(crate) fn resumed(&self) -> Vec<SessionSnapshot> {
         lock(&self.resumed).clone()
     }
 
+    pub(crate) fn resumed_options(&self) -> Vec<LaunchOptions> {
+        lock(&self.resumed_options).clone()
+    }
+
     pub(crate) fn restarted(&self) -> Vec<(SessionSnapshot, Option<String>)> {
         lock(&self.restarted).clone()
+    }
+
+    pub(crate) fn restarted_options(&self) -> Vec<LaunchOptions> {
+        lock(&self.restarted_options).clone()
     }
 
     pub(crate) fn set_models(&self) -> Vec<(SessionSnapshot, String)> {
@@ -422,11 +440,13 @@ impl AgentAdapter for FakeAdapter {
     async fn start_session(
         &self,
         params: &StartSessionParams,
+        options: &LaunchOptions,
     ) -> AdapterResult<StartSessionResult> {
         let mut started = lock(&self.started);
         started.push(params.clone());
         let index = started.len();
         drop(started);
+        lock(&self.started_options).push(*options);
         match lock(&self.start_failure).clone() {
             Some(StartFailure::Typed(err)) => Err(err.into()),
             Some(StartFailure::Untyped(msg)) => Err(AdapterError::other(msg)),
@@ -447,8 +467,10 @@ impl AgentAdapter for FakeAdapter {
         &self,
         session: &SessionSnapshot,
         _model: Option<&str>,
+        options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         lock(&self.resumed).push(session.clone());
+        lock(&self.resumed_options).push(*options);
         match lock(&self.resume_failure).clone() {
             Some(ResumeFailure::Typed(err)) => Err(err.into()),
             Some(ResumeFailure::Untyped(msg)) => Err(AdapterError::other(msg)),
@@ -467,8 +489,10 @@ impl AgentAdapter for FakeAdapter {
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
+        options: &LaunchOptions,
     ) -> AdapterResult<panoptes_dash_protocol::RestartSessionResult> {
         lock(&self.restarted).push((session.clone(), model.map(str::to_string)));
+        lock(&self.restarted_options).push(*options);
         Ok(panoptes_dash_protocol::RestartSessionResult {
             ok: true,
             launch: Some(format!("fake:restarted:{}", session.session_id)),
