@@ -476,7 +476,7 @@ mod tests {
             AppEvent::GroupSummariesLoaded(loaded) => {
                 assert_eq!(
                     loaded.get("Backend").map(|s| s.summary.as_str()),
-                    Some("Coordinating workers")
+                    Some("• Coordinating workers")
                 );
             }
             other => panic!("unexpected {other:?}"),

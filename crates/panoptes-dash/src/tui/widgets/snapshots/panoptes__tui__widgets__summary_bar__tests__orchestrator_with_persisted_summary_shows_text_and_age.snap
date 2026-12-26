@@ -3,5 +3,7 @@ source: crates/panoptes-dash/src/tui/widgets/summary_bar.rs
 expression: rendered
 ---
 ╭ Summary · ★ Backend ───────────────────────────────────────────────────────────── updated 2m ago ╮
-│ Coordinating 2 workers: auth refactor active, API tests queued                                   │
+│ • worker-a1: implementing JWT auth middleware                                                    │
+│ • worker-b2: running integration tests                                                           │
+│ • Idle: worker-c3                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯

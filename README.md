@@ -169,8 +169,8 @@ panoptes model --list <agent-id> [--json]
 panoptes model <session-id> --set <model> [--restart] [--json]
 panoptes model --all --set <model> [--agent <agent-id>] [--group <group>] [--restart] [--json]
 
-# Persist, read, or clear a group control plane's live status summary
-panoptes summary set <group> "<concise status>" [--json]
+# Persist, read, or clear a group control plane's live bullet-list status summary
+panoptes summary set <group> [--action "<ongoing action>"]... [--idle "<idle sessions>"] [--json]
 panoptes summary get [<group>] [--json]
 panoptes summary clear <group> [--json]
 

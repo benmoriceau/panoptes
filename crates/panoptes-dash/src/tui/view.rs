@@ -586,4 +586,199 @@ mod tests {
         let rendered = render_screen(&mut app, 120, 34);
         assert!(rendered.contains("permission prompt"));
     }
+
+    #[test]
+    fn summary_header_lists_ongoing_actions_and_live_idle_worker_on_separate_lines() {
+        use crate::group_summaries::GroupSummaryStore;
+        use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus};
+
+        let mut state = sample_dashboard();
+        let make_session = |id: &str, status: SessionStatus, title: &str| SessionSnapshot {
+            agent_id: "antigravity".into(),
+            agent_display_name: "Antigravity CLI".into(),
+            session_id: id.into(),
+            status,
+            status_detail: None,
+            title: title.into(),
+            cwd: Some("/tmp/project".into()),
+            pid: Some(31_000),
+            peer_name: None,
+            group_id: None,
+            started_at_ms: Some(FIXED_NOW_MS - 120_000),
+            updated_at_ms: FIXED_NOW_MS - 10_000,
+            usage: None,
+            metadata: Default::default(),
+        };
+        state.sessions = vec![
+            make_session(
+                "2febb52f-0ef9-4405-a55a-ec3fb4a0593b",
+                SessionStatus::Idle,
+                "Register worker session with control plane",
+            ),
+            make_session(
+                "bca9c5e6-e3b1-4575-aca5-0c24bb8f6509",
+                SessionStatus::Working,
+                "Register with panoptes control plane",
+            ),
+            make_session(
+                "ccd74f8e-e8bb-4676-b4a5-2bc39b9241ff",
+                SessionStatus::Working,
+                "Initialize Test antigravity control plane",
+            ),
+        ];
+
+        let cp = SessionEndpoint {
+            agent_id: "antigravity".into(),
+            session_id: "ccd74f8e-e8bb-4676-b4a5-2bc39b9241ff".into(),
+        };
+        let mut groups = TabGroupStore::new_in_memory();
+        groups.create_group("Test antigravity").unwrap();
+        groups
+            .assign_session(
+                "antigravity",
+                "2febb52f-0ef9-4405-a55a-ec3fb4a0593b",
+                Some("Test antigravity"),
+            )
+            .unwrap();
+        groups
+            .assign_session(
+                "antigravity",
+                "bca9c5e6-e3b1-4575-aca5-0c24bb8f6509",
+                Some("Test antigravity"),
+            )
+            .unwrap();
+        groups
+            .set_control_plane("Test antigravity", Some(cp.clone()))
+            .unwrap();
+
+        let mut summaries = GroupSummaryStore::new_in_memory();
+        summaries
+            .set(
+                "Test antigravity",
+                "Worker bca9c5e6 adding -n/--count CLI option to triple-word; checking 2febb52f status",
+                FIXED_NOW_MS - 23_000,
+                Some(cp),
+            )
+            .unwrap();
+
+        let mut app = App::with_summaries(
+            AppInfo {
+                interval_ms: 1000,
+                startup_warnings: Vec::new(),
+                default_cwd: None,
+            },
+            state,
+            groups,
+            summaries,
+        );
+        app.set_active_tab(ActiveTab::TabGroup("Test antigravity".into()));
+
+        let rendered = render_screen(&mut app, 120, 32);
+        assert_contains_all(
+            &rendered,
+            &[
+                "Summary · ★ Test antigravity",
+                "• Worker bca9c5e6 adding -n/--count CLI option to triple-word; checking 2febb52f status",
+                "• Idle: 2febb52f",
+            ],
+        );
+    }
+
+    #[test]
+    fn summary_header_shows_each_non_idle_worker_even_when_persisted_summary_is_stale_idle() {
+        use crate::group_summaries::GroupSummaryStore;
+        use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus};
+
+        let mut state = sample_dashboard();
+        let make_session = |id: &str, status: SessionStatus, title: &str| SessionSnapshot {
+            agent_id: "antigravity".into(),
+            agent_display_name: "Antigravity CLI".into(),
+            session_id: id.into(),
+            status,
+            status_detail: None,
+            title: title.into(),
+            cwd: Some("/tmp/project".into()),
+            pid: Some(31_000),
+            peer_name: None,
+            group_id: None,
+            started_at_ms: Some(FIXED_NOW_MS - 3_600_000),
+            updated_at_ms: FIXED_NOW_MS - 5_000,
+            usage: None,
+            metadata: Default::default(),
+        };
+        state.sessions = vec![
+            make_session(
+                "2febb52f-0ef9-4405-a55a-ec3fb4a0593b",
+                SessionStatus::Working,
+                "Register worker session with control plane",
+            ),
+            make_session(
+                "bca9c5e6-e3b1-4575-aca5-0c24bb8f6509",
+                SessionStatus::Working,
+                "Register with panoptes control plane",
+            ),
+            make_session(
+                "ccd74f8e-e8bb-4676-b4a5-2bc39b9241ff",
+                SessionStatus::Working,
+                "Initialize Test antigravity control plane",
+            ),
+        ];
+
+        let cp = SessionEndpoint {
+            agent_id: "antigravity".into(),
+            session_id: "ccd74f8e-e8bb-4676-b4a5-2bc39b9241ff".into(),
+        };
+        let mut groups = TabGroupStore::new_in_memory();
+        groups.create_group("Test antigravity").unwrap();
+        groups
+            .assign_session(
+                "antigravity",
+                "2febb52f-0ef9-4405-a55a-ec3fb4a0593b",
+                Some("Test antigravity"),
+            )
+            .unwrap();
+        groups
+            .assign_session(
+                "antigravity",
+                "bca9c5e6-e3b1-4575-aca5-0c24bb8f6509",
+                Some("Test antigravity"),
+            )
+            .unwrap();
+        groups
+            .set_control_plane("Test antigravity", Some(cp.clone()))
+            .unwrap();
+
+        let mut summaries = GroupSummaryStore::new_in_memory();
+        summaries
+            .set(
+                "Test antigravity",
+                "• Idle; bca9c5e6 added -n/--count & --help to triple-word",
+                FIXED_NOW_MS - 3_600_000,
+                Some(cp),
+            )
+            .unwrap();
+
+        let mut app = App::with_summaries(
+            AppInfo {
+                interval_ms: 1000,
+                startup_warnings: Vec::new(),
+                default_cwd: None,
+            },
+            state,
+            groups,
+            summaries,
+        );
+        app.set_active_tab(ActiveTab::TabGroup("Test antigravity".into()));
+
+        let rendered = render_screen(&mut app, 120, 32);
+        assert_contains_all(
+            &rendered,
+            &[
+                "Summary · ★ Test antigravity",
+                "• 2febb52f: working — Register worker session with control plane",
+                "• bca9c5e6: working — Register with panoptes control plane",
+                "• Idle: none",
+            ],
+        );
+    }
 }

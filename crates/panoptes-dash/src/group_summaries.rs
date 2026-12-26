@@ -15,10 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
-/// Maximum length (in Unicode scalar values) allowed for a persisted group summary.
-///
-/// Kept short so the summary fits cleanly in the dashboard's single-line Summary header.
-pub const MAX_SUMMARY_CHARS: usize = 160;
+/// Maximum number of bullet lines allowed in a persisted group summary.
+pub const MAX_SUMMARY_LINES: usize = 8;
+
+/// Maximum length (in Unicode scalar values) allowed for each bullet line.
+pub const MAX_SUMMARY_LINE_CHARS: usize = 140;
 
 /// On-disk format version written by this module.
 const FILE_VERSION: u32 = 1;
@@ -32,14 +33,26 @@ pub enum GroupSummaryError {
     /// The summary is empty once control characters and surrounding whitespace are removed.
     #[error("Summary cannot be empty")]
     EmptySummary,
-    /// The summary exceeds [`MAX_SUMMARY_CHARS`].
+    /// The summary exceeds [`MAX_SUMMARY_LINES`] bullet lines.
     #[error(
-        "Summary must be {max} characters or fewer (got {len}); keep it concise for the dashboard header"
+        "Summary must have {max} lines or fewer (got {lines}); keep it concise for the dashboard header"
     )]
-    SummaryTooLong {
-        /// Character count of the sanitized summary.
+    TooManyLines {
+        /// Number of lines in the sanitized summary.
+        lines: usize,
+        /// Maximum allowed lines.
+        max: usize,
+    },
+    /// A bullet line exceeds [`MAX_SUMMARY_LINE_CHARS`].
+    #[error(
+        "Summary line {line} must be {max} characters or fewer (got {len}); keep each bullet concise"
+    )]
+    LineTooLong {
+        /// One-based line number.
+        line: usize,
+        /// Character count of that line.
         len: usize,
-        /// Maximum allowed characters.
+        /// Maximum allowed characters per line.
         max: usize,
     },
     /// No tab group with that name exists.
@@ -125,13 +138,24 @@ pub enum GroupSummaryFileError {
 pub struct GroupSummary {
     /// Canonical tab group name.
     pub group: String,
-    /// Concise single-line description of what the control plane is currently doing.
+    /// Bullet-point lines describing ongoing actions followed by idle sessions.
     pub summary: String,
     /// When the summary was last updated (Unix milliseconds).
     pub updated_at_ms: u64,
     /// Control-plane session that owns the group, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_plane: Option<SessionEndpoint>,
+}
+
+impl GroupSummary {
+    /// Non-empty bullet lines in display order.
+    pub fn lines(&self) -> Vec<&str> {
+        self.summary
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,10 +295,9 @@ impl GroupSummaryStore {
         self.entries.values()
     }
 
-    /// Normalizes a candidate summary into a single clean line: control characters (including
-    /// newlines and tabs) become spaces, runs of whitespace collapse to one space, and leading
-    /// or trailing whitespace is removed.
-    pub fn sanitize_summary(raw: &str) -> String {
+    /// Normalizes a single line: control characters and whitespace runs collapse to single
+    /// spaces, and surrounding whitespace is removed.
+    pub fn sanitize_line(raw: &str) -> String {
         let mut out = String::with_capacity(raw.len());
         let mut pending_space = false;
         for ch in raw.chars() {
@@ -293,10 +316,68 @@ impl GroupSummaryStore {
         out
     }
 
+    /// Formats a cleaned line as a bullet item (`• <text>`), stripping any redundant leading
+    /// `-`, `*`, or `•` marker first. Returns `None` if nothing remains after cleaning.
+    pub fn format_bullet(raw: &str) -> Option<String> {
+        let clean = Self::sanitize_line(raw);
+        let stripped = clean
+            .strip_prefix("• ")
+            .or_else(|| clean.strip_prefix("- "))
+            .or_else(|| clean.strip_prefix("* "))
+            .or_else(|| clean.strip_prefix('•'))
+            .unwrap_or(&clean)
+            .trim();
+        if stripped.is_empty() {
+            None
+        } else {
+            Some(format!("• {stripped}"))
+        }
+    }
+
+    /// Normalizes a multi-line candidate summary into newline-separated `• ` bullet lines.
+    pub fn sanitize_summary(raw: &str) -> String {
+        raw.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .lines()
+            .filter_map(Self::format_bullet)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Builds a formatted bullet-list summary from zero or more ongoing actions and an optional
+    /// idle-sessions entry (always placed as the final bullet line).
+    pub fn build_bullet_summary(actions: &[String], idle: Option<&str>) -> String {
+        let mut lines: Vec<String> = actions
+            .iter()
+            .filter_map(|action| Self::format_bullet(action))
+            .collect();
+        if let Some(idle_raw) = idle {
+            let clean = Self::sanitize_line(idle_raw);
+            let stripped = clean
+                .strip_prefix("• ")
+                .or_else(|| clean.strip_prefix("- "))
+                .or_else(|| clean.strip_prefix("* "))
+                .unwrap_or(&clean)
+                .trim();
+            if !stripped.is_empty() {
+                let already_labeled = stripped
+                    .get(..5)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("idle:"));
+                if already_labeled {
+                    lines.push(format!("• {stripped}"));
+                } else {
+                    lines.push(format!("• Idle: {stripped}"));
+                }
+            }
+        }
+        lines.join("\n")
+    }
+
     /// Validates and updates the summary for `group` in memory.
     ///
     /// # Errors
-    /// The sanitized summary is empty or exceeds [`MAX_SUMMARY_CHARS`].
+    /// The sanitized summary is empty, has more than [`MAX_SUMMARY_LINES`] lines, or has a line
+    /// longer than [`MAX_SUMMARY_LINE_CHARS`].
     pub fn set(
         &mut self,
         group: &str,
@@ -308,12 +389,22 @@ impl GroupSummaryStore {
         if clean.is_empty() {
             return Err(GroupSummaryError::EmptySummary);
         }
-        let len = clean.chars().count();
-        if len > MAX_SUMMARY_CHARS {
-            return Err(GroupSummaryError::SummaryTooLong {
-                len,
-                max: MAX_SUMMARY_CHARS,
+        let lines: Vec<&str> = clean.lines().collect();
+        if lines.len() > MAX_SUMMARY_LINES {
+            return Err(GroupSummaryError::TooManyLines {
+                lines: lines.len(),
+                max: MAX_SUMMARY_LINES,
             });
+        }
+        for (idx, line) in lines.iter().enumerate() {
+            let len = line.chars().count();
+            if len > MAX_SUMMARY_LINE_CHARS {
+                return Err(GroupSummaryError::LineTooLong {
+                    line: idx + 1,
+                    len,
+                    max: MAX_SUMMARY_LINE_CHARS,
+                });
+            }
         }
         if let Some(existing_key) = self
             .entries
@@ -430,11 +521,16 @@ fn read_summary_file(path: &Path) -> Result<Option<GroupSummary>, GroupSummaryFi
             source,
         })?;
     let group = crate::tab_groups::TabGroupStore::sanitize_name(&parsed.group);
-    let summary: String = GroupSummaryStore::sanitize_summary(&parsed.summary)
-        .chars()
-        .take(MAX_SUMMARY_CHARS)
-        .collect();
-    let summary = summary.trim().to_string();
+    let summary = GroupSummaryStore::sanitize_summary(&parsed.summary)
+        .lines()
+        .take(MAX_SUMMARY_LINES)
+        .map(|line| {
+            line.chars()
+                .take(MAX_SUMMARY_LINE_CHARS)
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     if group.is_empty() || summary.is_empty() {
         return Ok(None);
     }
@@ -506,27 +602,70 @@ mod tests {
     }
 
     #[test]
-    fn set_rejects_summaries_over_limit() {
+    fn set_rejects_line_over_limit() {
         let mut store = GroupSummaryStore::new_in_memory();
-        let long = "a".repeat(MAX_SUMMARY_CHARS + 1);
+        let long = "a".repeat(MAX_SUMMARY_LINE_CHARS);
         let err = store.set("Backend", &long, 1_000, None).unwrap_err();
         assert!(
             matches!(
                 err,
-                GroupSummaryError::SummaryTooLong {
+                GroupSummaryError::LineTooLong {
+                    line: 1,
                     len,
-                    max: MAX_SUMMARY_CHARS
-                } if len == MAX_SUMMARY_CHARS + 1
+                    max: MAX_SUMMARY_LINE_CHARS
+                } if len == MAX_SUMMARY_LINE_CHARS + 2 // "• " prefix
             ),
             "{err:?}"
         );
     }
 
     #[test]
-    fn sanitize_collapses_newlines_and_tabs() {
-        let clean =
-            GroupSummaryStore::sanitize_summary("  Coordinating\n\t2 workers:\r\n  auth   tests ");
-        assert_eq!(clean, "Coordinating 2 workers: auth tests");
+    fn set_rejects_too_many_lines() {
+        let mut store = GroupSummaryStore::new_in_memory();
+        let many = (0..=MAX_SUMMARY_LINES)
+            .map(|i| format!("Action {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let err = store.set("Backend", &many, 1_000, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GroupSummaryError::TooManyLines {
+                    lines,
+                    max: MAX_SUMMARY_LINES
+                } if lines == MAX_SUMMARY_LINES + 1
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn sanitize_formats_multiline_bullets() {
+        let clean = GroupSummaryStore::sanitize_summary(
+            "  - worker-a1: auth   refactor\r\n\n* worker-b2: tests\nIdle: worker-c3  ",
+        );
+        assert_eq!(
+            clean,
+            "• worker-a1: auth refactor\n• worker-b2: tests\n• Idle: worker-c3"
+        );
+    }
+
+    #[test]
+    fn build_bullet_summary_puts_actions_first_and_idle_last() {
+        let built = GroupSummaryStore::build_bullet_summary(
+            &[
+                "worker-a1: implementing auth".into(),
+                "- worker-b2: running tests".into(),
+            ],
+            Some("worker-c3"),
+        );
+        assert_eq!(
+            built,
+            "• worker-a1: implementing auth\n• worker-b2: running tests\n• Idle: worker-c3"
+        );
+
+        let idle_only = GroupSummaryStore::build_bullet_summary(&[], Some("worker-a1, worker-b2"));
+        assert_eq!(idle_only, "• Idle: worker-a1, worker-b2");
     }
 
     #[test]
@@ -535,7 +674,7 @@ mod tests {
         store
             .set(
                 "Backend",
-                "Coordinating 2 workers: auth refactor active",
+                "worker-a1: auth refactor active\nIdle: worker-b2",
                 1_700_000_000_000,
                 Some(cp()),
             )
@@ -548,7 +687,11 @@ mod tests {
         assert_eq!(entry.group, "Backend");
         assert_eq!(
             entry.summary,
-            "Coordinating 2 workers: auth refactor active"
+            "• worker-a1: auth refactor active\n• Idle: worker-b2"
+        );
+        assert_eq!(
+            entry.lines(),
+            vec!["• worker-a1: auth refactor active", "• Idle: worker-b2"]
         );
         assert_eq!(entry.updated_at_ms, 1_700_000_000_000);
         assert_eq!(entry.control_plane, Some(cp()));
@@ -557,7 +700,7 @@ mod tests {
     #[test]
     fn remove_group_deletes_disk_file() {
         let (_dir, summaries_dir, mut store) = persisted_store();
-        store.set("Backend", "Standby", 1_000, None).unwrap();
+        store.set("Backend", "Idle: none", 1_000, None).unwrap();
         store.save_group("Backend").unwrap();
         assert!(store.remove_group("backend").unwrap());
         assert!(store.get("Backend").is_none());
@@ -577,8 +720,8 @@ mod tests {
 
         let (reloaded, warnings) = GroupSummaryStore::load_from_dir(summaries_dir);
         assert!(warnings.is_empty());
-        assert_eq!(reloaded.get("a/b").unwrap().summary, "First");
-        assert_eq!(reloaded.get("a_b").unwrap().summary, "Second");
+        assert_eq!(reloaded.get("a/b").unwrap().summary, "• First");
+        assert_eq!(reloaded.get("a_b").unwrap().summary, "• Second");
     }
 
     #[test]
@@ -591,6 +734,6 @@ mod tests {
         let (reloaded, warnings) = GroupSummaryStore::load_from_dir(summaries_dir);
         assert_eq!(warnings.len(), 1);
         assert!(matches!(warnings[0], GroupSummaryFileError::Parse { .. }));
-        assert_eq!(reloaded.get("Backend").unwrap().summary, "All green");
+        assert_eq!(reloaded.get("Backend").unwrap().summary, "• All green");
     }
 }

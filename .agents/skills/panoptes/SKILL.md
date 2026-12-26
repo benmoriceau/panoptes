@@ -108,8 +108,10 @@ The provider reopens the session with its agent CLI's own resume command in a ne
 ### Persist & Read Control-Plane Group Summaries
 
 ```bash
-# Update (persist on disk) the control plane's concise live status for a group (max 160 chars)
-"$BIN" summary set "<group>" "Coordinating 2 workers: auth refactor active, API tests queued" [--json]
+# Update (persist on disk) the control plane's bullet-list live status for a group:
+# pass one --action per ongoing action (0 if nothing is active) and --idle for the final line
+"$BIN" summary set "<group>" --action "worker-a1: implementing auth" --action "worker-b2: running tests" --idle "worker-c3" [--json]
+"$BIN" summary set "<group>" --idle "worker-a1, worker-b2" [--json]
 
 # Read the persisted summary for one group (or all groups if omitted)
 "$BIN" summary get ["<group>"] [--json]

@@ -41,18 +41,18 @@ fn summary_set_persists_across_invocations_and_can_be_cleared() {
         "summary",
         "set",
         "backend",
-        "Coordinating",
-        "2",
-        "workers:",
-        "auth",
-        "refactor",
-        "active",
+        "--action",
+        "worker-a1: implementing auth",
+        "--action",
+        "worker-b2: running tests",
+        "--idle",
+        "worker-c3",
         "--json",
     ]));
     assert_eq!(set_json["group"], "Backend");
     assert_eq!(
         set_json["summary"],
-        "Coordinating 2 workers: auth refactor active"
+        "• worker-a1: implementing auth\n• worker-b2: running tests\n• Idle: worker-c3"
     );
     assert_eq!(set_json["control_plane"]["session_id"], "cp-backend-1");
 
@@ -62,18 +62,31 @@ fn summary_set_persists_across_invocations_and_can_be_cleared() {
     assert_eq!(get_json["has_control_plane"], true);
     assert_eq!(
         get_json["summary"]["summary"],
-        "Coordinating 2 workers: auth refactor active"
+        "• worker-a1: implementing auth\n• worker-b2: running tests\n• Idle: worker-c3"
     );
 
-    // Listing all summaries includes Backend.
+    // Listing all summaries includes Backend and all bullet lines.
     fixture
         .cmd()
         .args(["summary", "get"])
         .assert()
         .success()
-        .stdout(contains(
-            "Backend: Coordinating 2 workers: auth refactor active",
-        ));
+        .stdout(contains("• worker-a1: implementing auth"))
+        .stdout(contains("• Idle: worker-c3"));
+
+    // Updating with 0 ongoing actions (idle-only) replaces the summary cleanly.
+    let idle_json = json_stdout(fixture.cmd().args([
+        "summary",
+        "set",
+        "Backend",
+        "--idle",
+        "worker-a1, worker-b2, worker-c3",
+        "--json",
+    ]));
+    assert_eq!(
+        idle_json["summary"],
+        "• Idle: worker-a1, worker-b2, worker-c3"
+    );
 
     // Clearing removes it from disk.
     let clear_json = json_stdout(
@@ -96,14 +109,14 @@ fn summary_refuses_unknown_group_and_group_without_orchestrator() {
 
     fixture
         .cmd()
-        .args(["summary", "set", "Unknown", "Doing stuff"])
+        .args(["summary", "set", "Unknown", "--idle", "none"])
         .assert()
         .failure()
         .stderr(contains("does not exist"));
 
     fixture
         .cmd()
-        .args(["summary", "set", "Solo", "Doing stuff"])
+        .args(["summary", "set", "Solo", "--idle", "none"])
         .assert()
         .failure()
         .stderr(contains("no control plane orchestrator"));
@@ -119,15 +132,15 @@ fn summary_refuses_unknown_group_and_group_without_orchestrator() {
 }
 
 #[test]
-fn summary_set_refuses_overlong_status() {
+fn summary_set_refuses_overlong_line() {
     let fixture = Fixture::empty();
     seed_groups(&fixture);
-    let too_long = "x".repeat(161);
+    let too_long = "x".repeat(141);
 
     fixture
         .cmd()
-        .args(["summary", "set", "Backend", &too_long])
+        .args(["summary", "set", "Backend", "--action", &too_long])
         .assert()
         .failure()
-        .stderr(contains("160 characters or fewer"));
+        .stderr(contains("140 characters or fewer"));
 }

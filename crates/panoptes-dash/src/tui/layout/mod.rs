@@ -14,6 +14,8 @@ pub mod scroll;
 
 use super::app::App;
 use super::state::find_session;
+use super::widgets::summary_bar::resolved_summary_lines;
+use crate::group_summaries::MAX_SUMMARY_LINES;
 use detail::DetailLayout;
 use panoptes_dash_protocol::SessionSnapshot;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -35,9 +37,17 @@ pub struct ScreenAreas {
 }
 
 impl ScreenAreas {
-    /// Splits the terminal area.
-    pub fn split(area: Rect) -> Self {
-        let summary_height = if area.height >= 10 { 3 } else { 0 };
+    /// Splits the terminal area, sizing the summary bar to fit `summary_lines` bullet lines
+    /// while preserving room for the tile grid.
+    pub fn split(area: Rect, summary_lines: usize) -> Self {
+        let summary_height = if area.height < 10 {
+            0
+        } else {
+            let lines = u16::try_from(summary_lines.clamp(1, MAX_SUMMARY_LINES)).unwrap_or(1);
+            let desired = lines.saturating_add(2);
+            let max_allowed = area.height.saturating_sub(14).max(3);
+            desired.min(max_allowed)
+        };
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -56,6 +66,17 @@ impl ScreenAreas {
             footer: chunks[4],
         }
     }
+}
+
+/// Number of content lines needed by the summary bar for the active tab.
+fn active_summary_lines(app: &App) -> usize {
+    resolved_summary_lines(
+        &app.active_tab,
+        &app.tab_groups,
+        &app.group_summaries,
+        &app.state.sessions,
+    )
+    .map_or(1, |lines| lines.len().max(1))
 }
 
 /// The detail view of one frame.
@@ -87,7 +108,7 @@ pub struct FrameLayout {
 /// Lays out a frame of `area` and stores what navigation and scrolling need in `app`.
 pub fn update(app: &mut App, area: Rect) -> FrameLayout {
     app.ensure_valid_active_tab();
-    let screen = ScreenAreas::split(area);
+    let screen = ScreenAreas::split(area, active_summary_lines(app));
     let visible = app.visible_sessions();
     let has_new_session = app.has_new_session_tile();
     app.selection.sync(&visible, has_new_session);

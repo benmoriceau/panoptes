@@ -148,13 +148,22 @@ fn run_clear(
     }
 }
 
-/// Renders the confirmation line for `panoptes summary set`.
+/// Renders the confirmation line(s) for `panoptes summary set`.
 pub fn write_set_receipt<W: Write>(w: &mut W, record: &GroupSummary) -> io::Result<()> {
-    writeln!(
-        w,
-        "Updated summary for {}: {}",
-        record.group, record.summary
-    )
+    let lines = record.lines();
+    if lines.len() <= 1 {
+        writeln!(
+            w,
+            "Updated summary for {}: {}",
+            record.group, record.summary
+        )
+    } else {
+        writeln!(w, "Updated summary for {}:", record.group)?;
+        for line in lines {
+            writeln!(w, "  {line}")?;
+        }
+        Ok(())
+    }
 }
 
 /// Renders `panoptes summary get <group>`.
@@ -163,7 +172,18 @@ pub fn write_single_summary<W: Write>(w: &mut W, lookup: &GroupSummaryLookup) ->
         return writeln!(w, "{}: {NO_ORCHESTRATOR_MESSAGE}", lookup.group);
     }
     match &lookup.summary {
-        Some(record) => writeln!(w, "{}: {}", record.group, record.summary),
+        Some(record) => {
+            let lines = record.lines();
+            if lines.len() <= 1 {
+                writeln!(w, "{}: {}", record.group, record.summary)
+            } else {
+                writeln!(w, "{}:", record.group)?;
+                for line in lines {
+                    writeln!(w, "  {line}")?;
+                }
+                Ok(())
+            }
+        }
         None => writeln!(w, "{}: (no summary recorded yet)", lookup.group),
     }
 }
@@ -174,7 +194,15 @@ pub fn write_all_summaries<W: Write>(w: &mut W, entries: &[GroupSummary]) -> io:
         return writeln!(w, "No persisted control-plane summaries.");
     }
     for entry in entries {
-        writeln!(w, "{}: {}", entry.group, entry.summary)?;
+        let lines = entry.lines();
+        if lines.len() <= 1 {
+            writeln!(w, "{}: {}", entry.group, entry.summary)?;
+        } else {
+            writeln!(w, "{}:", entry.group)?;
+            for line in lines {
+                writeln!(w, "  {line}")?;
+            }
+        }
     }
     Ok(())
 }
@@ -217,6 +245,8 @@ mod tests {
         let (_dir, groups, mut summaries) = setup_stores();
         let missing = SummarySetArgs {
             group: "Ghost".into(),
+            actions: Vec::new(),
+            idle: None,
             status: vec!["Doing".into(), "work".into()],
             json: false,
         };
@@ -225,6 +255,8 @@ mod tests {
 
         let no_cp = SummarySetArgs {
             group: "Solo".into(),
+            actions: Vec::new(),
+            idle: None,
             status: vec!["Doing".into(), "work".into()],
             json: false,
         };
