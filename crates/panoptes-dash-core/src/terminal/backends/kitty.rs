@@ -83,7 +83,10 @@ fn kitty_remote<'a>(args: impl IntoIterator<Item = &'a str>) -> CommandSpec {
     CommandSpec::new("kitty").arg("@").args(args)
 }
 
-fn find_window(env: &TerminalEnv<'_>, pid: u32) -> Result<u64, TerminalError> {
+pub(in crate::terminal) fn find_window(
+    env: &TerminalEnv<'_>,
+    pid: u32,
+) -> Result<u64, TerminalError> {
     let tree = run_json(env, "kitty @ ls", &kitty_remote(["ls"]))?;
     find_kitty_window_for_pid(&tree, pid).ok_or_else(|| {
         TerminalError::TargetNotFound(format!("no kitty window found for pid {pid}"))

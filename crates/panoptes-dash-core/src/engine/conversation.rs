@@ -3,7 +3,7 @@
 
 use super::send::{self, SendTargets};
 use super::{model, restart, resume, start};
-use crate::adapter::{AdapterError, AdapterRegistry};
+use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions};
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
 };
@@ -147,7 +147,9 @@ impl ConversationService {
     /// Starts a new session through the registered provider for `agent_id`.
     ///
     /// The provider must declare `supports_start_session`. Optional `cwd` and `prompt` values
-    /// are validated and sanitized before reaching the provider.
+    /// are validated and sanitized before reaching the provider. When `co_locate_with` names
+    /// an open session reported by a provider's own poll with a PID, the provider is given its
+    /// PID as a terminal co-location anchor.
     ///
     /// # Errors
     /// - [`StartSessionError::InvalidCwd`]: working directory contains control characters or
@@ -160,8 +162,11 @@ impl ConversationService {
         &self,
         agent_id: &str,
         params: &StartSessionParams,
+        co_locate_with: Option<&SessionEndpoint>,
     ) -> Result<StartSessionResult, StartSessionError> {
-        start::launch(&self.registry, agent_id, params).await
+        let targets = Arc::clone(&self.targets.borrow());
+        let options = resolve_launch_options(&targets, co_locate_with, None);
+        start::launch(&self.registry, agent_id, params, &options).await
     }
 
     /// Reopens the closed session `endpoint`, through the registered provider for its agent.
@@ -169,6 +174,8 @@ impl ConversationService {
     /// The provider must declare `supports_resume_session`, and the session must be one that
     /// provider's own poll reported as closed: sessions known only from push notifications are
     /// never resumed. The provider receives its own copy of the session, not the caller's.
+    /// When `co_locate_with` names an open provider-verified session with a PID, its PID is
+    /// passed as a terminal co-location anchor.
     ///
     /// # Errors
     /// - [`ResumeSessionError::Unsupported`]: no registered provider for the agent can resume.
@@ -180,23 +187,29 @@ impl ConversationService {
         &self,
         endpoint: &SessionEndpoint,
         model: Option<&str>,
+        co_locate_with: Option<&SessionEndpoint>,
     ) -> Result<ResumeSessionResult, ResumeSessionError> {
         let targets = Arc::clone(&self.targets.borrow());
-        resume::resume(&self.registry, &targets, endpoint, model).await
+        let options = resolve_launch_options(&targets, co_locate_with, Some(endpoint));
+        resume::resume(&self.registry, &targets, endpoint, model, &options).await
     }
 
     /// Restarts the session `endpoint` (stopping any live process and reopening it), optionally
     /// selecting `model`.
     ///
     /// The provider must declare `supports_restart_session`, and the session must be one that
-    /// provider's own poll reported.
+    /// provider's own poll reported. When `co_locate_with` names a different open
+    /// provider-verified session with a PID, its PID is passed as a terminal co-location
+    /// anchor.
     pub async fn restart_session(
         &self,
         endpoint: &SessionEndpoint,
         model: Option<&str>,
+        co_locate_with: Option<&SessionEndpoint>,
     ) -> Result<RestartSessionResult, RestartSessionError> {
         let targets = Arc::clone(&self.targets.borrow());
-        restart::restart(&self.registry, &targets, endpoint, model).await
+        let options = resolve_launch_options(&targets, co_locate_with, Some(endpoint));
+        restart::restart(&self.registry, &targets, endpoint, model, &options).await
     }
 
     /// Lists available models advertised by the registered provider for `agent_id`.
@@ -216,6 +229,24 @@ impl ConversationService {
         let targets = Arc::clone(&self.targets.borrow());
         model::set_model(&self.registry, &targets, endpoint, model).await
     }
+}
+
+/// Resolves an optional co-location target against provider-verified `targets`.
+///
+/// Only open sessions reported by a provider's own poll (never pushed notifications) with a
+/// known PID yield an `anchor_pid`. Missing, pushed-only, closed, PID-less, or excluded
+/// (self) endpoints resolve to `LaunchOptions { anchor_pid: None }`.
+pub(super) fn resolve_launch_options(
+    targets: &SendTargets,
+    co_locate_with: Option<&SessionEndpoint>,
+    exclude: Option<&SessionEndpoint>,
+) -> LaunchOptions {
+    let anchor_pid = co_locate_with
+        .filter(|ep| exclude != Some(*ep))
+        .and_then(|ep| targets.get(ep))
+        .filter(|s| s.status.is_open())
+        .and_then(|s| s.pid);
+    LaunchOptions { anchor_pid }
 }
 
 #[cfg(test)]

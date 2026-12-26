@@ -5,7 +5,7 @@
 //! characters, and non-empty initial prompts are sanitized once with
 //! [`terminal::sanitize_message`] before reaching the provider.
 
-use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
+use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions};
 use crate::error::{SendError, StartSessionError, error_chain};
 use crate::provider_support::process::validate_model_name;
 use crate::terminal;
@@ -17,11 +17,12 @@ pub(super) async fn launch(
     registry: &AdapterRegistry,
     agent_id: &str,
     params: &StartSessionParams,
+    options: &LaunchOptions,
 ) -> Result<StartSessionResult, StartSessionError> {
     let normalized = validate_params(params)?;
     let adapter = start_capable_adapter(registry, agent_id)?;
     let result = adapter
-        .start_session(&normalized)
+        .start_session(&normalized, options)
         .await
         .map_err(into_start_error)?;
     if !result.ok {
@@ -117,6 +118,7 @@ mod tests {
                     prompt: Some("Fix\x1b[31m tests\n\n".into()),
                     model: Some("  opus  ".into()),
                 },
+                None,
             )
             .await
             .unwrap();
@@ -147,6 +149,7 @@ mod tests {
                     prompt: Some("  \n\t ".into()),
                     model: Some("   ".into()),
                 },
+                None,
             )
             .await
             .unwrap();
@@ -168,6 +171,7 @@ mod tests {
                     prompt: None,
                     model: None,
                 },
+                None,
             )
             .await
             .unwrap_err();
@@ -190,6 +194,7 @@ mod tests {
                     prompt: Some("x".repeat(MAX_MESSAGE_CHARS + 1)),
                     model: None,
                 },
+                None,
             )
             .await
             .unwrap_err();
@@ -209,7 +214,7 @@ mod tests {
         for id in ["ag", "missing"] {
             let err = engine
                 .conversation_service()
-                .start_session(id, &StartSessionParams::default())
+                .start_session(id, &StartSessionParams::default(), None)
                 .await
                 .unwrap_err();
             assert_eq!(
@@ -231,7 +236,7 @@ mod tests {
         assert_eq!(
             engine
                 .conversation_service()
-                .start_session("ag", &StartSessionParams::default())
+                .start_session("ag", &StartSessionParams::default(), None)
                 .await
                 .unwrap_err(),
             StartSessionError::Launch("no terminal".into())
@@ -241,7 +246,7 @@ mod tests {
         assert_eq!(
             engine
                 .conversation_service()
-                .start_session("ag", &StartSessionParams::default())
+                .start_session("ag", &StartSessionParams::default(), None)
                 .await
                 .unwrap_err(),
             StartSessionError::Launch("spawn error".into())
@@ -252,10 +257,75 @@ mod tests {
         assert_eq!(
             engine
                 .conversation_service()
-                .start_session("ag", &StartSessionParams::default())
+                .start_session("ag", &StartSessionParams::default(), None)
                 .await
                 .unwrap_err(),
             typed
+        );
+    }
+
+    #[tokio::test]
+    async fn co_locate_resolves_only_open_provider_verified_pid() {
+        use crate::adapter::LaunchOptions;
+        use crate::test_support::{endpoint, session};
+        use panoptes_dash_protocol::{PluginNotification, SessionStatus};
+
+        let open_cp = session("ag", "cp-open").pid(Some(4242)).build();
+        let closed_cp = session("ag", "cp-closed")
+            .status(SessionStatus::Close)
+            .pid(Some(9999))
+            .build();
+        let no_pid_cp = session("ag", "cp-nopid").pid(None).build();
+        let adapter = Arc::new(
+            FakeAdapter::new("ag")
+                .start_capable()
+                .with_sessions(vec![open_cp, closed_cp, no_pid_cp]),
+        );
+        let mut engine = engine_with(Arc::clone(&adapter));
+        // Push an unverified session and also attempt to overwrite open_cp's PID via push.
+        engine
+            .ingest_sender()
+            .try_send(PluginNotification::SessionUpsert {
+                session: session("ag", "cp-pushed").pid(Some(7777)).build(),
+            })
+            .unwrap();
+        engine
+            .ingest_sender()
+            .try_send(PluginNotification::SessionUpsert {
+                session: session("ag", "cp-open").pid(Some(8888)).build(),
+            })
+            .unwrap();
+        engine.tick_once().await;
+
+        let svc = engine.conversation_service();
+        let params = StartSessionParams::default();
+        svc.start_session("ag", &params, Some(&endpoint("ag", "cp-open")))
+            .await
+            .unwrap();
+        svc.start_session("ag", &params, Some(&endpoint("ag", "cp-pushed")))
+            .await
+            .unwrap();
+        svc.start_session("ag", &params, Some(&endpoint("ag", "cp-closed")))
+            .await
+            .unwrap();
+        svc.start_session("ag", &params, Some(&endpoint("ag", "cp-nopid")))
+            .await
+            .unwrap();
+        svc.start_session("ag", &params, Some(&endpoint("ag", "missing")))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            adapter.started_options(),
+            vec![
+                LaunchOptions {
+                    anchor_pid: Some(4242)
+                },
+                LaunchOptions { anchor_pid: None },
+                LaunchOptions { anchor_pid: None },
+                LaunchOptions { anchor_pid: None },
+                LaunchOptions { anchor_pid: None },
+            ]
         );
     }
 }

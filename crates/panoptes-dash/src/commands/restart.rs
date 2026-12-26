@@ -42,7 +42,7 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             session_id: session.session_id.clone(),
         };
         let result = svc
-            .restart_session(&endpoint, args.model.as_deref())
+            .restart_session(&endpoint, args.model.as_deref(), None)
             .await?;
         return if args.json {
             write_stdout(|w| write_json(w, &result))
@@ -80,7 +80,10 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
-        match svc.restart_session(&endpoint, args.model.as_deref()).await {
+        match svc
+            .restart_session(&endpoint, args.model.as_deref(), None)
+            .await
+        {
             Ok(res) => entries.push(BulkRestartEntry {
                 agent_id: session.agent_id.clone(),
                 session_id: session.session_id.clone(),

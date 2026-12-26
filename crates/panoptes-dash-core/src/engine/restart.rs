@@ -12,7 +12,7 @@
 //!   provider.
 
 use super::clustering::SessionMap;
-use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
+use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions};
 use crate::error::{RestartSessionError, error_chain};
 use crate::provider_support::process::validate_model_name;
 use panoptes_dash_protocol::{RestartSessionResult, SessionEndpoint, SessionStatus};
@@ -25,6 +25,7 @@ pub(super) async fn restart(
     targets: &SessionMap,
     endpoint: &SessionEndpoint,
     model: Option<&str>,
+    options: &LaunchOptions,
 ) -> Result<RestartSessionResult, RestartSessionError> {
     let model = match model.map(str::trim).filter(|m| !m.is_empty()) {
         Some(raw) => Some(validate_model_name(raw).map_err(RestartSessionError::InvalidModel)?),
@@ -41,7 +42,7 @@ pub(super) async fn restart(
         });
     }
     let result = adapter
-        .restart_session(target, model.as_deref())
+        .restart_session(target, model.as_deref(), options)
         .await
         .map_err(into_restart_error)?;
     if !result.ok {
@@ -106,7 +107,7 @@ mod tests {
 
         let res = engine
             .conversation_service()
-            .restart_session(&endpoint("ag", "s1"), Some("opus"))
+            .restart_session(&endpoint("ag", "s1"), Some("opus"), None)
             .await
             .unwrap();
 
@@ -128,7 +129,7 @@ mod tests {
 
         let err = engine
             .conversation_service()
-            .restart_session(&endpoint("ag", "s1"), None)
+            .restart_session(&endpoint("ag", "s1"), None, None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -150,6 +151,7 @@ mod tests {
             .restart_session(
                 &endpoint("ag", "s1"),
                 Some("--dangerously-skip-permissions"),
+                None,
             )
             .await
             .unwrap_err();
@@ -171,14 +173,14 @@ mod tests {
 
         let err = engine
             .conversation_service()
-            .restart_session(&endpoint("ag", "injected"), None)
+            .restart_session(&endpoint("ag", "injected"), None, None)
             .await
             .unwrap_err();
         assert_eq!(err, RestartSessionError::NotFound);
 
         let unsupported = engine
             .conversation_service()
-            .restart_session(&endpoint("other", "s1"), None)
+            .restart_session(&endpoint("other", "s1"), None, None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -186,6 +188,36 @@ mod tests {
             RestartSessionError::Unsupported {
                 agent_id: "other".into()
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_co_locate_passes_cp_pid_and_excludes_self() {
+        use crate::adapter::LaunchOptions;
+
+        let cp = session("ag", "cp").pid(Some(31337)).build();
+        let worker = session("ag", "w1").pid(Some(12345)).build();
+        let adapter = restarter(vec![cp, worker]);
+        let engine = polled_engine(&adapter).await;
+        let svc = engine.conversation_service();
+
+        // Worker co-locates with open CP.
+        svc.restart_session(&endpoint("ag", "w1"), None, Some(&endpoint("ag", "cp")))
+            .await
+            .unwrap();
+        // Restarting the CP with itself as co_locate_with never anchors on itself.
+        svc.restart_session(&endpoint("ag", "cp"), None, Some(&endpoint("ag", "cp")))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            adapter.restarted_options(),
+            vec![
+                LaunchOptions {
+                    anchor_pid: Some(31337)
+                },
+                LaunchOptions { anchor_pid: None },
+            ]
         );
     }
 }

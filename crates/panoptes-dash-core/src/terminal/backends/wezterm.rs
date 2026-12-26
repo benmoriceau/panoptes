@@ -77,6 +77,29 @@ fn wezterm_cli<'a>(args: impl IntoIterator<Item = &'a str>) -> CommandSpec {
     CommandSpec::new("wezterm").arg("cli").args(args)
 }
 
+pub(in crate::terminal) fn find_window_for_tty(
+    env: &TerminalEnv<'_>,
+    tty: &str,
+) -> Result<u64, TerminalError> {
+    let panes = run_json(
+        env,
+        "wezterm cli list",
+        &wezterm_cli(["list", "--format", "json"]),
+    )?;
+    find_wezterm_window_for_tty(&panes, tty)
+        .ok_or_else(|| TerminalError::TargetNotFound(format!("no WezTerm window found for {tty}")))
+}
+
+fn find_wezterm_window_for_tty(panes: &serde_json::Value, target_tty: &str) -> Option<u64> {
+    panes.as_array()?.iter().find_map(|p| {
+        if p.get("tty_name").and_then(|v| v.as_str()) == Some(target_tty) {
+            p.get("window_id").and_then(serde_json::Value::as_u64)
+        } else {
+            None
+        }
+    })
+}
+
 fn find_pane(env: &TerminalEnv<'_>, tty: &str) -> Result<u64, TerminalError> {
     let panes = run_json(
         env,

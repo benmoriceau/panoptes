@@ -12,7 +12,7 @@
 //! The provider re-checks the session on disk before launching anything.
 
 use super::clustering::SessionMap;
-use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
+use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions};
 use crate::error::{ResumeSessionError, error_chain};
 use crate::provider_support::process::validate_model_name;
 use panoptes_dash_protocol::{ResumeSessionResult, SessionEndpoint};
@@ -24,6 +24,7 @@ pub(super) async fn resume(
     targets: &SessionMap,
     endpoint: &SessionEndpoint,
     model: Option<&str>,
+    options: &LaunchOptions,
 ) -> Result<ResumeSessionResult, ResumeSessionError> {
     let model = match model.map(str::trim).filter(|m| !m.is_empty()) {
         Some(raw) => Some(validate_model_name(raw).map_err(ResumeSessionError::InvalidModel)?),
@@ -35,7 +36,7 @@ pub(super) async fn resume(
         return Err(ResumeSessionError::StillOpen);
     }
     let result = adapter
-        .resume_session(target, model.as_deref())
+        .resume_session(target, model.as_deref(), options)
         .await
         .map_err(into_resume_error)?;
     if !result.ok {
@@ -111,7 +112,7 @@ mod tests {
     ) -> ResumeSessionError {
         engine
             .conversation_service()
-            .resume_session(&endpoint(agent_id, session_id), None)
+            .resume_session(&endpoint(agent_id, session_id), None, None)
             .await
             .unwrap_err()
     }
@@ -123,7 +124,7 @@ mod tests {
 
         let res = engine
             .conversation_service()
-            .resume_session(&endpoint("ag", "s1"), None)
+            .resume_session(&endpoint("ag", "s1"), None, None)
             .await
             .unwrap();
 
@@ -141,7 +142,7 @@ mod tests {
 
         engine
             .conversation_service()
-            .resume_session(&endpoint("ag", "s1"), None)
+            .resume_session(&endpoint("ag", "s1"), None, None)
             .await
             .unwrap();
         let resumed = adapter.resumed();
@@ -231,7 +232,7 @@ mod tests {
 
         engine
             .conversation_service()
-            .resume_session(&endpoint("ag", "s1"), None)
+            .resume_session(&endpoint("ag", "s1"), None, None)
             .await
             .unwrap();
         assert_eq!(adapter.resumed()[0].cwd, None);
@@ -269,5 +270,43 @@ mod tests {
         let typed = ResumeSessionError::NotResumable("IDE conversation".into());
         *lock(&adapter.resume_failure) = Some(ResumeFailure::Typed(typed.clone()));
         assert_eq!(resume_err(&engine, "ag", "s1").await, typed);
+    }
+
+    #[tokio::test]
+    async fn resume_co_locate_uses_verified_open_anchor_pid_only() {
+        use crate::adapter::LaunchOptions;
+
+        let open_cp = session("ag", "cp").pid(Some(5150)).build();
+        let adapter = resumer(vec![closed("s1"), open_cp]);
+        let mut engine = polled_engine(&adapter).await;
+        engine
+            .ingest_sender()
+            .try_send(PluginNotification::SessionUpsert {
+                session: session("ag", "pushed-cp").pid(Some(6666)).build(),
+            })
+            .unwrap();
+        engine.tick_once().await;
+
+        let svc = engine.conversation_service();
+        svc.resume_session(&endpoint("ag", "s1"), None, Some(&endpoint("ag", "cp")))
+            .await
+            .unwrap();
+        svc.resume_session(
+            &endpoint("ag", "s1"),
+            None,
+            Some(&endpoint("ag", "pushed-cp")),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            adapter.resumed_options(),
+            vec![
+                LaunchOptions {
+                    anchor_pid: Some(5150)
+                },
+                LaunchOptions { anchor_pid: None },
+            ]
+        );
     }
 }

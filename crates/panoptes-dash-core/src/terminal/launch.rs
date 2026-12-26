@@ -13,6 +13,7 @@
 
 use super::TerminalEnv;
 use super::backends::osascript::run_osascript;
+use super::backends::{kitty, tmux, wezterm};
 use super::error::TerminalError;
 use super::host::{HostDetection, HostTerminal, detect_host_terminal};
 use super::process;
@@ -29,6 +30,10 @@ pub struct LaunchCommand {
     pub args: Vec<String>,
     /// Working directory for the launched command.
     pub cwd: PathBuf,
+    /// Optional PID of a live anchor session (e.g. a group's Control Plane) whose terminal
+    /// window or tmux session this launch should co-locate with. When `None` or co-location
+    /// fails, launching falls back to the caller's own host terminal.
+    pub anchor_pid: Option<u32>,
 }
 
 /// Opens a new tab in iTerm2 (or a new window if none is open) and runs `item 1 of argv`.
@@ -50,6 +55,40 @@ const ITERM2_LAUNCH_SCRIPT: &str = r#"on run argv
   return "ok"
 end run"#;
 
+/// Opens a new tab in the iTerm2 window hosting `item 1 of argv` (TTY) and runs
+/// `item 2 of argv` in the new tab's session.
+const ITERM2_COLOCATE_SCRIPT: &str = r#"on run argv
+  set targetTty to item 1 of argv
+  set cmd to item 2 of argv
+  tell application "iTerm"
+    set foundId to -1
+    repeat with w in (get every window)
+      set wid to id of w
+      repeat with t in (get every tab of window id wid)
+        repeat with s in (get every session of t)
+          if (tty of s) is targetTty then
+            set foundId to wid
+            exit repeat
+          end if
+        end repeat
+        if foundId is not -1 then exit repeat
+      end repeat
+      if foundId is not -1 then exit repeat
+    end repeat
+    if foundId is -1 then return "not_found"
+
+    set targetWin to window id foundId
+    tell targetWin
+      set newTab to (create tab with default profile)
+    end tell
+    tell current session of newTab
+      write text cmd
+    end tell
+    activate
+    return "ok"
+  end tell
+end run"#;
+
 /// Opens a new Terminal.app window and runs `item 1 of argv`.
 const TERMINAL_APP_LAUNCH_SCRIPT: &str = r#"on run argv
   set cmd to item 1 of argv
@@ -58,6 +97,63 @@ const TERMINAL_APP_LAUNCH_SCRIPT: &str = r#"on run argv
     activate
   end tell
   return "ok"
+end run"#;
+
+/// Opens a new tab in the Terminal.app window hosting `item 1 of argv` (TTY) via System Events
+/// (Cmd+T), verifies that the window's tab count increased and that the selected tab is not
+/// the anchor TTY, and only then runs `item 2 of argv` in the newly created tab.
+const TERMINAL_APP_COLOCATE_SCRIPT: &str = r#"on run argv
+  set targetTty to item 1 of argv
+  set cmd to item 2 of argv
+  tell application "Terminal"
+    set foundId to -1
+    repeat with w in (get every window)
+      set wid to id of w
+      repeat with t in (get every tab of window id wid)
+        if (tty of t) is targetTty then
+          set foundId to wid
+          exit repeat
+        end if
+      end repeat
+      if foundId is not -1 then exit repeat
+    end repeat
+    if foundId is -1 then return "not_found"
+
+    set targetWin to window id foundId
+    set prevCount to count of tabs of targetWin
+    try
+      if miniaturized of targetWin then set miniaturized of targetWin to false
+    end try
+    activate
+    set index of targetWin to 1
+    set frontmost of targetWin to true
+  end tell
+  try
+    tell application "System Events"
+      tell process "Terminal"
+        keystroke "t" using command down
+      end tell
+    end tell
+  on error
+    return "accessibility_error"
+  end try
+  tell application "Terminal"
+    set targetWin to window id foundId
+    set deadline to 20
+    repeat while ((count of tabs of targetWin) <= prevCount) and (deadline > 0)
+      delay 0.05
+      set deadline to deadline - 1
+    end repeat
+    if (count of tabs of targetWin) <= prevCount then
+      return "tab_not_created"
+    end if
+    set newTab to selected tab of targetWin
+    if (tty of newTab) is targetTty then
+      return "same_tab"
+    end if
+    do script cmd in newTab
+    return "ok"
+  end tell
 end run"#;
 
 /// Launches `cmd` in a new terminal tab, pane or window for the current process's host.
@@ -71,6 +167,11 @@ pub fn launch_in_terminal(cmd: &LaunchCommand) -> Result<String, StartSessionErr
 
 /// Launches `cmd` using `env` and inspecting `host_pid` to identify the host terminal.
 ///
+/// When `cmd.anchor_pid` is `Some(pid)`, attempts to open the new shell in the same terminal
+/// window or tmux session as `pid`. If co-location fails (dead process, unknown/IDE host,
+/// missing window/TTY, or accessibility error), logs a warning and falls back to launching in
+/// `host_pid`'s terminal.
+///
 /// # Errors
 /// As [`launch_in_terminal`].
 pub fn launch_in_terminal_with(
@@ -81,6 +182,20 @@ pub fn launch_in_terminal_with(
     let cwd = cmd.cwd.to_str().ok_or_else(|| {
         StartSessionError::InvalidCwd("working directory is not valid UTF-8".into())
     })?;
+
+    if let Some(anchor_pid) = cmd.anchor_pid {
+        match try_colocated_launch(env, anchor_pid, cwd, cmd) {
+            Ok(launched) => return Ok(launched),
+            Err(err) => {
+                tracing::warn!(
+                    anchor_pid,
+                    error = %err,
+                    "co-located terminal launch failed; falling back to default host terminal"
+                );
+            }
+        }
+    }
+
     let detection = process::inspect_process_chain(env, host_pid)
         .map(|chain| detect_host_terminal(&chain))
         .unwrap_or(HostDetection {
@@ -89,12 +204,12 @@ pub fn launch_in_terminal_with(
         });
 
     if detection.behind_tmux {
-        return launch_tmux(env, cwd, cmd).map_err(launch_err);
+        return launch_tmux(env, None, cwd, cmd).map_err(launch_err);
     }
 
     match detection.host {
-        HostTerminal::WezTerm { .. } => launch_wezterm(env, cwd, cmd).map_err(launch_err),
-        HostTerminal::Kitty { .. } => launch_kitty(env, cwd, cmd).map_err(launch_err),
+        HostTerminal::WezTerm { .. } => launch_wezterm(env, None, cwd, cmd).map_err(launch_err),
+        HostTerminal::Kitty { .. } => launch_kitty(env, None, cwd, cmd).map_err(launch_err),
         HostTerminal::ITerm2 if env.platform.is_macos() => {
             launch_iterm2(env, cwd, cmd).map_err(launch_err)
         }
@@ -112,18 +227,69 @@ pub fn launch_in_terminal_with(
     }
 }
 
+fn try_colocated_launch(
+    env: &TerminalEnv<'_>,
+    anchor_pid: u32,
+    cwd: &str,
+    cmd: &LaunchCommand,
+) -> Result<String, TerminalError> {
+    let chain = process::inspect_process_chain(env, anchor_pid)?;
+    let detection = detect_host_terminal(&chain);
+    let tty = process::first_tty(&chain);
+
+    if detection.behind_tmux {
+        let tty = tty.ok_or(TerminalError::NoTty { host: "tmux" })?;
+        let session = tmux::find_session_for_tty(env, &tty).ok_or_else(|| {
+            TerminalError::TargetNotFound(format!("no tmux pane found for {tty}"))
+        })?;
+        return launch_tmux(env, Some(&session), cwd, cmd);
+    }
+
+    match detection.host {
+        HostTerminal::WezTerm { .. } => {
+            let tty = tty.ok_or(TerminalError::NoTty { host: "WezTerm" })?;
+            let window_id = wezterm::find_window_for_tty(env, &tty)?;
+            launch_wezterm(env, Some(window_id), cwd, cmd)
+        }
+        HostTerminal::Kitty { .. } => {
+            let window_id = kitty::find_window(env, anchor_pid)?;
+            launch_kitty(env, Some(window_id), cwd, cmd)
+        }
+        HostTerminal::ITerm2 if env.platform.is_macos() => {
+            let tty = tty.ok_or(TerminalError::NoTty { host: "iTerm2" })?;
+            launch_iterm2_colocated(env, &tty, cwd, cmd)
+        }
+        HostTerminal::TerminalApp if env.platform.is_macos() => {
+            let tty = tty.ok_or(TerminalError::NoTty {
+                host: "Terminal.app",
+            })?;
+            launch_terminal_app_colocated(env, &tty, cwd, cmd)
+        }
+        HostTerminal::AppBundle { bundle_path, .. } => Err(TerminalError::Unsupported(format!(
+            "cannot co-locate inside {bundle_path}"
+        ))),
+        _ => Err(TerminalError::Unsupported(
+            "anchor process is not in a supported terminal".into(),
+        )),
+    }
+}
+
 fn launch_err(err: TerminalError) -> StartSessionError {
     StartSessionError::Launch(err.to_string())
 }
 
 fn launch_tmux(
     env: &TerminalEnv<'_>,
+    target_session: Option<&str>,
     cwd: &str,
     cmd: &LaunchCommand,
 ) -> Result<String, TerminalError> {
-    let spec = CommandSpec::new("tmux")
+    let mut spec = CommandSpec::new("tmux").arg("new-window");
+    if let Some(session) = target_session {
+        spec = spec.args(["-t", session]);
+    }
+    spec = spec
         .args([
-            "new-window",
             "-c",
             cwd,
             "-P",
@@ -145,11 +311,17 @@ fn launch_tmux(
 
 fn launch_wezterm(
     env: &TerminalEnv<'_>,
+    window_id: Option<u64>,
     cwd: &str,
     cmd: &LaunchCommand,
 ) -> Result<String, TerminalError> {
-    let spec = CommandSpec::new("wezterm")
-        .args(["cli", "spawn", "--cwd", cwd, "--", &cmd.program])
+    let mut spec = CommandSpec::new("wezterm").args(["cli", "spawn"]);
+    let window_id_str = window_id.map(|id| id.to_string());
+    if let Some(id) = window_id_str.as_deref() {
+        spec = spec.args(["--window-id", id]);
+    }
+    spec = spec
+        .args(["--cwd", cwd, "--", &cmd.program])
         .args(cmd.args.iter().map(String::as_str));
     let output = run_checked(env, "wezterm cli spawn", &spec)?;
     let pane = output.stdout_text();
@@ -163,19 +335,17 @@ fn launch_wezterm(
 
 fn launch_kitty(
     env: &TerminalEnv<'_>,
+    window_id: Option<u64>,
     cwd: &str,
     cmd: &LaunchCommand,
 ) -> Result<String, TerminalError> {
-    let spec = CommandSpec::new("kitty")
-        .args([
-            "@",
-            "launch",
-            "--type=tab",
-            "--cwd",
-            cwd,
-            "--",
-            &cmd.program,
-        ])
+    let mut spec = CommandSpec::new("kitty").args(["@", "launch", "--type=tab"]);
+    let matcher = window_id.map(|id| format!("id:{id}"));
+    if let Some(m) = matcher.as_deref() {
+        spec = spec.args(["--match", m]);
+    }
+    spec = spec
+        .args(["--cwd", cwd, "--", &cmd.program])
         .args(cmd.args.iter().map(String::as_str));
     run_checked(env, "kitty @ launch", &spec)?;
     Ok("kitty tab".into())
@@ -191,6 +361,23 @@ fn launch_iterm2(
     Ok("iTerm2 tab".into())
 }
 
+fn launch_iterm2_colocated(
+    env: &TerminalEnv<'_>,
+    tty: &str,
+    cwd: &str,
+    cmd: &LaunchCommand,
+) -> Result<String, TerminalError> {
+    let shell_cmd = posix_shell_command(cwd, &cmd.program, &cmd.args);
+    let reply = run_osascript(env, ITERM2_COLOCATE_SCRIPT, &[tty, &shell_cmd])?;
+    if reply == "ok" {
+        Ok("iTerm2 tab".into())
+    } else {
+        Err(TerminalError::TargetNotFound(format!(
+            "cannot co-locate in iTerm2 window for {tty} ({reply})"
+        )))
+    }
+}
+
 fn launch_terminal_app(
     env: &TerminalEnv<'_>,
     cwd: &str,
@@ -199,6 +386,23 @@ fn launch_terminal_app(
     let shell_cmd = posix_shell_command(cwd, &cmd.program, &cmd.args);
     run_osascript(env, TERMINAL_APP_LAUNCH_SCRIPT, &[&shell_cmd])?;
     Ok("Terminal.app window".into())
+}
+
+fn launch_terminal_app_colocated(
+    env: &TerminalEnv<'_>,
+    tty: &str,
+    cwd: &str,
+    cmd: &LaunchCommand,
+) -> Result<String, TerminalError> {
+    let shell_cmd = posix_shell_command(cwd, &cmd.program, &cmd.args);
+    let reply = run_osascript(env, TERMINAL_APP_COLOCATE_SCRIPT, &[tty, &shell_cmd])?;
+    if reply == "ok" {
+        Ok("Terminal.app tab".into())
+    } else {
+        Err(TerminalError::TargetNotFound(format!(
+            "cannot co-locate in Terminal.app window for {tty} ({reply})"
+        )))
+    }
 }
 
 fn run_checked(
@@ -262,6 +466,7 @@ mod tests {
             program: "agent-cli".into(),
             args: vec!["Fix the bug".into()],
             cwd: PathBuf::from("/tmp/my repo"),
+            anchor_pid: None,
         }
     }
 
@@ -462,6 +667,353 @@ mod tests {
         assert_eq!(
             err,
             StartSessionError::Launch("tmux new-window failed: can't find session".into())
+        );
+    }
+
+    fn colocated_cmd(anchor_pid: u32) -> LaunchCommand {
+        LaunchCommand {
+            anchor_pid: Some(anchor_pid),
+            ..sample_cmd()
+        }
+    }
+
+    #[test]
+    fn colocates_in_tmux_session_of_anchor_pid() {
+        let fake = FakeRunner::new()
+            .on_os(Platform::Other)
+            .with_processes(&[
+                proc(900, 800, Some("/dev/pts/4"), "claude"),
+                proc(800, 1, None, "/usr/bin/tmux"),
+                proc(500, 400, Some("/dev/pts/1"), "panoptes"),
+                proc(400, 1, None, "/usr/bin/wezterm-gui"),
+            ])
+            .on_prefix(
+                &["tmux", "list-panes"],
+                CommandOutput::ok("/dev/pts/4\tcp-group\t1\t%7\n"),
+            )
+            .on_prefix(&["tmux", "new-window"], CommandOutput::ok("cp-group:2\n"));
+
+        let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
+        assert_eq!(launched, "tmux cp-group:2");
+        assert_eq!(
+            fake.argvs().last().unwrap(),
+            &[
+                "tmux",
+                "new-window",
+                "-t",
+                "cp-group",
+                "-c",
+                "/tmp/my repo",
+                "-P",
+                "-F",
+                "#{session_name}:#{window_index}",
+                "--",
+                "agent-cli",
+                "Fix the bug",
+            ]
+        );
+    }
+
+    #[test]
+    fn colocates_in_wezterm_window_of_anchor_pid() {
+        let panes = serde_json::json!([
+            { "pane_id": 1, "window_id": 10, "tty_name": "/dev/pts/1" },
+            { "pane_id": 2, "window_id": 42, "tty_name": "/dev/pts/4" }
+        ])
+        .to_string();
+        let fake = FakeRunner::new()
+            .on_os(Platform::Other)
+            .with_processes(&[
+                proc(900, 800, Some("/dev/pts/4"), "claude"),
+                proc(800, 1, None, "/usr/bin/wezterm-gui"),
+            ])
+            .on_prefix(&["wezterm", "cli", "list"], CommandOutput::ok(panes))
+            .on_prefix(&["wezterm", "cli", "spawn"], CommandOutput::ok("99\n"));
+
+        let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
+        assert_eq!(launched, "WezTerm pane 99");
+        assert_eq!(
+            fake.argvs().last().unwrap(),
+            &[
+                "wezterm",
+                "cli",
+                "spawn",
+                "--window-id",
+                "42",
+                "--cwd",
+                "/tmp/my repo",
+                "--",
+                "agent-cli",
+                "Fix the bug",
+            ]
+        );
+    }
+
+    #[test]
+    fn colocates_in_kitty_window_of_anchor_pid() {
+        let tree = serde_json::json!([{
+            "tabs": [{
+                "windows": [
+                    { "id": 77, "pid": 850, "foreground_processes": [{ "pid": 900 }] }
+                ]
+            }]
+        }])
+        .to_string();
+        let fake = FakeRunner::new()
+            .on_os(Platform::Other)
+            .with_processes(&[
+                proc(900, 850, Some("/dev/pts/4"), "claude"),
+                proc(850, 800, Some("/dev/pts/4"), "-zsh"),
+                proc(800, 1, None, "kitty"),
+            ])
+            .on_prefix(&["kitty", "@", "ls"], CommandOutput::ok(tree))
+            .on_prefix(&["kitty", "@", "launch"], CommandOutput::ok("88\n"));
+
+        let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
+        assert_eq!(launched, "kitty tab");
+        assert_eq!(
+            fake.argvs().last().unwrap(),
+            &[
+                "kitty",
+                "@",
+                "launch",
+                "--type=tab",
+                "--match",
+                "id:77",
+                "--cwd",
+                "/tmp/my repo",
+                "--",
+                "agent-cli",
+                "Fix the bug",
+            ]
+        );
+    }
+
+    #[test]
+    fn colocates_in_iterm2_window_of_anchor_pid() {
+        let fake = FakeRunner::new()
+            .on_os(Platform::MacOs)
+            .with_processes(&[
+                proc(900, 800, Some("/dev/ttys012"), "agy"),
+                proc(
+                    800,
+                    1,
+                    None,
+                    "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+                ),
+            ])
+            .on_program("osascript", CommandOutput::ok("ok\n"));
+
+        let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
+        assert_eq!(launched, "iTerm2 tab");
+        assert_eq!(
+            fake.argvs().last().unwrap(),
+            &[
+                "osascript",
+                "-e",
+                ITERM2_COLOCATE_SCRIPT,
+                "--",
+                "/dev/ttys012",
+                "cd '/tmp/my repo' && 'agent-cli' 'Fix the bug'",
+            ]
+        );
+    }
+
+    #[test]
+    fn colocates_in_terminal_app_window_of_anchor_pid() {
+        let fake = FakeRunner::new()
+            .on_os(Platform::MacOs)
+            .with_processes(&[
+                proc(900, 800, Some("/dev/ttys020"), "agy"),
+                proc(
+                    800,
+                    1,
+                    None,
+                    "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                ),
+            ])
+            .on_program("osascript", CommandOutput::ok("ok\n"));
+
+        let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
+        assert_eq!(launched, "Terminal.app tab");
+        assert_eq!(
+            fake.argvs().last().unwrap(),
+            &[
+                "osascript",
+                "-e",
+                TERMINAL_APP_COLOCATE_SCRIPT,
+                "--",
+                "/dev/ttys020",
+                "cd '/tmp/my repo' && 'agent-cli' 'Fix the bug'",
+            ]
+        );
+    }
+
+    #[test]
+    fn terminal_app_colocate_script_guards_against_injecting_into_cp_tab() {
+        assert!(TERMINAL_APP_COLOCATE_SCRIPT.contains("set targetWin to window id foundId"));
+        assert!(
+            TERMINAL_APP_COLOCATE_SCRIPT.contains("set prevCount to count of tabs of targetWin")
+        );
+        let tab_check = TERMINAL_APP_COLOCATE_SCRIPT
+            .find("return \"tab_not_created\"")
+            .expect("must check tab count increased");
+        let same_tab_check = TERMINAL_APP_COLOCATE_SCRIPT
+            .find("return \"same_tab\"")
+            .expect("must verify new tab TTY differs from anchor TTY");
+        let do_script = TERMINAL_APP_COLOCATE_SCRIPT
+            .find("do script cmd in newTab")
+            .expect("must run cmd in newTab");
+        assert_eq!(
+            TERMINAL_APP_COLOCATE_SCRIPT.matches("do script").count(),
+            1,
+            "must only run do script once"
+        );
+        assert!(tab_check < do_script);
+        assert!(same_tab_check < do_script);
+    }
+
+    #[rstest]
+    #[case::accessibility("accessibility_error")]
+    #[case::tab_not_created("tab_not_created")]
+    #[case::same_tab("same_tab")]
+    #[case::not_found("not_found")]
+    fn terminal_app_colocation_failure_falls_back_to_default_launch(#[case] reply: &str) {
+        let fake = FakeRunner::new()
+            .on_os(Platform::MacOs)
+            .with_processes(&[
+                proc(900, 800, Some("/dev/ttys020"), "agy"),
+                proc(
+                    800,
+                    1,
+                    None,
+                    "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                ),
+                proc(500, 400, Some("/dev/ttys001"), "panoptes"),
+                proc(
+                    400,
+                    1,
+                    None,
+                    "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+                ),
+            ])
+            .on_prefix(
+                &["osascript", "-e", TERMINAL_APP_COLOCATE_SCRIPT],
+                CommandOutput::ok(format!("{reply}\n")),
+            )
+            .on_prefix(
+                &["osascript", "-e", TERMINAL_APP_LAUNCH_SCRIPT],
+                CommandOutput::ok("ok\n"),
+            );
+
+        let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
+        assert_eq!(launched, "Terminal.app window");
+        assert_eq!(
+            fake.argvs().last().unwrap(),
+            &[
+                "osascript",
+                "-e",
+                TERMINAL_APP_LAUNCH_SCRIPT,
+                "--",
+                "cd '/tmp/my repo' && 'agent-cli' 'Fix the bug'",
+            ]
+        );
+    }
+
+    #[test]
+    fn dead_anchor_pid_falls_back_to_host_pid() {
+        let fake = FakeRunner::new()
+            .on_os(Platform::Other)
+            .with_processes(&[
+                proc(500, 400, Some("/dev/pts/1"), "panoptes"),
+                proc(400, 1, None, "/usr/bin/tmux"),
+            ])
+            .on_prefix(
+                &["ps", "-o", "pid=,ppid=,tty=,comm=", "-p", "9999"],
+                CommandOutput::failed(""),
+            )
+            .on_prefix(&["tmux", "new-window"], CommandOutput::ok("main:1\n"));
+
+        let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(9999)).unwrap();
+        assert_eq!(launched, "tmux main:1");
+        assert_eq!(
+            fake.argvs().last().unwrap(),
+            &[
+                "tmux",
+                "new-window",
+                "-c",
+                "/tmp/my repo",
+                "-P",
+                "-F",
+                "#{session_name}:#{window_index}",
+                "--",
+                "agent-cli",
+                "Fix the bug",
+            ]
+        );
+    }
+
+    #[test]
+    fn ide_or_unknown_anchor_falls_back_to_host_pid() {
+        let fake = FakeRunner::new()
+            .on_os(Platform::Other)
+            .with_processes(&[
+                proc(900, 800, Some("/dev/pts/4"), "agy"),
+                proc(
+                    800,
+                    1,
+                    None,
+                    "/Applications/Example IDE.app/Contents/MacOS/Electron",
+                ),
+                proc(500, 400, Some("/dev/pts/1"), "panoptes"),
+                proc(400, 1, None, "/usr/bin/wezterm-gui"),
+            ])
+            .on_prefix(&["wezterm", "cli", "spawn"], CommandOutput::ok("7\n"));
+
+        let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
+        assert_eq!(launched, "WezTerm pane 7");
+        assert_eq!(
+            fake.argvs().last().unwrap(),
+            &[
+                "wezterm",
+                "cli",
+                "spawn",
+                "--cwd",
+                "/tmp/my repo",
+                "--",
+                "agent-cli",
+                "Fix the bug",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_wezterm_or_kitty_target_falls_back_to_host_pid() {
+        let fake = FakeRunner::new()
+            .on_os(Platform::Other)
+            .with_processes(&[
+                proc(900, 800, Some("/dev/pts/9"), "claude"),
+                proc(800, 1, None, "/usr/bin/wezterm-gui"),
+                proc(500, 400, Some("/dev/pts/1"), "panoptes"),
+                proc(400, 1, None, "/usr/bin/wezterm-gui"),
+            ])
+            .on_prefix(&["wezterm", "cli", "list"], CommandOutput::ok("[]"))
+            .on_prefix(&["wezterm", "cli", "spawn"], CommandOutput::ok("3\n"));
+
+        let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
+        assert_eq!(launched, "WezTerm pane 3");
+        assert_eq!(
+            fake.argvs().last().unwrap(),
+            &[
+                "wezterm",
+                "cli",
+                "spawn",
+                "--cwd",
+                "/tmp/my repo",
+                "--",
+                "agent-cli",
+                "Fix the bug",
+            ]
         );
     }
 }

@@ -46,7 +46,7 @@ pub use error::PluginHostError;
 pub use process::PluginCommand;
 pub use rpc::{CallError, RpcError, TransportError};
 
-use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, PollContext};
+use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, LaunchOptions, PollContext};
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
     error_chain,
@@ -340,6 +340,7 @@ impl AgentAdapter for StdioPluginAdapter {
     async fn start_session(
         &self,
         params: &StartSessionParams,
+        _options: &LaunchOptions,
     ) -> AdapterResult<StartSessionResult> {
         if !self.manifest.supports_start_session {
             return Err(self.start_unsupported());
@@ -370,6 +371,7 @@ impl AgentAdapter for StdioPluginAdapter {
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
+        _options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         if !self.manifest.supports_resume_session {
             return Err(self.resume_unsupported());
@@ -401,6 +403,7 @@ impl AgentAdapter for StdioPluginAdapter {
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
+        _options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         if !self.manifest.supports_restart_session {
             return Err(self.restart_unsupported());

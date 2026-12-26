@@ -135,6 +135,8 @@ pub enum Effect {
         target: SessionEndpoint,
         /// Short label for notices.
         label: String,
+        /// Optional open Control Plane session to co-locate the new shell with.
+        co_locate_with: Option<SessionEndpoint>,
     },
     /// Restart a session through its provider (stopping any live process and reopening it,
     /// optionally with a new model); answers [`AppEvent::SessionRestarted`].
@@ -145,6 +147,8 @@ pub enum Effect {
         label: String,
         /// Optional model to pass when reopening.
         model: Option<String>,
+        /// Optional open Control Plane session to co-locate the reopened shell with.
+        co_locate_with: Option<SessionEndpoint>,
     },
     /// Load available models for `agent_id`; answers [`AppEvent::ModelsLoaded`].
     LoadModels {
@@ -170,6 +174,8 @@ pub enum Effect {
         display_name: String,
         /// Validated launch parameters.
         params: StartSessionParams,
+        /// Optional open Control Plane session to co-locate the new shell with.
+        co_locate_with: Option<SessionEndpoint>,
     },
     /// Write the tab groups to disk; answers [`AppEvent::TabGroupsSaved`] (saves run in order,
     /// and a save is skipped when a newer one is already waiting).

@@ -15,7 +15,7 @@ use super::resume::{resume_args, verify_resume_target};
 use super::send::verify_send_target;
 use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
 use super::transcript::TranscriptMetadata;
-use panoptes_dash_core::adapter::{AdapterError, AdapterResult, PollContext};
+use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
@@ -285,6 +285,7 @@ impl ClaudeState {
     pub fn start_session(
         &self,
         params: &StartSessionParams,
+        options: &LaunchOptions,
     ) -> Result<StartSessionResult, StartSessionError> {
         let cwd = resolve_launch_cwd(params.cwd.as_deref(), dirs::home_dir().as_deref(), None)?;
         let mut args = Vec::new();
@@ -312,6 +313,7 @@ impl ClaudeState {
             program: "claude".to_string(),
             args,
             cwd,
+            anchor_pid: options.anchor_pid,
         };
         let launch = (self.env.launch)(&cmd)?;
         Ok(StartSessionResult {
@@ -328,6 +330,7 @@ impl ClaudeState {
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
+        options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))?;
@@ -337,6 +340,7 @@ impl ClaudeState {
             program: "claude".to_string(),
             args: resume_args(&session.session_id, model),
             cwd,
+            anchor_pid: options.anchor_pid,
         };
         let launch = (self.env.launch)(&cmd).map_err(ResumeSessionError::from)?;
         Ok(ResumeSessionResult {
@@ -351,6 +355,7 @@ impl ClaudeState {
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
+        options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         if session.status.is_open() {
             let process_start = |pid| process_start_ms(&*self.env.runner, pid, self.now_ms());
@@ -382,6 +387,7 @@ impl ClaudeState {
             program: "claude".to_string(),
             args: resume_args(&session.session_id, model),
             cwd,
+            anchor_pid: options.anchor_pid,
         };
         let launch = (self.env.launch)(&cmd).map_err(RestartSessionError::from)?;
         Ok(RestartSessionResult {

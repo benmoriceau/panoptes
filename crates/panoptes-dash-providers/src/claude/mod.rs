@@ -35,7 +35,7 @@ mod test_support;
 mod tests;
 
 use async_trait::async_trait;
-use panoptes_dash_core::adapter::{AdapterResult, AgentAdapter, PollContext};
+use panoptes_dash_core::adapter::{AdapterResult, AgentAdapter, LaunchOptions, PollContext};
 use panoptes_dash_core::error::{SendError, SetModelError, StartSessionError};
 use panoptes_dash_core::provider_support::run_blocking;
 use panoptes_dash_core::terminal::SanitizedMessage;
@@ -150,10 +150,12 @@ impl AgentAdapter for ClaudeAdapter {
     async fn start_session(
         &self,
         params: &StartSessionParams,
+        options: &LaunchOptions,
     ) -> AdapterResult<StartSessionResult> {
         let state = Arc::clone(&self.state);
         let params = params.clone();
-        let started = tokio::task::spawn_blocking(move || state.start_session(&params))
+        let options = *options;
+        let started = tokio::task::spawn_blocking(move || state.start_session(&params, &options))
             .await
             .map_err(|err| StartSessionError::Launch(format!("launch task failed: {err}")))?;
         Ok(started?)
@@ -166,12 +168,14 @@ impl AgentAdapter for ClaudeAdapter {
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
+        options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
         let model = model.map(str::to_string);
+        let options = *options;
         run_blocking(AGENT_DISPLAY_NAME, "resume", move || {
-            state.resume_session(&session, model.as_deref())
+            state.resume_session(&session, model.as_deref(), &options)
         })
         .await
     }
@@ -180,12 +184,14 @@ impl AgentAdapter for ClaudeAdapter {
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
+        options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
         let model = model.map(str::to_string);
+        let options = *options;
         run_blocking(AGENT_DISPLAY_NAME, "restart", move || {
-            state.restart_session(&session, model.as_deref())
+            state.restart_session(&session, model.as_deref(), &options)
         })
         .await
     }

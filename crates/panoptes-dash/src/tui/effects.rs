@@ -131,12 +131,16 @@ impl EffectRunner {
                     });
                 });
             }
-            Effect::ResumeSession { target, label } => {
+            Effect::ResumeSession {
+                target,
+                label,
+                co_locate_with,
+            } => {
                 let conversations = self.conversations.clone();
                 let results = self.results.clone();
                 tokio::spawn(async move {
                     let result = conversations
-                        .resume_session(&target, None)
+                        .resume_session(&target, None, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
                     let _ = results.send(AppEvent::SessionResumed { label, result });
@@ -146,12 +150,13 @@ impl EffectRunner {
                 target,
                 label,
                 model,
+                co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
                 let results = self.results.clone();
                 tokio::spawn(async move {
                     let result = conversations
-                        .restart_session(&target, model.as_deref())
+                        .restart_session(&target, model.as_deref(), co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
                     let _ = results.send(AppEvent::SessionRestarted { label, result });
@@ -192,12 +197,13 @@ impl EffectRunner {
                 agent_id,
                 display_name,
                 params,
+                co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
                 let results = self.results.clone();
                 tokio::spawn(async move {
                     let result = conversations
-                        .start_session(&agent_id, &params)
+                        .start_session(&agent_id, &params, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
                     let _ = results.send(AppEvent::SessionStarted {
@@ -415,6 +421,7 @@ mod tests {
         h.runner.run(Effect::ResumeSession {
             target: endpoint("gone"),
             label: "gone".into(),
+            co_locate_with: None,
         });
         match h.results.recv().await.unwrap() {
             AppEvent::SessionResumed { label, result } => {

@@ -560,7 +560,10 @@ async fn start_session_calls_plugin_and_decodes_result() {
         prompt: Some("Audit".into()),
         model: None,
     };
-    let result = adapter.start_session(&params).await.unwrap();
+    let result = adapter
+        .start_session(&params, &crate::adapter::LaunchOptions::default())
+        .await
+        .unwrap();
     assert_eq!(result.session_id.as_deref(), Some("new-9"));
     assert_eq!(result.launch.as_deref(), Some("plugin-rpc"));
     assert_eq!(
@@ -580,7 +583,10 @@ async fn start_session_never_calls_a_plugin_without_support() {
         FakePlugin::new(manifest).on(methods::START_SESSION, json!({ "result": { "ok": true } }));
     let (adapter, installed) = spawn_plugin(plugin).await;
     let err = adapter
-        .start_session(&panoptes_dash_protocol::StartSessionParams::default())
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams::default(),
+            &crate::adapter::LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -596,7 +602,10 @@ async fn start_session_never_calls_a_plugin_without_support() {
 async fn start_session_method_not_found_maps_to_unsupported() {
     let (adapter, _plugin) = spawn_plugin(FakePlugin::capable("fake")).await;
     let err = adapter
-        .start_session(&panoptes_dash_protocol::StartSessionParams::default())
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams::default(),
+            &crate::adapter::LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -615,7 +624,10 @@ async fn start_session_rpc_failure_maps_to_launch_error() {
     );
     let (adapter, _plugin) = spawn_plugin(plugin).await;
     let err = adapter
-        .start_session(&panoptes_dash_protocol::StartSessionParams::default())
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams::default(),
+            &crate::adapter::LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(
@@ -646,7 +658,14 @@ async fn resume_session_calls_plugin_with_the_session_id_and_decodes_result() {
         json!({ "result": { "ok": true, "launch": "plugin-rpc" } }),
     );
     let (adapter, installed) = spawn_plugin(plugin).await;
-    let result = adapter.resume_session(&closed("s9"), None).await.unwrap();
+    let result = adapter
+        .resume_session(
+            &closed("s9"),
+            None,
+            &crate::adapter::LaunchOptions::default(),
+        )
+        .await
+        .unwrap();
     assert!(result.ok);
     assert_eq!(result.launch.as_deref(), Some("plugin-rpc"));
     assert_eq!(
@@ -669,7 +688,11 @@ async fn resume_session_never_calls_a_plugin_without_support() {
         FakePlugin::new(manifest).on(methods::RESUME_SESSION, json!({ "result": { "ok": true } }));
     let (adapter, installed) = spawn_plugin(plugin).await;
     let err = adapter
-        .resume_session(&closed("s1"), None)
+        .resume_session(
+            &closed("s1"),
+            None,
+            &crate::adapter::LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -685,7 +708,11 @@ async fn resume_session_never_calls_a_plugin_without_support() {
 async fn resume_session_method_not_found_maps_to_unsupported() {
     let (adapter, _plugin) = spawn_plugin(FakePlugin::capable("fake")).await;
     let err = adapter
-        .resume_session(&closed("s1"), None)
+        .resume_session(
+            &closed("s1"),
+            None,
+            &crate::adapter::LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -704,7 +731,11 @@ async fn resume_session_rpc_failure_maps_to_launch_error() {
     );
     let (adapter, _plugin) = spawn_plugin(plugin).await;
     let err = adapter
-        .resume_session(&closed("s1"), None)
+        .resume_session(
+            &closed("s1"),
+            None,
+            &crate::adapter::LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(
@@ -721,7 +752,11 @@ async fn resume_session_malformed_result_maps_to_launch_error() {
     );
     let (adapter, _plugin) = spawn_plugin(plugin).await;
     let err = adapter
-        .resume_session(&closed("s1"), None)
+        .resume_session(
+            &closed("s1"),
+            None,
+            &crate::adapter::LaunchOptions::default(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(
