@@ -2,6 +2,7 @@
 
 use crate::group_summaries::{MAX_SUMMARY_LINE_CHARS, MAX_SUMMARY_LINES};
 use panoptes_dash_protocol::SessionEndpoint;
+use panoptes_dash_protocol::title::WORKER_REGISTRATION_PREFIX;
 
 /// Builds the initial prompt for a newly launched control-plane session managing `group_name`.
 pub fn control_plane_prompt(group_name: &str) -> String {
@@ -23,7 +24,9 @@ pub fn control_plane_prompt(group_name: &str) -> String {
          4. Spawning Workers (if needed): You can launch additional sessions with \
          `panoptes start <agent_id> --cwd <dir> --prompt \"<instructions>\"` and include your own \
          session_id so they register back with you and report `WORKING:` before starting tasks as \
-         well as `DONE:`/`BLOCKED:` afterwards.\n\
+         well as `DONE:`/`BLOCKED:` afterwards. You can also set a worker's dashboard tile title \
+         (max 5 words describing its functional role) with \
+         `panoptes title set <session_id> \"<concise functional role>\"`.\n\
          5. Persistent Live Status Summary (CRITICAL — REAL-TIME BULLET LIST, NOT POST-HOC): The \
          dashboard displays a \"Summary\" bullet-list header on top of this group's tiles. It MUST \
          reflect what is happening RIGHT NOW — never wait until a task finishes to update it. \
@@ -69,12 +72,18 @@ pub fn worker_registration_prompt(
     user_prompt: Option<&str>,
 ) -> String {
     let registration = format!(
-        "[Group Control Plane]\n\
+        "{WORKER_REGISTRATION_PREFIX}\n\
          You are a worker session in the panoptes group \"{group_name}\".\n\
          The Control Plane for this group is session `{cp_id}` (agent: `{cp_agent}`).\n\
          - Immediately register yourself with the Control Plane by running:\n\
            `panoptes send {cp_id} \"REGISTER: <your session_id> | <brief summary of your task and cwd>\"`\n\
            (Find your own session_id with `panoptes list --json` if needed.)\n\
+         - As soon as you know your functional task (from the user's first real prompt or the \
+         Control Plane), set a concise dashboard tile title of AT MOST 5 words describing your \
+         functional role (e.g. \"Refactor OAuth token refresh\", NOT conversational filler) by \
+         running:\n\
+           `panoptes title set <your session_id> \"<2-5 word functional role>\"`\n\
+           Update it if your functional role changes.\n\
          - BEFORE starting any task or major step (not only after finishing!), notify `{cp_id}` \
          what you are about to work on right now:\n\
            `panoptes send {cp_id} \"WORKING: <your session_id> | <what you are doing right now>\"`\n\

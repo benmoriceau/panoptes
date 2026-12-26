@@ -3,6 +3,7 @@
 
 use super::clustering::SessionMap;
 use super::conversation::PushedConversations;
+use panoptes_dash_protocol::title::normalize_snapshot_title;
 use panoptes_dash_protocol::{
     PluginNotification, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus,
 };
@@ -124,6 +125,7 @@ impl SessionStore {
                 if self.dismissed.contains(&key) {
                     continue;
                 }
+                session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
                 if !self.arrival_seq.contains_key(&key) {
                     new_arrivals.push(key.clone());
                 }
@@ -216,6 +218,7 @@ impl SessionStore {
         if session.updated_at_ms == 0 {
             session.updated_at_ms = now;
         }
+        session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
         let is_new = !self.arrival_seq.contains_key(&key);
         self.pushed.insert(key.clone());
         self.sessions.insert(key.clone(), session);
@@ -242,6 +245,7 @@ impl SessionStore {
             if self.dismissed.contains(&key) {
                 continue;
             }
+            session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
             if !self.arrival_seq.contains_key(&key) {
                 new_arrivals.push(key.clone());
             }
@@ -674,5 +678,23 @@ mod tests {
         assert!(
             store.arrival_seq()[&endpoint("ag", "a")] > store.arrival_seq()[&endpoint("ag", "b")]
         );
+    }
+
+    #[test]
+    fn normalizes_leaked_worker_registration_titles_from_polled_and_pushed_sessions() {
+        let mut store = store();
+        let mut s1 = session("ag", "s1")
+            .title("[Group Control Plane]\nYou are a worker session")
+            .build();
+        s1.cwd = Some("/work/billing".into());
+        store.apply_polls(vec![polled("ag", vec![s1])], NOW);
+        assert_eq!(store.sessions()[&endpoint("ag", "s1")].title, "billing");
+
+        let mut s2 = session("ag", "s2")
+            .title("Fix OAuth\n\n[Group Control Plane]\nYou are a worker session")
+            .build();
+        s2.cwd = Some("/work/auth".into());
+        store.apply_notification(PluginNotification::SessionUpsert { session: s2 }, NOW);
+        assert_eq!(store.sessions()[&endpoint("ag", "s2")].title, "Fix OAuth");
     }
 }

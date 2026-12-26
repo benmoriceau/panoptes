@@ -20,6 +20,7 @@ use super::state::{
 };
 use super::theme::SPINNER_FRAMES;
 use crate::group_summaries::GroupSummaryStore;
+use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_protocol::{DashboardState, ProviderManifest, SessionSnapshot};
 
@@ -32,6 +33,8 @@ pub struct App {
     pub tab_groups: TabGroupStore,
     /// Persisted per-group control-plane status summaries.
     pub group_summaries: GroupSummaryStore,
+    /// Persistent per-session functional title overrides (`titles.json`).
+    pub session_titles: SessionTitleStore,
     /// Filters, sort order and detail-view preferences.
     pub view: ViewOptions,
     /// Active tab.
@@ -66,16 +69,36 @@ impl App {
     }
 
     /// A dashboard showing `state` with preloaded persisted group summaries.
+    #[cfg(test)]
     pub fn with_summaries(
         info: AppInfo,
         state: DashboardState,
         tab_groups: TabGroupStore,
         group_summaries: GroupSummaryStore,
     ) -> Self {
+        Self::with_stores(
+            info,
+            state,
+            tab_groups,
+            group_summaries,
+            SessionTitleStore::new_in_memory(),
+        )
+    }
+
+    /// A dashboard showing `state` with preloaded tab groups, group summaries, and session titles.
+    pub fn with_stores(
+        info: AppInfo,
+        mut state: DashboardState,
+        tab_groups: TabGroupStore,
+        group_summaries: GroupSummaryStore,
+        session_titles: SessionTitleStore,
+    ) -> Self {
+        session_titles.apply_to_sessions(&mut state.sessions);
         let mut app = Self {
             state,
             tab_groups,
             group_summaries,
+            session_titles,
             view: ViewOptions::default(),
             active_tab: ActiveTab::All,
             selection: Selection::default(),
@@ -161,6 +184,12 @@ impl App {
             }
             AppEvent::GroupSummariesLoaded(summaries) => {
                 self.group_summaries = summaries;
+                Vec::new()
+            }
+            AppEvent::SessionTitlesLoaded(titles) => {
+                self.session_titles = titles;
+                self.session_titles
+                    .apply_to_sessions(&mut self.state.sessions);
                 Vec::new()
             }
         }

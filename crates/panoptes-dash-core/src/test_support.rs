@@ -196,6 +196,7 @@ pub(crate) struct FakeAdapter {
     supports_resume_session: bool,
     supports_restart_session: bool,
     supports_model_selection: bool,
+    supports_set_title: bool,
     pub(crate) sessions: Mutex<Vec<SessionSnapshot>>,
     pub(crate) links: Mutex<Vec<SessionLink>>,
     pub(crate) conversations: Mutex<HashMap<String, SessionConversation>>,
@@ -217,6 +218,7 @@ pub(crate) struct FakeAdapter {
     pub(crate) restarted_options: Mutex<Vec<LaunchOptions>>,
     pub(crate) models: Mutex<Vec<panoptes_dash_protocol::ModelOption>>,
     pub(crate) set_models: Mutex<Vec<(SessionSnapshot, String)>>,
+    pub(crate) set_titles: Mutex<Vec<(SessionSnapshot, String)>>,
     pub(crate) shutdown_called: Arc<AtomicBool>,
 }
 
@@ -231,6 +233,7 @@ impl FakeAdapter {
             supports_resume_session: false,
             supports_restart_session: false,
             supports_model_selection: false,
+            supports_set_title: false,
             sessions: Mutex::new(Vec::new()),
             links: Mutex::new(Vec::new()),
             conversations: Mutex::new(HashMap::new()),
@@ -251,6 +254,7 @@ impl FakeAdapter {
             restarted_options: Mutex::new(Vec::new()),
             models: Mutex::new(Vec::new()),
             set_models: Mutex::new(Vec::new()),
+            set_titles: Mutex::new(Vec::new()),
             shutdown_called: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -264,6 +268,12 @@ impl FakeAdapter {
     /// Declares `supports_send_message: true`.
     pub(crate) fn send_capable(mut self) -> Self {
         self.supports_send_message = true;
+        self
+    }
+
+    /// Declares `supports_set_title: true`.
+    pub(crate) fn title_capable(mut self) -> Self {
+        self.supports_set_title = true;
         self
     }
 
@@ -352,6 +362,10 @@ impl FakeAdapter {
         lock(&self.set_models).clone()
     }
 
+    pub(crate) fn set_titles(&self) -> Vec<(SessionSnapshot, String)> {
+        lock(&self.set_titles).clone()
+    }
+
     pub(crate) fn was_shut_down(&self) -> bool {
         self.shutdown_called.load(Ordering::SeqCst)
     }
@@ -371,6 +385,7 @@ impl AgentAdapter for FakeAdapter {
             supports_resume_session: self.supports_resume_session,
             supports_restart_session: self.supports_restart_session,
             supports_model_selection: self.supports_model_selection,
+            supports_set_title: self.supports_set_title,
         }
     }
 
@@ -512,6 +527,18 @@ impl AgentAdapter for FakeAdapter {
         Ok(panoptes_dash_protocol::SetModelResult {
             ok: true,
             detail: Some(format!("fake:model:{}:{model}", session.session_id)),
+        })
+    }
+
+    async fn set_title(
+        &self,
+        session: &SessionSnapshot,
+        title: &str,
+    ) -> AdapterResult<panoptes_dash_protocol::SetTitleResult> {
+        lock(&self.set_titles).push((session.clone(), title.to_string()));
+        Ok(panoptes_dash_protocol::SetTitleResult {
+            ok: true,
+            detail: Some(format!("fake:title:{}:{title}", session.session_id)),
         })
     }
 

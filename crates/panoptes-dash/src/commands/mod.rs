@@ -10,6 +10,7 @@ pub mod send;
 pub mod show;
 pub mod start;
 pub mod summary;
+pub mod title;
 
 mod resolve;
 

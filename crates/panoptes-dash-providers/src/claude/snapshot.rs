@@ -2,17 +2,13 @@
 
 use super::discovery::{LiveStatus, PidSessionRecord};
 use super::model_catalog::ModelCatalog;
-use super::transcript::{TitleSources, TranscriptMetadata};
+use super::transcript::TranscriptMetadata;
 use super::usage::{UsageLedger, build_session_usage};
 use super::{AGENT_DISPLAY_NAME, AGENT_ID};
-use panoptes_dash_core::provider_support::text::clean_non_empty;
+use panoptes_dash_protocol::title::{SessionTitleInputs, resolve_session_title};
 use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
-
-/// Title used when nothing better is known.
-const UNTITLED: &str = "Untitled session";
 
 /// Subagent transcript data folded into a parent session snapshot.
 #[derive(Default)]
@@ -172,47 +168,52 @@ fn insert_subagent_metadata(
     }
 }
 
-/// Picks a session title, from most to least intentional:
-/// 1. a name the user gave in Claude Code, 2. a `/rename` custom title, 3. the AI title,
-/// 4. an auto-generated name, 5. a summary, 6. the agent name, 7. the last prompt,
-/// 8. the first prompt, 9. the away summary, 10. any other pid-file name,
-/// 11. the working directory's name, 12. "Untitled session".
+/// Picks a session title using [`resolve_session_title`].
+///
+/// For normal and Control Plane sessions, follows the precedence: user-given name, `/rename`
+/// custom title, AI title, auto-generated name, summary, agent name, last prompt, first prompt,
+/// away summary, any other pid-file name, working directory basename, then `"Untitled session"`.
+///
+/// For worker sessions started with `[Group Control Plane]`, skips auto-generated titles and
+/// uses: user-given name / `/rename` custom title, first human prompt (the second prompt when
+/// no task was supplied at launch), last human prompt, working directory basename, then
+/// `"Untitled session"`.
 pub(super) fn resolve_title(
     pid_rec: Option<&PidSessionRecord>,
     transcript: Option<&TranscriptMetadata>,
 ) -> String {
     let named_by = |source: &str| {
-        let rec = pid_rec.filter(|rec| rec.name_source.as_deref() == Some(source))?;
-        rec.name.as_deref().and_then(clean_non_empty)
+        pid_rec
+            .filter(|rec| rec.name_source.as_deref() == Some(source))
+            .and_then(|rec| rec.name.as_deref())
     };
     let titles = transcript.map(|t| &t.titles);
-    let from_transcript =
-        |pick: fn(&TitleSources) -> &Option<String>| titles.and_then(|t| pick(t).clone());
+    let cwd = pid_rec
+        .and_then(|r| r.cwd.as_deref())
+        .or_else(|| transcript.and_then(|t| t.cwd.as_deref()));
 
-    named_by("user")
-        .or_else(|| from_transcript(|t| &t.custom_title))
-        .or_else(|| from_transcript(|t| &t.ai_title))
-        .or_else(|| named_by("auto"))
-        .or_else(|| from_transcript(|t| &t.summary))
-        .or_else(|| from_transcript(|t| &t.agent_name))
-        .or_else(|| from_transcript(|t| &t.last_prompt))
-        .or_else(|| from_transcript(|t| &t.first_user_prompt))
-        .or_else(|| from_transcript(|t| &t.away_summary))
-        .or_else(|| {
-            pid_rec
-                .and_then(|r| r.name.as_deref())
-                .and_then(clean_non_empty)
-        })
-        .or_else(|| {
-            let cwd = pid_rec
-                .and_then(|r| r.cwd.as_deref())
-                .or_else(|| transcript.and_then(|t| t.cwd.as_deref()))?;
-            Path::new(cwd)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(clean_non_empty)
-        })
-        .unwrap_or_else(|| UNTITLED.to_string())
+    resolve_session_title(&SessionTitleInputs {
+        explicit_titles: &[
+            named_by("user"),
+            titles.and_then(|t| t.custom_title.as_deref()),
+        ],
+        auto_titles: &[
+            titles.and_then(|t| t.ai_title.as_deref()),
+            named_by("auto"),
+            titles.and_then(|t| t.summary.as_deref()),
+            titles.and_then(|t| t.agent_name.as_deref()),
+        ],
+        first_human_prompt: titles.and_then(|t| t.first_user_prompt.as_deref()),
+        last_human_prompt: titles.and_then(|t| t.last_prompt.as_deref()),
+        fallback_titles: &[
+            titles.and_then(|t| t.away_summary.as_deref()),
+            pid_rec.and_then(|r| r.name.as_deref()),
+        ],
+        cwd,
+        started_with_worker_registration: titles
+            .is_some_and(|t| t.started_with_worker_registration),
+        prefer_last_human_prompt: true,
+    })
 }
 
 /// Snapshots keyed by session id. When several pid files name the same session, an open
@@ -255,6 +256,7 @@ fn supersedes(candidate: &SessionSnapshot, existing: &SessionSnapshot) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::transcript::TitleSources;
     use super::*;
     use rstest::rstest;
 
@@ -277,6 +279,7 @@ mod tests {
                 last_prompt: Some("last".into()),
                 first_user_prompt: Some("first".into()),
                 away_summary: Some("away".into()),
+                ..TitleSources::default()
             },
             cwd: Some("/work/from-tr".into()),
             ..TranscriptMetadata::default()
@@ -344,7 +347,35 @@ mod tests {
     fn falls_back_to_untitled() {
         let mut tr = without_first(7);
         tr.cwd = None;
-        assert_eq!(resolve_title(None, Some(&tr)), UNTITLED);
+        assert_eq!(
+            resolve_title(None, Some(&tr)),
+            panoptes_dash_protocol::title::UNTITLED_SESSION
+        );
+    }
+
+    #[test]
+    fn worker_session_uses_first_human_prompt_over_ai_title_and_auto_name() {
+        let rec = pid_record("Register with panoptes control plane", "auto");
+        let mut tr = all_titles();
+        tr.titles.custom_title = None;
+        tr.titles.ai_title = Some("Register with panoptes control plane".into());
+        tr.titles.first_user_prompt = Some("Implement rate limiter".into());
+        tr.titles.last_prompt = Some("Add tests".into());
+        tr.titles.started_with_worker_registration = true;
+
+        assert_eq!(
+            resolve_title(Some(&rec), Some(&tr)),
+            "Implement rate limiter"
+        );
+
+        // Before the second prompt arrives, falls back to cwd basename rather than the auto title.
+        tr.titles.first_user_prompt = None;
+        tr.titles.last_prompt = None;
+        assert_eq!(resolve_title(Some(&rec), Some(&tr)), "from-pid");
+
+        // An explicit user rename (/rename) still wins.
+        tr.titles.custom_title = Some("My custom worker".into());
+        assert_eq!(resolve_title(Some(&rec), Some(&tr)), "My custom worker");
     }
 
     fn snapshot(open: bool, updated_at_ms: u64) -> SessionSnapshot {

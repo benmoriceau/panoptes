@@ -7,13 +7,14 @@ use super::peers::LinkActivity;
 use super::summary_db::{DbSummaryRow, parse_timestamp_ms, parse_workspace_cwd};
 use super::transcript::TranscriptMetadata;
 use panoptes_dash_core::provider_support::process::is_process_alive;
-use panoptes_dash_core::provider_support::text::{clean_non_empty, clean_prompt_text};
+use panoptes_dash_core::provider_support::text::clean_prompt_text;
+use panoptes_dash_protocol::title::{
+    SessionTitleInputs, contains_worker_registration, resolve_session_title,
+};
 use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-
-const UNTITLED: &str = "Untitled session";
 
 /// How long a session whose process exited while its DB row still says it is running stays
 /// listed (as closed, "process exited") even when `recent_hours` would hide it, including in
@@ -131,35 +132,37 @@ pub(super) fn resolve_live_status(
     (SessionStatus::Idle, None)
 }
 
-/// Resolves the session title in strict priority order:
-/// 1. `annotation.title`
-/// 2. `db.title`
-/// 3. `transcript.first_user_prompt`
-/// 4. `transcript.last_user_prompt`
-/// 5. `db.preview` (ignoring slash commands)
-/// 6. `db.agent_name`
-/// 7. `cwd` basename
-/// 8. `"Untitled session"`
+/// Resolves the session title using [`resolve_session_title`]:
+/// - Normal / Control Plane sessions: `annotation.title` → `db.title` →
+///   `transcript.first_user_prompt` → `transcript.last_user_prompt` → `db.preview` (ignoring
+///   slash commands) → `db.agent_name` → `cwd` basename → `"Untitled session"`.
+/// - Worker sessions started with `[Group Control Plane]`: suppresses auto-generated titles
+///   (`annotation.title`, `db.title`, `db.preview`, `db.agent_name`) and uses the first human
+///   prompt (the second prompt when no task was given at launch) → `cwd` basename →
+///   `"Untitled session"`.
 pub(super) fn resolve_title(
     annotation: Option<&AnnotationData>,
     db: Option<&DbSummaryRow>,
     transcript: Option<&TranscriptMetadata>,
     cwd: Option<&str>,
 ) -> String {
-    annotation
-        .and_then(|a| a.title.as_deref())
-        .and_then(clean_non_empty)
-        .or_else(|| db.and_then(|r| clean_non_empty(&r.title)))
-        .or_else(|| transcript.and_then(|t| t.first_user_prompt.clone()))
-        .or_else(|| transcript.and_then(|t| t.last_user_prompt.clone()))
-        .or_else(|| db.and_then(|r| clean_prompt_text(&r.preview)))
-        .or_else(|| db.and_then(|r| clean_non_empty(&r.agent_name)))
-        .or_else(|| {
-            cwd.and_then(|dir| Path::new(dir).file_name())
-                .and_then(|name| name.to_str())
-                .and_then(clean_non_empty)
-        })
-        .unwrap_or_else(|| UNTITLED.to_string())
+    let started_with_worker_registration = transcript
+        .is_some_and(|t| t.started_with_worker_registration)
+        || db.is_some_and(|r| contains_worker_registration(&r.preview));
+    let db_preview = db.and_then(|r| clean_prompt_text(&r.preview));
+    resolve_session_title(&SessionTitleInputs {
+        explicit_titles: &[],
+        auto_titles: &[
+            annotation.and_then(|a| a.title.as_deref()),
+            db.map(|r| r.title.as_str()),
+        ],
+        first_human_prompt: transcript.and_then(|t| t.first_user_prompt.as_deref()),
+        last_human_prompt: transcript.and_then(|t| t.last_user_prompt.as_deref()),
+        fallback_titles: &[db_preview.as_deref(), db.map(|r| r.agent_name.as_str())],
+        cwd,
+        started_with_worker_registration,
+        prefer_last_human_prompt: false,
+    })
 }
 
 /// Inputs gathered for one conversation inside a single `<appDataDir>`.

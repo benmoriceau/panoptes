@@ -1,14 +1,15 @@
 //! Adapter trait and registry for coding-agent session providers.
 
 use crate::error::{
-    RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
+    RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
+    StartSessionError,
 };
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
 use panoptes_dash_protocol::{
     ModelOption, ProviderManifest, RestartSessionResult, ResumeSessionResult, SendMessageResult,
-    SessionConversation, SessionLink, SessionSnapshot, SetModelResult, StartSessionParams,
-    StartSessionResult,
+    SessionConversation, SessionLink, SessionSnapshot, SetModelResult, SetTitleResult,
+    StartSessionParams, StartSessionResult,
 };
 
 pub use crate::error::{AdapterError, AdapterResult};
@@ -168,6 +169,21 @@ pub trait AgentAdapter: Send + Sync {
         .into())
     }
 
+    /// Sets a concise functional title (at most 5 words) for a session.
+    ///
+    /// Called only by the engine's title-setting path when this adapter's manifest declares
+    /// `supports_set_title`.
+    async fn set_title(
+        &self,
+        _session: &SessionSnapshot,
+        _title: &str,
+    ) -> AdapterResult<SetTitleResult> {
+        Err(SetTitleError::Unsupported {
+            agent_id: self.manifest().agent_id,
+        }
+        .into())
+    }
+
     /// Optional graceful shutdown hook.
     async fn shutdown(&self) {}
 }
@@ -234,6 +250,7 @@ mod tests {
                 supports_resume_session: false,
                 supports_restart_session: false,
                 supports_model_selection: false,
+                supports_set_title: false,
             }
         }
 

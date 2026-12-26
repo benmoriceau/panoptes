@@ -1,7 +1,7 @@
 //! Shared text normalization, truncation, and XML tag helpers used across providers.
 
 /// Maximum number of characters kept for titles and prompt-derived labels.
-pub const MAX_TITLE_CHARS: usize = 160;
+pub use panoptes_dash_protocol::title::MAX_TITLE_CHARS;
 
 /// Collapses every run of whitespace (newlines included) into one space and trims both ends.
 pub fn normalize_whitespace(raw: &str) -> String {

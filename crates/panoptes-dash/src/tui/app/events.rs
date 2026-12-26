@@ -20,7 +20,8 @@ impl App {
     /// A new dashboard state: attaches any newly discovered sessions for pending group
     /// launches, keeps the selection on its session, and reloads the open conversation (one
     /// reload at a time).
-    pub(super) fn on_state(&mut self, state: DashboardState) -> Vec<Effect> {
+    pub(super) fn on_state(&mut self, mut state: DashboardState) -> Vec<Effect> {
+        self.session_titles.apply_to_sessions(&mut state.sessions);
         self.state = state;
         self.ensure_valid_active_tab();
         let attached = self.pending_attachments.apply_discovered(
@@ -35,6 +36,9 @@ impl App {
         }
         if let Some(dir) = self.group_summaries.persist_dir() {
             effects.push(Effect::ReloadGroupSummaries(dir.to_path_buf()));
+        }
+        if let Some(path) = self.session_titles.persist_path() {
+            effects.push(Effect::ReloadSessionTitles(path.to_path_buf()));
         }
         let Some(detail) = self.modal.detail_mut() else {
             return effects;

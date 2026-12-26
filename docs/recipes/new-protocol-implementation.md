@@ -47,7 +47,7 @@ Inspect the target coding agent's documentation, source code, or local runtime s
    - How do you filter recently closed sessions using `recent_hours` (`0` disables the history scan)?
 4. **Title / summary resolution**:
    - What title sources exist (explicit user rename, AI title, summary, first user message, working directory basename)?
-   - Define a clear precedence list and avoid letting slash commands (e.g. `/exit`, `/login`) overwrite the real task summary.
+   - Use `panoptes_dash_protocol::title::resolve_session_title` (or implement the same rules from `docs/PROTOCOL.md` §2.3.1) so slash commands are ignored and worker sessions started with `[Group Control Plane]` take their title from the first human prompt (the second prompt when launched without a task) rather than an auto-generated registration title.
 5. **Context window, token usage & cost** *(optional)*:
    - Does the agent expose model ID, active context window tokens / ceiling, cumulative input/output/cache tokens, or USD cost?
 6. **Cross-session peer communication** *(optional)*:

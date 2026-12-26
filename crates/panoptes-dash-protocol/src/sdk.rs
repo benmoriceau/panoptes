@@ -23,7 +23,8 @@ use crate::{
     ListSessionsResult, ModelOption, PluginNotification, ProviderManifest, RestartSessionParams,
     RestartSessionResult, ResumeSessionParams, ResumeSessionResult, SendMessageParams,
     SendMessageResult, SessionConversation, SessionLink, SessionSnapshot, SetModelParams,
-    SetModelResult, ShutdownResult, StartSessionParams, StartSessionResult, error_codes, methods,
+    SetModelResult, SetTitleParams, SetTitleResult, ShutdownResult, StartSessionParams,
+    StartSessionResult, error_codes, methods,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -218,6 +219,14 @@ pub trait PluginHandler {
     /// [`ProviderManifest::supports_model_selection`]; the dashboard never calls this otherwise.
     fn set_model(&mut self, _params: SetModelParams) -> Result<SetModelResult, PluginError> {
         Err(PluginError::method_not_found(methods::SET_MODEL))
+    }
+
+    /// Sets a concise functional title (at most 5 words) for a session (`agent.set_title`).
+    ///
+    /// Defaults to [`PluginError::method_not_found`]. Plugins that override it must also set
+    /// [`ProviderManifest::supports_set_title`]; the dashboard never calls this otherwise.
+    fn set_title(&mut self, _params: SetTitleParams) -> Result<SetTitleResult, PluginError> {
+        Err(PluginError::method_not_found(methods::SET_TITLE))
     }
 
     /// Called on `agent.shutdown`, before the reply is sent and the loop returns.
@@ -452,6 +461,7 @@ fn dispatch<H: PluginHandler>(
             models: handler.list_models()?,
         }),
         methods::SET_MODEL => encode_result(&handler.set_model(required_params(params)?)?),
+        methods::SET_TITLE => encode_result(&handler.set_title(required_params(params)?)?),
         methods::SHUTDOWN => {
             handler.on_shutdown();
             encode_result(&ShutdownResult { ok: true })
@@ -627,6 +637,7 @@ mod tests {
                 supports_resume_session: true,
                 supports_restart_session: true,
                 supports_model_selection: true,
+                supports_set_title: true,
             }
         }
 
@@ -720,6 +731,14 @@ mod tests {
             })
         }
 
+        fn set_title(&mut self, params: SetTitleParams) -> Result<SetTitleResult, PluginError> {
+            self.check()?;
+            Ok(SetTitleResult {
+                ok: true,
+                detail: Some(format!("title:{}:{}", params.session_id, params.title)),
+            })
+        }
+
         fn on_shutdown(&mut self) {
             self.shutdown_called.store(true, Ordering::SeqCst);
         }
@@ -741,6 +760,7 @@ mod tests {
                 supports_resume_session: false,
                 supports_restart_session: false,
                 supports_model_selection: false,
+                supports_set_title: false,
             }
         }
 

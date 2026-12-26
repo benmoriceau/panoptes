@@ -3,6 +3,7 @@
 use crate::bootstrap::Runtime;
 use crate::cli::ListArgs;
 use crate::commands::{print_warnings, write_json, write_stdout};
+use crate::session_titles::SessionTitleStore;
 use crate::tui;
 use anyhow::Result;
 use panoptes_dash_protocol::{
@@ -26,6 +27,11 @@ const SHORT_ID_CHARS: usize = 8;
 /// Writing to stdout failed.
 pub async fn run(mut runtime: Runtime, args: &ListArgs) -> Result<()> {
     let mut state = runtime.engine.tick_once().await;
+    let (title_store, title_warning) = SessionTitleStore::load_default();
+    if let Some(err) = title_warning {
+        runtime.warnings.push(err.to_string());
+    }
+    title_store.apply_to_sessions(&mut state.sessions);
     if args.active_only {
         retain_open_sessions(&mut state);
     }
