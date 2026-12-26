@@ -1,6 +1,6 @@
 //! Prompt templates for group control-plane sessions and worker sessions that register with them.
 
-use crate::group_summaries::MAX_SUMMARY_CHARS;
+use crate::group_summaries::{MAX_SUMMARY_LINE_CHARS, MAX_SUMMARY_LINES};
 use panoptes_dash_protocol::SessionEndpoint;
 
 /// Builds the initial prompt for a newly launched control-plane session managing `group_name`.
@@ -24,30 +24,37 @@ pub fn control_plane_prompt(group_name: &str) -> String {
          `panoptes start <agent_id> --cwd <dir> --prompt \"<instructions>\"` and include your own \
          session_id so they register back with you and report `WORKING:` before starting tasks as \
          well as `DONE:`/`BLOCKED:` afterwards.\n\
-         5. Persistent Live Status Summary (CRITICAL — REAL-TIME, NOT POST-HOC): The dashboard \
-         displays a single-line \"Summary\" header on top of this group's tiles. It MUST reflect \
-         what is happening RIGHT NOW — never wait until a task finishes to update it. Persist \
-         every update to disk by running:\n\
-           `panoptes summary set \"{group_name}\" \"<concise live status>\"`\n\
+         5. Persistent Live Status Summary (CRITICAL — REAL-TIME BULLET LIST, NOT POST-HOC): The \
+         dashboard displays a \"Summary\" bullet-list header on top of this group's tiles. It MUST \
+         reflect what is happening RIGHT NOW — never wait until a task finishes to update it. \
+         Persist every update to disk using:\n\
+           `panoptes summary set \"{group_name}\" --action \"<worker>: <ongoing action>\" ... --idle \"<idle sessions or none>\"`\n\
+         - Required bullet-list structure (max {MAX_SUMMARY_LINES} lines total, max \
+         {MAX_SUMMARY_LINE_CHARS} chars per line):\n\
+           * Pass one `--action \"<concise single line>\"` for EVERY ongoing action currently in \
+         progress (0 `--action` flags if nothing is active right now).\n\
+           * Always pass `--idle \"<comma-separated idle sessions, or none>\"` so the final bullet \
+         line at the end of the list reports idle sessions.\n\
+           * Example with active work:\n\
+             `panoptes summary set \"{group_name}\" --action \"worker-a1: implementing JWT auth\" --action \"worker-b2: running tests\" --idle \"worker-c3\"`\n\
+           * Example when nothing is active (0 ongoing actions):\n\
+             `panoptes summary set \"{group_name}\" --idle \"worker-a1, worker-b2\"`\n\
          - Ordering rule (MANDATORY): Update the summary BEFORE or IMMEDIATELY WHEN work starts, \
          NOT only after it completes:\n\
            1) The moment you receive a user request or decide to dispatch work (`panoptes send` \
-         or `panoptes start`), run `panoptes summary set \"{group_name}\" \"...\"` IMMEDIATELY \
-         BEFORE waiting for any worker to finish (e.g. \"Dispatching auth refactor to worker-a1\" \
-         or \"worker-a1 implementing JWT middleware; worker-b2 running tests\").\n\
+         or `panoptes start`), run `panoptes summary set \"{group_name}\" ...` IMMEDIATELY BEFORE \
+         waiting for any worker to finish.\n\
            2) Immediately whenever a worker sends `REGISTER:`, `WORKING:`, progress, `BLOCKED:`, \
-         or `DONE:`, update the summary to describe the current in-flight state across the group.\n\
+         or `DONE:`, update the summary to reflect every current ongoing action plus the final \
+         `--idle` line.\n\
            3) While workers are active, if `panoptes list --json` or `panoptes show <id>` reveals \
          a new active step, blocker, or permission prompt, update the summary right away.\n\
-           4) Only switch the summary to completed/idle AFTER the work is actually done.\n\
-         - Length & style: one concise, specific, present-progressive line describing current \
-         activity (target <= 100 chars, hard limit {MAX_SUMMARY_CHARS} chars). Never write \
-         generic filler like \"Working\" or \"Active\".\n\
+           4) Only remove an `--action` and move a worker into `--idle` AFTER its work is done.\n\
          \n\
          First steps:\n\
          - Run `panoptes list --json` to discover your own session_id and any existing sessions.\n\
          - Run `panoptes summary get \"{group_name}\"` to inspect any previously persisted summary.\n\
-         - Publish your initial status with `panoptes summary set \"{group_name}\" \"<status>\"`.\n\
+         - Publish your initial status with `panoptes summary set \"{group_name}\" --idle \"<idle sessions or none>\"`.\n\
          - Acknowledge that you are active as the Control Plane for group \"{group_name}\" and \
          stand by for worker registrations and user instructions."
     )

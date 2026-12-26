@@ -301,8 +301,20 @@ pub struct SummarySetArgs {
     /// Tab group name (matched ignoring ASCII case)
     pub group: String,
 
-    /// Concise single-line status describing what the control plane is currently doing
-    #[arg(required = true, num_args = 1..)]
+    /// Ongoing action bullet line (repeatable; omit if nothing is currently active)
+    #[arg(long = "action", short = 'a', value_name = "TEXT")]
+    pub actions: Vec<String>,
+
+    /// Idle session(s) line placed at the end of the bullet list (e.g. "worker-a1, worker-b2" or "none")
+    #[arg(long = "idle", value_name = "SESSIONS")]
+    pub idle: Option<String>,
+
+    /// Optional free-form status text (each line becomes a bullet; prefer --action/--idle)
+    #[arg(
+        required_unless_present_any = ["actions", "idle"],
+        conflicts_with_all = ["actions", "idle"],
+        num_args = 1..
+    )]
     pub status: Vec<String>,
 
     /// Output the saved summary record as JSON
@@ -311,9 +323,16 @@ pub struct SummarySetArgs {
 }
 
 impl SummarySetArgs {
-    /// The status words joined with single spaces, as typed on the command line.
+    /// Builds the summary text from either `--action`/`--idle` flags or positional text.
     pub fn text(&self) -> String {
-        self.status.join(" ")
+        if !self.actions.is_empty() || self.idle.is_some() {
+            crate::group_summaries::GroupSummaryStore::build_bullet_summary(
+                &self.actions,
+                self.idle.as_deref(),
+            )
+        } else {
+            self.status.join(" ")
+        }
     }
 }
 
@@ -465,8 +484,47 @@ mod tests {
         Command::Summary(SummaryArgs {
             action: SummaryAction::Set(SummarySetArgs {
                 group: "Backend".into(),
+                actions: Vec::new(),
+                idle: None,
                 status: vec!["Coordinating".into(), "2".into(), "workers".into()],
                 json: true,
+            })
+        })
+    )]
+    #[case::summary_set_structured(
+        &[
+            "summary",
+            "set",
+            "Backend",
+            "--action",
+            "worker-a1: auth refactor",
+            "--action",
+            "worker-b2: running tests",
+            "--idle",
+            "worker-c3",
+        ],
+        Command::Summary(SummaryArgs {
+            action: SummaryAction::Set(SummarySetArgs {
+                group: "Backend".into(),
+                actions: vec![
+                    "worker-a1: auth refactor".into(),
+                    "worker-b2: running tests".into(),
+                ],
+                idle: Some("worker-c3".into()),
+                status: Vec::new(),
+                json: false,
+            })
+        })
+    )]
+    #[case::summary_set_idle_only(
+        &["summary", "set", "Backend", "--idle", "worker-a1, worker-b2"],
+        Command::Summary(SummaryArgs {
+            action: SummaryAction::Set(SummarySetArgs {
+                group: "Backend".into(),
+                actions: Vec::new(),
+                idle: Some("worker-a1, worker-b2".into()),
+                status: Vec::new(),
+                json: false,
             })
         })
     )]
