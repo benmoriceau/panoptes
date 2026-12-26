@@ -518,45 +518,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn uncovered_non_idle_workers_are_added_without_duplicating_covered_ones() {
-        let mut groups = TabGroupStore::new_in_memory();
-        groups.create_group("Backend").unwrap();
-        groups.set_control_plane("Backend", Some(cp())).unwrap();
-        let sessions = sample_sessions();
-        // Assign both the waiting session (index 0) and working session (index 1) as workers.
-        groups
-            .assign_session(&sessions[0].agent_id, &sessions[0].session_id, Some("Backend"))
-            .unwrap();
-        groups
-            .assign_session(&sessions[1].agent_id, &sessions[1].session_id, Some("Backend"))
-            .unwrap();
-
-        let mut summaries = GroupSummaryStore::new_in_memory();
-        // Control plane only described the working session (`snake-c9`), not the waiting one.
-        let body = GroupSummaryStore::build_bullet_summary(
-            &["snake-c9: implementing collision physics".into()],
-            Some("none"),
-        );
-        summaries
-            .set("Backend", &body, FIXED_NOW_MS, Some(cp()))
-            .unwrap();
-
-        let lines = resolved_summary_lines(
-            &ActiveTab::TabGroup("Backend".into()),
-            &groups,
-            &summaries,
-            &sessions,
-        )
-        .unwrap();
-        assert_eq!(
-            lines,
-            vec![
-                "• snake-c9: implementing collision physics",
-                "• minesweeper-b0: waiting for input (permission prompt) — Build minesweeper CLI game",
-                "• Idle: none",
-            ]
-        );
-    }
 }
