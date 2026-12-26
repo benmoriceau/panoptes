@@ -35,6 +35,7 @@ Identifies an agent provider (returned by `agent.handshake`, and listed in `Dash
 | `supports_send_message` | `bool` | Optional (`false`) | Provider implements `agent.send_message`. Core never sends messages to a provider that leaves this `false`. |
 | `supports_start_session` | `bool` | Optional (`false`) | Provider implements `agent.start_session`. Dashboard only offers providers with this flag in the `+` "Start New Session" picker. |
 | `supports_resume_session` | `bool` | Optional (`false`) | Provider implements `agent.resume_session`. Dashboard only resumes closed sessions of providers with this flag (`s` on a closed tile, `panoptes resume`). |
+| `supports_set_title` | `bool` | Optional (`false`) | Provider implements `agent.set_title` to update a session's concise functional title (max 5 words). |
 
 ### 2.2 `SessionStatus`
 
@@ -59,7 +60,7 @@ Normalized snapshot of a single coding-agent session. Only `session_id`, `agent_
 | `session_id` | `string` | Required | Unique session identifier within its `agent_id`. |
 | `agent_id` | `string` | Required | Owning provider's `agent_id`. |
 | `agent_display_name` | `string` | Required | Human-readable provider name shown on the tile. |
-| `title` | `string` | Required | Short summary of what the session is doing. |
+| `title` | `string` | Required | Short summary of what the session is doing. See [Section 2.3.1](#231-session-title-resolution) for orchestrator worker-registration rules. |
 | `status` | `SessionStatus` | Required | Current canonical status. |
 | `status_detail` | `string?` | Optional (`null`, omitted) | Extra status context (e.g. `"permission prompt"`, `"shell command"`). |
 | `cwd` | `string?` | Optional (`null`, omitted) | Session working directory. |
@@ -70,6 +71,19 @@ Normalized snapshot of a single coding-agent session. Only `session_id`, `agent_
 | `group_id` | `string?` | Optional (`null`, omitted) | Communication cluster ID assigned by the dashboard engine (`"cluster:<agent_id>/<session_id>"`). Overwritten on publish. |
 | `usage` | `SessionUsage?` | Optional (`null`, omitted) | Context size, cumulative token usage, model, and estimated USD cost. |
 | `metadata` | `map<string, any>` | Optional (`{}`, omitted when empty) | Free-form provider-specific fields (e.g. `kind`, `entrypoint`, `version`, `git_branch`). |
+
+#### 2.3.1 Session Title Resolution
+
+Every provider (built-in or 3rd-party plugin) populates `SessionSnapshot.title` using the shared protocol rules in `panoptes_dash_protocol::title`:
+
+- **Explicit functional titles (`agent.set_title` / `panoptes title set`)**: Coding agents (especially orchestrator workers once they know their task) and users can set a concise functional role title of at most 5 words (`MAX_TITLE_WORDS = 5`, validated by `validate_session_title`). Providers with `supports_set_title: true` receive `agent.set_title` (`SetTitleParams { session_id, title }` → `SetTitleResult { ok, detail }`); `panoptes` also persists overrides atomically in `<config_dir>/panoptes/titles.json` so every coding agent gets live functional titles.
+- **Worker registration marker**: When `panoptes` launches a worker session inside a tab group that has a Control Plane (orchestrator), the initial prompt includes a line starting with `[Group Control Plane]` (`WORKER_REGISTRATION_PREFIX`).
+- **Worker sessions (not the Control Plane itself)**: When a session's first user prompt contains `[Group Control Plane]`, the coding agent's auto-generated title from that first prompt (e.g. `"Register with panoptes control plane"`) **must not** be used as the tile title. Instead:
+  1. Explicit titles (from `panoptes title set` / `agent.set_title` or `/rename`) win when present.
+  2. Otherwise, the fallback title comes from the first non-registration human prompt — the **second prompt** when the worker was started with only the registration block, or the human text preceding `[Group Control Plane]` when a task prompt was supplied at launch — with common conversational lead-in filler stripped and capped at 5 words (`MAX_TITLE_WORDS`).
+  3. Before any human prompt exists, fall back to the working directory basename, then `"Untitled session"`.
+- **Normal sessions & Control Plane sessions**: Follow the provider's normal precedence (explicit rename → auto/AI title → prompt → fallback → `cwd` basename → `"Untitled session"`).
+- Rust plugins can call `panoptes_dash_protocol::title::resolve_session_title` directly. As a safety net, the dashboard engine also strips any leaked `[Group Control Plane]` text from `SessionSnapshot.title`.
 
 ### 2.4 `SessionUsage`
 

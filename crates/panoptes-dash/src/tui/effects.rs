@@ -4,6 +4,7 @@
 
 use super::action::{AppEvent, Effect};
 use crate::group_summaries::{GroupSummaryStore, delete_group_file};
+use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_core::engine::ConversationService;
 use panoptes_dash_core::terminal::focus_session;
@@ -223,6 +224,16 @@ impl EffectRunner {
                         tracing::warn!("group summary reload: {warning}");
                     }
                     let _ = results.send(AppEvent::GroupSummariesLoaded(store));
+                });
+            }
+            Effect::ReloadSessionTitles(path) => {
+                let results = self.results.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (store, warning) = SessionTitleStore::load_from_path(path);
+                    if let Some(warning) = warning {
+                        tracing::warn!("session titles reload: {warning}");
+                    }
+                    let _ = results.send(AppEvent::SessionTitlesLoaded(store));
                 });
             }
             Effect::DeleteGroupSummary { dir, group } => {

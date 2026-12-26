@@ -122,6 +122,21 @@ The provider reopens the session with its agent CLI's own resume command in a ne
 
 `summary set` requires `<group>` to exist and have a registered control plane; it writes atomically under `<config_dir>/panoptes/summaries/` so the dashboard's `Summary` header updates live and survives restarts.
 
+### Set, Read, & Clear Functional Session Titles (Max 5 Words)
+
+```bash
+# Set a concise functional role title (max 5 words) for a session
+"$BIN" title set <session-id-or-prefix> "Refactor OAuth token refresh" [--json]
+
+# Print the current title for a session
+"$BIN" title get <session-id-or-prefix> [--json]
+
+# Clear a persisted title override
+"$BIN" title clear <session-id-or-prefix> [--json]
+```
+
+`title set` validates the 5-word functional title limit, calls `agent.set_title` when the provider declares `supports_set_title`, and persists the title atomically under `<config_dir>/panoptes/titles.json` so `list` and the dashboard update live across all coding agents.
+
 ### Analyze Context Window, Token Usage, & Cost
 
 Inspect `session.usage` from `list --json`:

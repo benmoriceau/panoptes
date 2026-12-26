@@ -3,6 +3,7 @@
 use crate::bootstrap::{EngineTask, Runtime};
 use crate::cli::GlobalArgs;
 use crate::group_summaries::GroupSummaryStore;
+use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use crate::tui;
 use anyhow::Result;
@@ -23,6 +24,10 @@ pub async fn run(mut runtime: Runtime, global: &GlobalArgs) -> Result<()> {
     runtime
         .warnings
         .extend(summary_warnings.into_iter().map(|err| err.to_string()));
+    let (session_titles, title_warning) = SessionTitleStore::load_default();
+    runtime
+        .warnings
+        .extend(title_warning.map(|err| err.to_string()));
     for warning in &runtime.warnings {
         warn!("{warning}");
     }
@@ -38,8 +43,11 @@ pub async fn run(mut runtime: Runtime, global: &GlobalArgs) -> Result<()> {
         dismiss_tx,
         global.effective_interval_ms(),
         runtime.warnings,
-        groups,
-        group_summaries,
+        tui::DashboardStores {
+            tab_groups: groups,
+            group_summaries,
+            session_titles,
+        },
     )
     .await;
 

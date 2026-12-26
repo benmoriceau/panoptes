@@ -8,11 +8,16 @@
 //! ```
 
 use panoptes_dash_protocol::sdk::{PluginError, PluginHandler, run_stdio_plugin};
+use panoptes_dash_protocol::title::{
+    SessionTitleInputs, clean_prompt_title, contains_worker_registration, resolve_session_title,
+    validate_session_title,
+};
 use panoptes_dash_protocol::{
     ConversationMessage, GetConversationParams, LinkDirection, ListSessionsParams, MessageRole,
     PROTOCOL_VERSION, ProviderManifest, ResumeSessionParams, ResumeSessionResult,
     SendMessageParams, SendMessageResult, SessionConversation, SessionEndpoint, SessionLink,
-    SessionSnapshot, SessionStatus, SessionUsage, StartSessionParams, StartSessionResult,
+    SessionSnapshot, SessionStatus, SessionUsage, SetTitleParams, SetTitleResult,
+    StartSessionParams, StartSessionResult,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -142,6 +147,7 @@ impl PluginHandler for MockCustomAgent {
             supports_resume_session: true,
             supports_restart_session: true,
             supports_model_selection: true,
+            supports_set_title: true,
         }
     }
 
@@ -283,9 +289,21 @@ impl PluginHandler for MockCustomAgent {
         }
         let sent = message(MessageRole::User, text, now_ms(), None);
         self.sent_messages
-            .entry(params.session_id)
+            .entry(params.session_id.clone())
             .or_default()
             .push(sent);
+        if let Some(session) = self
+            .started_sessions
+            .iter_mut()
+            .find(|s| s.session_id == params.session_id)
+        {
+            let messages = self
+                .sent_messages
+                .get(&params.session_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            session.title = title_from_prompts(messages, session.cwd.as_deref());
+        }
         Ok(SendMessageResult {
             ok: true,
             delivery: Some("mock-stdio-rpc".to_string()),
@@ -299,13 +317,6 @@ impl PluginHandler for MockCustomAgent {
         let now = now_ms();
         let session_id = format!("custom-{:03}", self.next_session_num);
         self.next_session_num += 1;
-        let title = params
-            .prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("New mock session")
-            .to_string();
         let status = if params.prompt.is_some() {
             SessionStatus::Working
         } else {
@@ -317,6 +328,12 @@ impl PluginHandler for MockCustomAgent {
                 .or_default()
                 .push(message(MessageRole::User, prompt, now, None));
         }
+        let messages = self
+            .sent_messages
+            .get(&session_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let title = title_from_prompts(messages, params.cwd.as_deref());
         self.started_sessions.push(SessionSnapshot {
             cwd: params.cwd,
             started_at_ms: Some(now),
@@ -348,6 +365,50 @@ impl PluginHandler for MockCustomAgent {
             launch: Some("mock-stdio-rpc".to_string()),
         })
     }
+
+    fn set_title(&mut self, params: SetTitleParams) -> Result<SetTitleResult, PluginError> {
+        let clean = validate_session_title(&params.title).map_err(PluginError::invalid_params)?;
+        if let Some(session) = self
+            .started_sessions
+            .iter_mut()
+            .find(|s| s.session_id == params.session_id)
+        {
+            session.title = clean;
+            return Ok(SetTitleResult {
+                ok: true,
+                detail: Some("mock-stdio-rpc".to_string()),
+            });
+        }
+        Err(PluginError::invalid_params(format!(
+            "unknown session '{}'",
+            params.session_id
+        )))
+    }
+}
+
+/// Resolves a mock session's title using the protocol's canonical rules so worker sessions
+/// launched with `[Group Control Plane]` take their title from the first human prompt.
+fn title_from_prompts(messages: &[ConversationMessage], cwd: Option<&str>) -> String {
+    let user_prompts: Vec<&str> = messages
+        .iter()
+        .filter(|m| m.role == MessageRole::User)
+        .map(|m| m.content.as_str())
+        .collect();
+    let started_with_worker_registration = user_prompts
+        .first()
+        .is_some_and(|p| contains_worker_registration(p));
+    let human_prompts: Vec<String> = user_prompts
+        .iter()
+        .filter_map(|p| clean_prompt_title(p))
+        .collect();
+    resolve_session_title(&SessionTitleInputs {
+        first_human_prompt: human_prompts.first().map(String::as_str),
+        last_human_prompt: human_prompts.last().map(String::as_str),
+        fallback_titles: &[Some("New mock session")],
+        cwd,
+        started_with_worker_registration,
+        ..SessionTitleInputs::default()
+    })
 }
 
 /// A session of this agent with only the required fields set.

@@ -34,6 +34,7 @@
 //!             supports_resume_session: false,
 //!             supports_restart_session: false,
 //!             supports_model_selection: false,
+//!             supports_set_title: false,
 //!         }
 //!     }
 //!
@@ -101,6 +102,7 @@
 #![warn(missing_docs)]
 
 pub mod sdk;
+pub mod title;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -133,6 +135,8 @@ pub mod methods {
     pub const LIST_MODELS: &str = "agent.list_models";
     /// Core → plugin: returns a [`SetModelResult`](crate::SetModelResult).
     pub const SET_MODEL: &str = "agent.set_model";
+    /// Core → plugin: returns a [`SetTitleResult`](crate::SetTitleResult).
+    pub const SET_TITLE: &str = "agent.set_title";
     /// Core → plugin: returns a [`ShutdownResult`](crate::ShutdownResult); the plugin then exits.
     pub const SHUTDOWN: &str = "agent.shutdown";
 
@@ -263,6 +267,7 @@ impl std::fmt::Display for SessionStatus {
 /// assert!(!manifest.supports_resume_session);
 /// assert!(!manifest.supports_restart_session);
 /// assert!(!manifest.supports_model_selection);
+/// assert!(!manifest.supports_set_title);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderManifest {
@@ -299,6 +304,9 @@ pub struct ProviderManifest {
     /// to `false`.
     #[serde(default)]
     pub supports_model_selection: bool,
+    /// The plugin implements `agent.set_title`. Defaults to `false`.
+    #[serde(default)]
+    pub supports_set_title: bool,
 }
 
 fn default_true() -> bool {
@@ -730,6 +738,26 @@ pub struct SetModelResult {
     pub ok: bool,
     /// Human-readable description of how the model was updated (e.g. `"tmux %3"`), or failure
     /// reason when `ok` is `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Parameters sent with `agent.set_title`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTitleParams {
+    /// Session whose title should be updated.
+    pub session_id: String,
+    /// Concise functional title for the session (at most [`title::MAX_TITLE_WORDS`] words).
+    pub title: String,
+}
+
+/// Result returned by `agent.set_title`, and printed by `panoptes title set --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTitleResult {
+    /// Whether the title update succeeded.
+    pub ok: bool,
+    /// Human-readable description of how the title was updated, or failure reason when `ok`
+    /// is `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }

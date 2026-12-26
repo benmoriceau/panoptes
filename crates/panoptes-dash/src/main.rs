@@ -6,6 +6,7 @@ mod commands;
 mod control_plane;
 mod format;
 mod group_summaries;
+mod session_titles;
 mod tab_groups;
 #[cfg(test)]
 mod test_support;
@@ -52,6 +53,7 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Restart(args)) => commands::restart::run(runtime, &args).await,
         Some(Command::Model(args)) => commands::model::run(runtime, &args).await,
         Some(Command::Summary(_)) => unreachable!("handled before Runtime::start"),
+        Some(Command::Title(args)) => commands::title::run(runtime, &args).await,
         None => commands::dashboard::run(runtime, &global).await,
     }
 }

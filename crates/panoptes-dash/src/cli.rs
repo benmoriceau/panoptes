@@ -110,6 +110,8 @@ pub enum Command {
     Model(ModelArgs),
     /// Read, update, or clear a group's persistent control-plane status summary
     Summary(SummaryArgs),
+    /// Read, set, or clear a session's concise functional title (max 5 words)
+    Title(TitleArgs),
 }
 
 impl Command {
@@ -124,6 +126,7 @@ impl Command {
             Self::Restart(_) => "restart",
             Self::Model(_) => "model",
             Self::Summary(_) => "summary",
+            Self::Title(_) => "title",
         }
     }
 }
@@ -350,6 +353,57 @@ pub struct SummaryGetArgs {
 pub struct SummaryClearArgs {
     /// Tab group name (matched ignoring ASCII case)
     pub group: String,
+
+    /// Output result as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct TitleArgs {
+    /// Action to perform on a session's functional title
+    #[command(subcommand)]
+    pub command: TitleCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum TitleCommand {
+    /// Set a concise functional title (max 5 words) for a session
+    Set(TitleSetArgs),
+    /// Print the current title for a session
+    Get(TitleGetArgs),
+    /// Clear a persisted title override for a session
+    Clear(TitleClearArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct TitleSetArgs {
+    /// Target session ID (full ID or unique prefix)
+    pub session_id: String,
+
+    /// Concise functional title describing what this session does (max 5 words)
+    #[arg(required = true, num_args = 1..)]
+    pub title: Vec<String>,
+
+    /// Output the result as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct TitleGetArgs {
+    /// Target session ID (full ID or unique prefix)
+    pub session_id: String,
+
+    /// Output the title record as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct TitleClearArgs {
+    /// Target session ID (full ID or unique prefix)
+    pub session_id: String,
 
     /// Output result as JSON
     #[arg(long)]

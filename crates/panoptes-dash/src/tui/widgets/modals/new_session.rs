@@ -217,6 +217,7 @@ mod tests {
                 supports_resume_session: false,
                 supports_restart_session: false,
                 supports_model_selection: false,
+                supports_set_title: false,
             },
             ProviderManifest {
                 agent_id: "agent-beta".into(),
@@ -229,6 +230,7 @@ mod tests {
                 supports_resume_session: false,
                 supports_restart_session: false,
                 supports_model_selection: false,
+                supports_set_title: false,
             },
         ]
     }

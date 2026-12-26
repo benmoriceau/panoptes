@@ -20,6 +20,7 @@ mod resume;
 mod send;
 mod start;
 mod store;
+mod title;
 
 pub use conversation::ConversationService;
 

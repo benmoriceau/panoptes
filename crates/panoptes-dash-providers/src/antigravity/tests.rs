@@ -473,6 +473,102 @@ fn resolves_title_priority(
     );
 }
 
+#[test]
+fn worker_registration_title_comes_from_second_prompt_in_antigravity() {
+    use super::transcript::TranscriptStep;
+
+    let ann = AnnotationData {
+        title: Some("Register with panoptes control plane".into()),
+        ..Default::default()
+    };
+    let db = DbSummaryRow {
+        title: "Register with panoptes control plane".into(),
+        preview: "[Group Control Plane]\nYou are a worker session...".into(),
+        ..Default::default()
+    };
+
+    // After only prompt #1 (registration): must not show "Register with panoptes control plane".
+    let mut tr = TranscriptMetadata::default();
+    tr.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\n[Group Control Plane]\nYou are a worker session in the panoptes group \"Backend\".\n</USER_REQUEST>"
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    assert!(tr.started_with_worker_registration);
+    assert_eq!(tr.first_user_prompt, None);
+    assert_eq!(
+        resolve_title(Some(&ann), Some(&db), Some(&tr), Some("/Users/dev/app")),
+        "app"
+    );
+
+    // After prompt #2 (first human prompt): title comes from prompt #2.
+    tr.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 2,
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\nFix the tile title bug\n</USER_REQUEST>"
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        resolve_title(Some(&ann), Some(&db), Some(&tr), Some("/Users/dev/app")),
+        "Fix the tile title bug"
+    );
+
+    // After prompt #3: keeps prompt #2 (the first human prompt).
+    tr.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 4,
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\nRun the tests\n</USER_REQUEST>"
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        resolve_title(Some(&ann), Some(&db), Some(&tr), Some("/Users/dev/app")),
+        "Fix the tile title bug"
+    );
+}
+
+#[test]
+fn control_plane_session_keeps_its_own_title_in_antigravity() {
+    use super::transcript::TranscriptStep;
+
+    let db = DbSummaryRow {
+        title: "Control Plane for Backend".into(),
+        ..Default::default()
+    };
+    let mut tr = TranscriptMetadata::default();
+    tr.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "content": "<USER_REQUEST>\nYou are the Control Plane coordinator for the panoptes session group \"Backend\".\n</USER_REQUEST>"
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    assert!(!tr.started_with_worker_registration);
+    assert_eq!(
+        resolve_title(None, Some(&db), Some(&tr), Some("/Users/dev/app")),
+        "Control Plane for Backend"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn poll_links_emits_subagent_and_peer_send_message_links() {

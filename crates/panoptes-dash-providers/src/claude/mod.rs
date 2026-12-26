@@ -97,6 +97,7 @@ impl AgentAdapter for ClaudeAdapter {
             supports_resume_session: true,
             supports_restart_session: true,
             supports_model_selection: true,
+            supports_set_title: false,
         }
     }
 

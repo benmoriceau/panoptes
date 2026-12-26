@@ -13,6 +13,7 @@ use super::theme::Theme;
 use super::view::DashboardScreen;
 use crate::format::ClockZone;
 use crate::group_summaries::GroupSummaryStore;
+use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::Result;
 use crossterm::event::{Event, EventStream};
@@ -31,6 +32,16 @@ use tokio::time::MissedTickBehavior;
 /// Spinner / notice-expiry tick.
 const ANIMATION_TICK: Duration = Duration::from_millis(200);
 
+/// Preloaded persistent stores handed to [`run_tui`].
+pub struct DashboardStores {
+    /// User-created tab groups and control-plane assignments.
+    pub tab_groups: TabGroupStore,
+    /// Persisted control-plane bullet-list group summaries.
+    pub group_summaries: GroupSummaryStore,
+    /// Persisted per-session functional title overrides.
+    pub session_titles: SessionTitleStore,
+}
+
 /// Runs the interactive dashboard until the user quits or the state channel closes.
 pub async fn run_tui(
     state_rx: watch::Receiver<DashboardState>,
@@ -38,8 +49,7 @@ pub async fn run_tui(
     dismiss_tx: mpsc::UnboundedSender<SessionEndpoint>,
     interval_ms: u64,
     startup_warnings: Vec<String>,
-    tab_groups: TabGroupStore,
-    group_summaries: GroupSummaryStore,
+    stores: DashboardStores,
 ) -> Result<()> {
     let info = AppInfo {
         interval_ms,
@@ -48,7 +58,13 @@ pub async fn run_tui(
             .ok()
             .map(|p| p.display().to_string()),
     };
-    let app = App::with_summaries(info, state_rx.borrow().clone(), tab_groups, group_summaries);
+    let app = App::with_stores(
+        info,
+        state_rx.borrow().clone(),
+        stores.tab_groups,
+        stores.group_summaries,
+        stores.session_titles,
+    );
     let mut session = TerminalSession::enter()?;
     let io = LoopIo {
         state_rx,

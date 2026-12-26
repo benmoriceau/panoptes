@@ -48,8 +48,8 @@ pub use rpc::{CallError, RpcError, TransportError};
 
 use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, LaunchOptions, PollContext};
 use crate::error::{
-    RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
-    error_chain,
+    RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
+    StartSessionError, error_chain,
 };
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
@@ -58,7 +58,8 @@ use panoptes_dash_protocol::{
     ListSessionsParams, ListSessionsResult, ModelOption, PluginNotification, ProviderManifest,
     RestartSessionParams, RestartSessionResult, ResumeSessionParams, ResumeSessionResult,
     SendMessageParams, SendMessageResult, SessionConversation, SessionLink, SessionSnapshot,
-    SetModelParams, SetModelResult, StartSessionParams, StartSessionResult, methods,
+    SetModelParams, SetModelResult, SetTitleParams, SetTitleResult, StartSessionParams,
+    StartSessionResult, methods,
 };
 use rpc::RpcClient;
 use serde::Serialize;
@@ -221,6 +222,13 @@ impl StdioPluginAdapter {
 
     fn model_unsupported(&self) -> AdapterError {
         SetModelError::Unsupported {
+            agent_id: self.manifest.agent_id.clone(),
+        }
+        .into()
+    }
+
+    fn title_unsupported(&self) -> AdapterError {
+        SetTitleError::Unsupported {
             agent_id: self.manifest.agent_id.clone(),
         }
         .into()
@@ -470,6 +478,33 @@ impl AgentAdapter for StdioPluginAdapter {
             Err(err) => Err(err.into()),
         };
         reply.map_err(|err| SetModelError::Failed(error_chain(&err)).into())
+    }
+
+    async fn set_title(
+        &self,
+        session: &SessionSnapshot,
+        title: &str,
+    ) -> AdapterResult<SetTitleResult> {
+        if !self.manifest.supports_set_title {
+            return Err(self.title_unsupported());
+        }
+        let params = Self::encode(
+            methods::SET_TITLE,
+            &SetTitleParams {
+                session_id: session.session_id.clone(),
+                title: title.to_string(),
+            },
+        )?;
+        let reply = match self
+            .rpc
+            .call(methods::SET_TITLE, Some(params), self.timeouts.send)
+            .await
+        {
+            Ok(raw) => self.decode::<SetTitleResult>(methods::SET_TITLE, raw),
+            Err(err) if err.is_method_not_found() => return Err(self.title_unsupported()),
+            Err(err) => Err(err.into()),
+        };
+        reply.map_err(|err| SetTitleError::Failed(error_chain(&err)).into())
     }
 
     async fn shutdown(&self) {

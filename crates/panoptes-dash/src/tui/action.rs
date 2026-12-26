@@ -10,6 +10,7 @@
 use super::layout::navigation::SpatialDir;
 use super::state::LoadTicket;
 use crate::group_summaries::GroupSummaryStore;
+use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use crossterm::event::{Event, KeyEvent, KeyEventKind};
 use panoptes_dash_protocol::{
@@ -182,6 +183,8 @@ pub enum Effect {
     SaveTabGroups(TabGroupStore),
     /// Reload persisted group summaries from `dir`; answers [`AppEvent::GroupSummariesLoaded`].
     ReloadGroupSummaries(PathBuf),
+    /// Reload persisted session title overrides from `path`; answers [`AppEvent::SessionTitlesLoaded`].
+    ReloadSessionTitles(PathBuf),
     /// Remove the persisted summary file for a deleted tab group.
     DeleteGroupSummary {
         /// Summaries directory.
@@ -282,6 +285,8 @@ pub enum AppEvent {
     TabGroupsSaved(Result<(), String>),
     /// [`Effect::ReloadGroupSummaries`] finished.
     GroupSummariesLoaded(GroupSummaryStore),
+    /// [`Effect::ReloadSessionTitles`] finished.
+    SessionTitlesLoaded(SessionTitleStore),
 }
 
 impl AppEvent {

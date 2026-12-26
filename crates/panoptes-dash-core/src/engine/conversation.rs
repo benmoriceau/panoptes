@@ -2,14 +2,16 @@
 //! resuming closed ones.
 
 use super::send::{self, SendTargets};
-use super::{model, restart, resume, start};
+use super::{model, restart, resume, start, title};
 use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions};
 use crate::error::{
-    RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
+    RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
+    StartSessionError,
 };
 use panoptes_dash_protocol::{
     ModelOption, RestartSessionResult, ResumeSessionResult, SendMessageResult, SessionConversation,
-    SessionEndpoint, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
+    SessionEndpoint, SessionSnapshot, SetModelResult, SetTitleResult, StartSessionParams,
+    StartSessionResult,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -228,6 +230,20 @@ impl ConversationService {
     ) -> Result<SetModelResult, SetModelError> {
         let targets = Arc::clone(&self.targets.borrow());
         model::set_model(&self.registry, &targets, endpoint, model).await
+    }
+
+    /// Sets a concise functional title (at most 5 words) for session `endpoint` through its
+    /// provider (`agent.set_title`).
+    ///
+    /// The provider must declare `supports_set_title`, and the session must be one that
+    /// provider's own poll reported.
+    pub async fn set_title(
+        &self,
+        endpoint: &SessionEndpoint,
+        title: &str,
+    ) -> Result<SetTitleResult, SetTitleError> {
+        let targets = Arc::clone(&self.targets.borrow());
+        title::set_title(&self.registry, &targets, endpoint, title).await
     }
 }
 

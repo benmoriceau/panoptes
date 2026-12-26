@@ -5,9 +5,8 @@ use super::peers::OutgoingPeerEvent;
 use super::summary_db::parse_timestamp_ms;
 use super::usage::UsageTracker;
 use panoptes_dash_core::provider_support::jsonl::LineSink;
-use panoptes_dash_core::provider_support::text::{
-    clean_prompt_text, normalize_whitespace, truncate_chars,
-};
+use panoptes_dash_core::provider_support::text::{normalize_whitespace, truncate_chars};
+use panoptes_dash_protocol::title::{clean_prompt_title, contains_worker_registration};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -107,6 +106,8 @@ pub(super) struct TranscriptMetadata {
     pub updated_at_ms: Option<u64>,
     pub first_user_prompt: Option<String>,
     pub last_user_prompt: Option<String>,
+    pub started_with_worker_registration: bool,
+    seen_first_user_input: bool,
     pub last_step_type: Option<String>,
     pub last_step_status: Option<String>,
     pub last_tool_name: Option<String>,
@@ -149,7 +150,13 @@ impl TranscriptMetadata {
             self.awaiting_question = false;
             if let Some(raw_content) = step.content.as_deref() {
                 let extracted = extract_user_request(raw_content);
-                if let Some(prompt) = clean_prompt_text(&extracted) {
+                if !extracted.trim().is_empty() && !self.seen_first_user_input {
+                    self.seen_first_user_input = true;
+                    if contains_worker_registration(&extracted) {
+                        self.started_with_worker_registration = true;
+                    }
+                }
+                if let Some(prompt) = clean_prompt_title(&extracted) {
                     if self.first_user_prompt.is_none() {
                         self.first_user_prompt = Some(prompt.clone());
                     }

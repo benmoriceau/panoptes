@@ -6,7 +6,8 @@ use super::model_catalog::clean_model_name;
 use super::peers::PeerActivity;
 use super::usage::{TurnUsage, UsageLedger};
 use panoptes_dash_core::provider_support::jsonl::LineSink;
-use panoptes_dash_core::provider_support::text::{clean_non_empty, clean_prompt_text};
+use panoptes_dash_core::provider_support::text::clean_non_empty;
+use panoptes_dash_protocol::title::{clean_prompt_title, contains_worker_registration};
 
 /// Everything the session list needs from one transcript.
 #[derive(Debug, Default)]
@@ -37,6 +38,8 @@ pub(super) struct TitleSources {
     pub agent_name: Option<String>,
     pub last_prompt: Option<String>,
     pub first_user_prompt: Option<String>,
+    pub started_with_worker_registration: bool,
+    pub seen_first_user_prompt: bool,
     pub away_summary: Option<String>,
 }
 
@@ -76,7 +79,7 @@ impl LineSink for TranscriptMetadata {
                 replace_if_some(&mut self.titles.agent_name, line.agent_name.as_deref());
             }
             EventKind::LastPrompt => {
-                if let Some(prompt) = line.last_prompt.as_deref().and_then(clean_prompt_text) {
+                if let Some(prompt) = line.last_prompt.as_deref().and_then(clean_prompt_title) {
                     self.titles.last_prompt = Some(prompt);
                 }
             }
@@ -176,9 +179,20 @@ impl TranscriptMetadata {
         let Some(content) = message.content.as_ref().map(Content::of) else {
             return;
         };
-        if self.titles.first_user_prompt.is_none() && !line.is_meta() {
-            self.titles.first_user_prompt =
-                content.joined_text().as_deref().and_then(clean_prompt_text);
+        if !line.is_meta()
+            && let Some(raw) = content.joined_text()
+        {
+            if !self.titles.seen_first_user_prompt && !raw.trim().is_empty() {
+                self.titles.seen_first_user_prompt = true;
+                if contains_worker_registration(&raw) {
+                    self.titles.started_with_worker_registration = true;
+                }
+            }
+            if self.titles.first_user_prompt.is_none()
+                && let Some(prompt) = clean_prompt_title(&raw)
+            {
+                self.titles.first_user_prompt = Some(prompt);
+            }
         }
         match content {
             Content::Text(raw) => self.peers.record_inbound(raw, ts_ms),
@@ -281,6 +295,35 @@ mod tests {
             json!({"type": "last-prompt", "lastPrompt": "/login"}),
         ]);
         assert_eq!(meta.titles.last_prompt.as_deref(), Some("real prompt"));
+    }
+
+    #[test]
+    fn worker_registration_first_prompt_is_skipped_in_favor_of_second_human_prompt() {
+        let meta = metadata(&[
+            json!({"type": "user", "message": {"role": "user", "content":
+                "[Group Control Plane]\nYou are a worker session in the panoptes group \"Backend\"."}}),
+            json!({"type": "ai-title", "aiTitle": "Register with panoptes control plane"}),
+            json!({"type": "user", "message": {"role": "user", "content": "Fix the OAuth redirect"}}),
+            json!({"type": "user", "message": {"role": "user", "content": "Add unit tests"}}),
+        ]);
+        assert!(meta.titles.started_with_worker_registration);
+        assert_eq!(
+            meta.titles.first_user_prompt.as_deref(),
+            Some("Fix the OAuth redirect")
+        );
+    }
+
+    #[test]
+    fn worker_registration_with_initial_human_prompt_extracts_prefix() {
+        let meta = metadata(&[
+            json!({"type": "user", "message": {"role": "user", "content":
+            "Refactor the router\n\n[Group Control Plane]\nYou are a worker session."}}),
+        ]);
+        assert!(meta.titles.started_with_worker_registration);
+        assert_eq!(
+            meta.titles.first_user_prompt.as_deref(),
+            Some("Refactor the router")
+        );
     }
 
     #[test]

@@ -194,6 +194,27 @@ pub enum SetModelError {
     Failed(String),
 }
 
+/// Why a session's title could not be updated.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum SetTitleError {
+    /// No session with that endpoint is known to the dashboard.
+    #[error("session not found")]
+    NotFound,
+    /// The requested title is invalid (blank, contains control characters, or exceeds 5 words).
+    #[error("invalid title: {0}")]
+    InvalidTitle(String),
+    /// The session's provider does not implement `agent.set_title`.
+    #[error("provider '{agent_id}' does not support setting session titles")]
+    Unsupported {
+        /// The provider that was asked to set the title.
+        agent_id: String,
+    },
+    /// Updating the title was attempted and failed.
+    #[error("title update failed: {0}")]
+    Failed(String),
+}
+
 impl From<SendError> for SetModelError {
     fn from(err: SendError) -> Self {
         match err {
@@ -240,6 +261,9 @@ pub enum AdapterError {
     /// Changing a session's model was refused or failed.
     #[error(transparent)]
     SetModel(#[from] SetModelError),
+    /// Updating a session's title was refused or failed.
+    #[error(transparent)]
+    SetTitle(#[from] SetTitleError),
     /// A JSON-RPC call to a stdio plugin failed: the plugin answered with an error, or no
     /// usable answer arrived.
     #[error(transparent)]
