@@ -42,6 +42,7 @@ const SUMMARY_COLUMNS: &[(&str, ColumnKind)] = &[
     ("last_user_input_time", ColumnKind::Text),
     ("app_data_dir", ColumnKind::Text),
     ("group_id", ColumnKind::Text),
+    ("has_waiting_steps", ColumnKind::Flag),
 ];
 
 /// The select expression for `col`, or its default when the table has no such column.
@@ -158,6 +159,8 @@ pub(super) struct DbSummaryRow {
     pub last_user_input_time: String,
     pub app_data_dir: String,
     pub group_id: String,
+    #[serde(deserialize_with = "deserialize_flex_bool")]
+    pub has_waiting_steps: bool,
 }
 
 fn deserialize_flex_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -488,12 +491,13 @@ mod tests {
             .on_program(
                 "python3",
                 CommandOutput::ok(
-                    r#"[{"conversation_id":"c1","title":"T1","not_fully_idle":1,"killed":"0"}]"#,
+                    r#"[{"conversation_id":"c1","title":"T1","not_fully_idle":1,"has_waiting_steps":1,"killed":"0"}]"#,
                 ),
             );
         let rows = read_summary_db(&fallback_runner, &db).unwrap();
         assert_eq!(rows["c1"].title, "T1");
         assert!(rows["c1"].not_fully_idle);
+        assert!(rows["c1"].has_waiting_steps);
         assert!(!rows["c1"].killed);
     }
 
