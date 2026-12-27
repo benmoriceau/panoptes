@@ -112,6 +112,8 @@ pub(super) struct TranscriptMetadata {
     pub last_step_status: Option<String>,
     pub last_tool_name: Option<String>,
     pub awaiting_question: bool,
+    pub awaiting_plan_approval: bool,
+    pub pending_tool_results: usize,
     peer_events: StepEntries<OutgoingPeerEvent>,
     pub usage: UsageTracker,
     latest_step_index: Option<u64>,
@@ -135,6 +137,33 @@ impl TranscriptMetadata {
         self.peer_events.to_vec()
     }
 
+    /// The highest `step_index` observed in this transcript, if any.
+    pub fn latest_step_index(&self) -> Option<u64> {
+        self.latest_step_index
+    }
+
+    /// Returns `true` when the latest step represents an in-flight turn (a user prompt waiting
+    /// for a response, a planner response with pending tool results, or a completed tool result
+    /// waiting for the next planner step), rather than a completed final response or
+    /// cancelled/errored step.
+    pub fn is_mid_turn(&self) -> bool {
+        if self.awaiting_question || self.awaiting_plan_approval {
+            return false;
+        }
+        if matches!(
+            self.last_step_status.as_deref(),
+            Some("CANCELED" | "ERROR" | "INVALID")
+        ) {
+            return false;
+        }
+        match self.last_step_type.as_deref() {
+            Some("USER_INPUT") => true,
+            Some("PLANNER_RESPONSE") => self.pending_tool_results > 0,
+            Some(step_type) => is_tool_result_step(step_type),
+            None => false,
+        }
+    }
+
     pub fn apply_step(&mut self, step: TranscriptStep) {
         self.has_steps = true;
         let ts_ms = step.timestamp_ms();
@@ -146,28 +175,28 @@ impl TranscriptMetadata {
         let step_type = step.step_type_str().to_string();
         let step_status = step.status_str().to_string();
 
-        if step_type == "USER_INPUT" {
-            self.awaiting_question = false;
-            if let Some(raw_content) = step.content.as_deref() {
-                let extracted = extract_user_request(raw_content);
-                if !extracted.trim().is_empty() && !self.seen_first_user_input {
-                    self.seen_first_user_input = true;
-                    if contains_worker_registration(&extracted) {
-                        self.started_with_worker_registration = true;
-                    }
+        if step_type == "USER_INPUT"
+            && let Some(raw_content) = step.content.as_deref()
+        {
+            let extracted = extract_user_request(raw_content);
+            if !extracted.trim().is_empty() && !self.seen_first_user_input {
+                self.seen_first_user_input = true;
+                if contains_worker_registration(&extracted) {
+                    self.started_with_worker_registration = true;
                 }
-                if let Some(prompt) = clean_prompt_title(&extracted) {
-                    if self.first_user_prompt.is_none() {
-                        self.first_user_prompt = Some(prompt.clone());
-                    }
-                    self.last_user_prompt = Some(prompt);
+            }
+            if let Some(prompt) = clean_prompt_title(&extracted) {
+                if self.first_user_prompt.is_none() {
+                    self.first_user_prompt = Some(prompt.clone());
                 }
+                self.last_user_prompt = Some(prompt);
             }
         }
 
-        let is_newer_or_equal = match (self.latest_step_index, step.step_index) {
-            (Some(prev), Some(curr)) => curr >= prev,
-            (None, Some(_)) | (_, None) => true,
+        let (is_newer_or_equal, is_strictly_newer) = match (self.latest_step_index, step.step_index)
+        {
+            (Some(prev), Some(curr)) => (curr >= prev, curr > prev),
+            (None, Some(_)) | (_, None) => (true, true),
         };
         if is_newer_or_equal {
             if let Some(idx) = step.step_index {
@@ -177,14 +206,16 @@ impl TranscriptMetadata {
             self.last_step_status = (!step_status.is_empty()).then_some(step_status.clone());
             if let Some(last_tc) = step.tool_calls.last() {
                 self.last_tool_name = (!last_tc.name.is_empty()).then(|| last_tc.name.clone());
-            } else if step_type != "PLANNER_RESPONSE" {
+            } else if step_type != "PLANNER_RESPONSE" || is_strictly_newer {
                 self.last_tool_name = None;
             }
-        }
 
-        if step_type == "ASK_QUESTION" || step.tool_calls.iter().any(|tc| tc.name == "ask_question")
-        {
-            self.awaiting_question = true;
+            self.update_waiting_state(
+                &step_type,
+                &step_status,
+                &step.tool_calls,
+                is_strictly_newer,
+            );
         }
 
         let fallback_ts = ts_ms.or(self.updated_at_ms).unwrap_or(0);
@@ -208,6 +239,77 @@ impl TranscriptMetadata {
 
         self.usage.record_step(&step);
     }
+
+    fn update_waiting_state(
+        &mut self,
+        step_type: &str,
+        step_status: &str,
+        tool_calls: &[ToolCallEntry],
+        is_strictly_newer: bool,
+    ) {
+        let is_aborted = matches!(step_status, "CANCELED" | "ERROR" | "INVALID");
+        match step_type {
+            "ASK_QUESTION" => {
+                self.pending_tool_results = 0;
+                self.awaiting_plan_approval = false;
+                self.awaiting_question = !is_aborted;
+            }
+            "PLANNER_RESPONSE" => {
+                if is_aborted {
+                    self.clear_waiting_state();
+                } else if !tool_calls.is_empty() {
+                    self.pending_tool_results = tool_calls.len();
+                    self.awaiting_question = tool_calls.iter().any(|tc| tc.name == "ask_question");
+                    self.awaiting_plan_approval =
+                        tool_calls.iter().any(|tc| tc.name == "exit_plan_mode");
+                } else if is_strictly_newer {
+                    self.clear_waiting_state();
+                }
+            }
+            other if is_tool_result_step(other) => {
+                if is_aborted {
+                    self.clear_waiting_state();
+                } else if is_strictly_newer {
+                    if self.pending_tool_results > 0 {
+                        self.pending_tool_results -= 1;
+                    }
+                    if self.pending_tool_results == 0 {
+                        self.awaiting_question = false;
+                        self.awaiting_plan_approval = false;
+                    }
+                }
+            }
+            _ => {
+                if is_strictly_newer || is_aborted {
+                    self.clear_waiting_state();
+                }
+            }
+        }
+    }
+
+    fn clear_waiting_state(&mut self) {
+        self.pending_tool_results = 0;
+        self.awaiting_question = false;
+        self.awaiting_plan_approval = false;
+    }
+}
+
+fn is_tool_result_step(step_type: &str) -> bool {
+    matches!(
+        step_type,
+        "GENERIC"
+            | "RUN_COMMAND"
+            | "VIEW_FILE"
+            | "CODE_ACTION"
+            | "SEARCH_WEB"
+            | "LIST_DIRECTORY"
+            | "GREP_SEARCH"
+            | "FIND_BY_NAME"
+            | "READ_URL_CONTENT"
+            | "COMMAND_STATUS"
+            | "WRITE_TO_FILE"
+            | "REPLACE_FILE_CONTENT"
+    )
 }
 
 /// Extracts clean user text from Antigravity's `<USER_REQUEST>...</USER_REQUEST>` wrapper,
@@ -310,5 +412,170 @@ mod tests {
         let events = meta.peer_events();
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].summary, "Ping, edited");
+    }
+
+    #[test]
+    fn ask_question_clears_on_tool_result_and_ignores_stale_rewrites() {
+        let mut meta = TranscriptMetadata::default();
+        let ask = json!({
+            "step_index": 14,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{ "name": "ask_question", "args": {} }]
+        });
+        meta.apply_step(TranscriptStep::parse(&ask.to_string()).unwrap());
+        assert!(meta.awaiting_question);
+        assert_eq!(meta.pending_tool_results, 1);
+        assert!(!meta.is_mid_turn());
+
+        // Answering ask_question writes a GENERIC tool result, not USER_INPUT.
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 15,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "User chose option A"
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(!meta.awaiting_question);
+        assert_eq!(meta.pending_tool_results, 0);
+        assert!(meta.is_mid_turn());
+
+        // Rewriting the earlier ask_question step must not re-arm awaiting_question.
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 14,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{ "name": "ask_question", "args": {} }]
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(!meta.awaiting_question);
+
+        // Final reply without tool calls ends the turn and clears last_tool_name.
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 16,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "content": "All done."
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(!meta.awaiting_question);
+        assert!(!meta.is_mid_turn());
+        assert_eq!(meta.last_tool_name, None);
+    }
+
+    #[test]
+    fn parallel_tool_call_with_ask_question_waits_for_all_results_and_dedupes_rewrites() {
+        let mut meta = TranscriptMetadata::default();
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 10,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [
+                        { "name": "update_focus", "args": {} },
+                        { "name": "ask_question", "args": {} }
+                    ]
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(meta.awaiting_question);
+        assert_eq!(meta.pending_tool_results, 2);
+
+        // First tool (update_focus) finishes; ask_question is still waiting.
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 11,
+                    "type": "GENERIC",
+                    "status": "RUNNING"
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(meta.awaiting_question);
+        assert_eq!(meta.pending_tool_results, 1);
+
+        // Rewriting step 11 from RUNNING -> DONE must not decrement pending_tool_results twice.
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 11,
+                    "type": "GENERIC",
+                    "status": "DONE"
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(meta.awaiting_question);
+        assert_eq!(meta.pending_tool_results, 1);
+
+        // Second tool (ask_question) receives the user's answer.
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 12,
+                    "type": "GENERIC",
+                    "status": "DONE"
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(!meta.awaiting_question);
+        assert_eq!(meta.pending_tool_results, 0);
+    }
+
+    #[test]
+    fn exit_plan_mode_sets_and_clears_plan_approval_state() {
+        let mut meta = TranscriptMetadata::default();
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 18,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{ "name": "exit_plan_mode", "args": {} }]
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(meta.awaiting_plan_approval);
+        assert!(!meta.awaiting_question);
+        assert!(!meta.is_mid_turn());
+
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 19,
+                    "type": "GENERIC",
+                    "status": "DONE"
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(!meta.awaiting_plan_approval);
+        assert!(meta.is_mid_turn());
     }
 }

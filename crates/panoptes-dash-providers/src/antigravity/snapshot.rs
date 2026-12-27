@@ -77,7 +77,8 @@ pub(super) fn is_cli_row(row: &DbSummaryRow) -> bool {
     row.source == "CORTEX_TRAJECTORY_SOURCE_CLI" || row.app_data_dir == "antigravity-cli"
 }
 
-/// Returns `true` when the summary DB row says the conversation is still running or cancelling.
+/// Returns `true` when the summary DB row says the conversation is still running, cancelling,
+/// or waiting on user input.
 pub(super) fn is_db_active(row: &DbSummaryRow) -> bool {
     !row.killed
         && (matches!(
@@ -85,7 +86,8 @@ pub(super) fn is_db_active(row: &DbSummaryRow) -> bool {
             "CASCADE_RUN_STATUS_RUNNING"
                 | "CASCADE_RUN_STATUS_BUSY"
                 | "CASCADE_RUN_STATUS_CANCELING"
-        ) || row.not_fully_idle)
+        ) || row.not_fully_idle
+            || row.has_waiting_steps)
 }
 
 /// Resolves live status and optional detail for an open session.
@@ -110,26 +112,67 @@ pub(super) fn resolve_live_status(
                 Some("question prompt".to_string()),
             );
         }
+        if tr.awaiting_plan_approval {
+            return (
+                SessionStatus::WaitingForInput,
+                Some("plan approval".to_string()),
+            );
+        }
     }
 
-    if db.is_some_and(|r| r.status == "CASCADE_RUN_STATUS_CANCELING") {
+    if db.is_some_and(|r| !r.killed && r.has_waiting_steps) {
+        let detail = match transcript.and_then(|t| t.last_tool_name.as_deref()) {
+            Some(tool) if !tool.is_empty() => format!("confirm {tool}"),
+            _ => "tool confirmation".to_string(),
+        };
+        return (SessionStatus::WaitingForInput, Some(detail));
+    }
+
+    if db.is_some_and(|r| !r.killed && r.status == "CASCADE_RUN_STATUS_CANCELING") {
         return (SessionStatus::Working, Some("cancelling".to_string()));
     }
 
     let tr_running = transcript
         .and_then(|t| t.last_step_status.as_deref())
         .is_some_and(|s| matches!(s, "RUNNING" | "GENERATING"));
-    if db.is_some_and(is_db_active) || tr_running {
+    let tr_mid_turn_ahead =
+        transcript.is_some_and(|tr| tr.is_mid_turn() && is_transcript_ahead_of_db(tr, db));
+    if db.is_some_and(is_db_active) || tr_running || tr_mid_turn_ahead {
         let detail = transcript
             .filter(|t| {
-                t.last_step_type.as_deref() == Some("RUN_COMMAND")
-                    && t.last_step_status.as_deref() == Some("RUNNING")
+                (t.last_step_type.as_deref() == Some("RUN_COMMAND")
+                    && t.last_step_status.as_deref() == Some("RUNNING"))
+                    || (t.pending_tool_results > 0
+                        && t.last_tool_name.as_deref() == Some("run_command"))
             })
             .map(|_| "shell command".to_string());
         return (SessionStatus::Working, detail);
     }
 
     (SessionStatus::Idle, None)
+}
+
+fn is_transcript_ahead_of_db(tr: &TranscriptMetadata, db: Option<&DbSummaryRow>) -> bool {
+    let Some(row) = db else {
+        return true;
+    };
+    if row.killed {
+        return false;
+    }
+    if row.step_count > 0
+        && let Some(latest_idx) = tr.latest_step_index()
+        && latest_idx >= row.step_count
+    {
+        return true;
+    }
+    if let (Some(tr_ts), Some(db_ts)) = (
+        tr.updated_at_ms,
+        parse_timestamp_ms(&row.last_modified_time),
+    ) && tr_ts > db_ts
+    {
+        return true;
+    }
+    false
 }
 
 /// Resolves the session title using [`resolve_session_title`]:

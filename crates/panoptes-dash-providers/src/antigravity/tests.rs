@@ -1670,3 +1670,384 @@ async fn list_models_parses_agy_models_output() {
     );
     assert_eq!(models[1].id, "claude-opus-5-5-medium");
 }
+
+#[test]
+fn resolves_waiting_steps_plan_approval_and_modern_working_statuses() {
+    // DB has_waiting_steps with a pending tool call -> WaitingForInput("confirm <tool>").
+    let db_waiting = DbSummaryRow {
+        status: "CASCADE_RUN_STATUS_RUNNING".to_string(),
+        has_waiting_steps: true,
+        ..Default::default()
+    };
+    let mut tr_cmd = TranscriptMetadata::default();
+    tr_cmd.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "run_command", "args": {} }]
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        resolve_live_status(Some(&db_waiting), Some(&tr_cmd)),
+        (
+            SessionStatus::WaitingForInput,
+            Some("confirm run_command".to_string())
+        )
+    );
+    assert_eq!(
+        resolve_live_status(Some(&db_waiting), None),
+        (
+            SessionStatus::WaitingForInput,
+            Some("tool confirmation".to_string())
+        )
+    );
+
+    // Killed DB row with stale has_waiting_steps is not WaitingForInput.
+    let db_killed = DbSummaryRow {
+        status: "CASCADE_RUN_STATUS_RUNNING".to_string(),
+        has_waiting_steps: true,
+        killed: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_live_status(Some(&db_killed), None),
+        (SessionStatus::Idle, None)
+    );
+
+    // Modern run_command (PLANNER_RESPONSE with pending tool call) while DB is running -> Working("shell command").
+    let db_running = DbSummaryRow {
+        status: "CASCADE_RUN_STATUS_RUNNING".to_string(),
+        not_fully_idle: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_live_status(Some(&db_running), Some(&tr_cmd)),
+        (SessionStatus::Working, Some("shell command".to_string()))
+    );
+
+    // exit_plan_mode waiting -> WaitingForInput("plan approval"), then clears on GENERIC result.
+    let mut tr_plan = TranscriptMetadata::default();
+    tr_plan.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 10,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "exit_plan_mode", "args": {} }]
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    let db_idle = DbSummaryRow {
+        status: "CASCADE_RUN_STATUS_IDLE".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_live_status(Some(&db_idle), Some(&tr_plan)),
+        (
+            SessionStatus::WaitingForInput,
+            Some("plan approval".to_string())
+        )
+    );
+    tr_plan.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 11,
+                "type": "GENERIC",
+                "status": "DONE"
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        resolve_live_status(Some(&db_running), Some(&tr_plan)),
+        (SessionStatus::Working, None)
+    );
+}
+
+#[test]
+fn mid_turn_transcript_ahead_of_stale_idle_db_is_working_but_aborted_turn_is_idle() {
+    let mut tr = TranscriptMetadata::default();
+    tr.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-10T06:30:05Z",
+                "tool_calls": [{ "name": "run_command", "args": {} }]
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+
+    // No DB row yet -> Working("shell command").
+    assert_eq!(
+        resolve_live_status(None, Some(&tr)),
+        (SessionStatus::Working, Some("shell command".to_string()))
+    );
+
+    // Stale IDLE DB row (step_count=5, older timestamp) -> transcript step_index 5 >= 5 -> Working.
+    let stale_db = DbSummaryRow {
+        status: "CASCADE_RUN_STATUS_IDLE".to_string(),
+        step_count: 5,
+        last_modified_time: "2026-12-10 06:30:00+00:00".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_live_status(Some(&stale_db), Some(&tr)),
+        (SessionStatus::Working, Some("shell command".to_string()))
+    );
+
+    // Up-to-date IDLE DB row (step_count=6, newer timestamp) -> aborted turn is Idle.
+    let current_db = DbSummaryRow {
+        status: "CASCADE_RUN_STATUS_IDLE".to_string(),
+        step_count: 6,
+        last_modified_time: "2026-12-10 06:30:10+00:00".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_live_status(Some(&current_db), Some(&tr)),
+        (SessionStatus::Idle, None)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ask_question_lifecycle_transitions_from_waiting_to_working_to_idle_and_allows_send() {
+    let home = AntigravityHome::new();
+    let lock = home.hold_lock("antigravity-cli", "cli-q");
+    let pid = live_pid();
+    home.write_db_stub("antigravity-cli");
+
+    let running_rows = json!([db_row(
+        "cli-q",
+        json!({
+            "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+            "app_data_dir": "antigravity-cli",
+            "status": "CASCADE_RUN_STATUS_RUNNING",
+            "not_fully_idle": 1,
+            "has_waiting_steps": 1
+        })
+    )]);
+    let idle_rows = json!([db_row(
+        "cli-q",
+        json!({
+            "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+            "app_data_dir": "antigravity-cli",
+            "status": "CASCADE_RUN_STATUS_IDLE",
+            "not_fully_idle": 0,
+            "has_waiting_steps": 0,
+            "step_count": 4,
+            "last_modified_time": "2026-12-10 06:30:10+00:00"
+        })
+    )]);
+
+    // Phase 1: model calls ask_question -> WaitingForInput("question prompt"), send refused.
+    home.write_transcript(
+        "antigravity-cli",
+        "cli-q",
+        &[
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Help" }),
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "ask_question", "args": {} }]
+            }),
+        ],
+    );
+    let make_adapter = |rows: &serde_json::Value| {
+        let runner = FakeRunner::new()
+            .on_program("sqlite3", CommandOutput::ok(rows.to_string()))
+            .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
+            .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+        home.recording_adapter(runner)
+    };
+    let (adapter1, _) = make_adapter(&running_rows);
+    let sessions = adapter1.poll_sessions(&RECENT).await.unwrap();
+    let s1 = find(&sessions, "cli-q");
+    assert_eq!(s1.status, SessionStatus::WaitingForInput);
+    assert_eq!(s1.status_detail.as_deref(), Some("question prompt"));
+
+    let msg = sanitize_message("follow up").unwrap();
+    assert!(matches!(
+        adapter1.send_message(s1, &msg).await,
+        Err(AdapterError::Send(SendError::WaitingForInput { .. }))
+    ));
+
+    // Phase 2: user answers ask_question -> GENERIC tool result written, DB still RUNNING -> Working.
+    let working_rows = json!([db_row(
+        "cli-q",
+        json!({
+            "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+            "app_data_dir": "antigravity-cli",
+            "status": "CASCADE_RUN_STATUS_RUNNING",
+            "not_fully_idle": 1,
+            "has_waiting_steps": 0
+        })
+    )]);
+    home.write_transcript(
+        "antigravity-cli",
+        "cli-q",
+        &[
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Help" }),
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "ask_question", "args": {} }]
+            }),
+            json!({ "step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Option A" }),
+        ],
+    );
+    let (adapter2, _) = make_adapter(&working_rows);
+    let sessions = adapter2.poll_sessions(&RECENT).await.unwrap();
+    let s2 = find(&sessions, "cli-q");
+    assert_eq!(s2.status, SessionStatus::Working);
+
+    // Phase 3: model finishes with final reply and DB goes IDLE -> Idle, send succeeds.
+    home.write_transcript(
+        "antigravity-cli",
+        "cli-q",
+        &[
+            json!({ "step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Help" }),
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "ask_question", "args": {} }]
+            }),
+            json!({ "step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Option A" }),
+            json!({ "step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Done." }),
+        ],
+    );
+    let (adapter3, delivered) = make_adapter(&idle_rows);
+    let sessions = adapter3.poll_sessions(&RECENT).await.unwrap();
+    let s3 = find(&sessions, "cli-q");
+    assert_eq!(s3.status, SessionStatus::Idle);
+    assert_eq!(s3.status_detail, None);
+
+    let sent = adapter3.send_message(s3, &msg).await.unwrap();
+    assert!(sent.ok);
+    assert_eq!(delivered.take().len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn send_refuses_db_has_waiting_steps_and_exit_plan_mode_and_hub_keeps_waiting_live() {
+    let home = AntigravityHome::new();
+    let lock = home.hold_lock("antigravity-cli", "cli-wait");
+    let pid = live_pid();
+    let hub_pid = 1;
+    home.write_hub_daemon("antigravity", 61697, hub_pid, "1.2.3");
+    home.write_db_stub("antigravity");
+    home.write_db_stub("antigravity-cli");
+
+    let cli_rows = json!([db_row(
+        "cli-wait",
+        json!({
+            "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+            "app_data_dir": "antigravity-cli",
+            "status": "CASCADE_RUN_STATUS_RUNNING",
+            "has_waiting_steps": 1
+        })
+    )]);
+    let ide_rows = json!([db_row(
+        "ide-wait",
+        json!({
+            "source": "",
+            "app_data_dir": "antigravity",
+            "status": "CASCADE_RUN_STATUS_IDLE",
+            "not_fully_idle": 0,
+            "has_waiting_steps": 1
+        })
+    )]);
+    home.write_transcript(
+        "antigravity-cli",
+        "cli-wait",
+        &[json!({
+            "step_index": 0,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{ "name": "run_command", "args": {} }]
+        })],
+    );
+
+    let runner = FakeRunner::new()
+        .on(
+            |spec| {
+                spec.program == "sqlite3" && spec.args.iter().any(|a| a.contains("antigravity-cli"))
+            },
+            CommandOutput::ok(cli_rows.to_string()),
+        )
+        .on(
+            |spec| {
+                spec.program == "sqlite3"
+                    && !spec.args.iter().any(|a| a.contains("antigravity-cli"))
+            },
+            CommandOutput::ok(ide_rows.to_string()),
+        )
+        .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+    let (adapter, delivered) = home.recording_adapter(runner);
+
+    let sessions = adapter
+        .poll_sessions(&PollContext { recent_hours: 0 })
+        .await
+        .unwrap();
+    let cli = find(&sessions, "cli-wait");
+    assert_eq!(cli.status, SessionStatus::WaitingForInput);
+    assert_eq!(cli.status_detail.as_deref(), Some("confirm run_command"));
+
+    let ide = find(&sessions, "ide-wait");
+    assert_eq!(ide.status, SessionStatus::WaitingForInput);
+    assert_eq!(ide.status_detail.as_deref(), Some("tool confirmation"));
+
+    let msg = sanitize_message("continue").unwrap();
+    assert!(matches!(
+        adapter.send_message(cli, &msg).await,
+        Err(AdapterError::Send(SendError::WaitingForInput { .. }))
+    ));
+    assert!(delivered.take().is_empty());
+
+    // Also refuse send when transcript is awaiting exit_plan_mode even if DB has_waiting_steps=0.
+    home.write_transcript(
+        "antigravity-cli",
+        "cli-wait",
+        &[json!({
+            "step_index": 0,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{ "name": "exit_plan_mode", "args": {} }]
+        })],
+    );
+    let idle_cli_rows = json!([db_row(
+        "cli-wait",
+        json!({
+            "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+            "app_data_dir": "antigravity-cli",
+            "status": "CASCADE_RUN_STATUS_IDLE",
+            "has_waiting_steps": 0
+        })
+    )]);
+    let plan_runner = FakeRunner::new()
+        .on_program("sqlite3", CommandOutput::ok(idle_cli_rows.to_string()))
+        .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+    let (plan_adapter, plan_delivered) = home.recording_adapter(plan_runner);
+    assert!(matches!(
+        plan_adapter.send_message(cli, &msg).await,
+        Err(AdapterError::Send(SendError::WaitingForInput { detail }))
+            if detail == "plan approval"
+    ));
+    assert!(plan_delivered.take().is_empty());
+}
