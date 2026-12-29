@@ -18,6 +18,8 @@ pub struct HeaderBar<'a> {
     pub filter: StatusFilter,
     /// Active sort mode.
     pub sort: SortMode,
+    /// Whether only sessions created through the app are shown.
+    pub app_created_only: bool,
     /// Poll interval.
     pub interval_ms: u64,
     /// Time zone of the "Updated" clock.
@@ -47,14 +49,17 @@ impl HeaderBar<'_> {
         } else {
             format!(" · {} linked grp", state.groups.len())
         };
-        let mut spans = vec![
-            Span::styled(" ⚡ PANOPTES ", t.bold(t.accent)),
+        let mut spans = vec![Span::styled(" ⚡ PANOPTES ", t.bold(t.accent))];
+        if self.app_created_only {
+            spans.push(Span::styled("[app-only] ", t.bold(t.accent)));
+        }
+        spans.extend([
             Span::raw(" │ "),
             Span::styled(
                 format!("Total: {}{linked}", state.counts.total),
                 ratatui::style::Style::default().add_modifier(ratatui::style::Modifier::BOLD),
             ),
-        ];
+        ]);
         for (status, count) in [
             (
                 SessionStatus::WaitingForInput,
@@ -132,10 +137,23 @@ mod tests {
             state,
             filter: StatusFilter::All,
             sort: SortMode::Stable,
+            app_created_only: false,
             interval_ms: 1000,
             clock: ClockZone::Utc,
             theme,
         }
+    }
+
+    #[test]
+    fn renders_app_only_mode_badge_when_enabled() {
+        let theme = Theme::default();
+        let state = sample_dashboard();
+        let bar = HeaderBar {
+            app_created_only: true,
+            ..header(&state, &theme)
+        };
+        let rendered = buffer_text(&render_widget(bar, 80, 2));
+        assert!(rendered.contains("[app-only]"), "got:\n{rendered}");
     }
 
     #[test]

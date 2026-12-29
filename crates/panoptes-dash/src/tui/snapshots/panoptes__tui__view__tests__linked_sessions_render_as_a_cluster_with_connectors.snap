@@ -33,4 +33,4 @@ expression: rendered
 │                                                                                                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Agent Alpha ──────────────────────────────────────╮╭ New Session ───────────────────────────────────────╮
- q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Delete • c: Close • f: Filter • o: Sort • +: Start
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Delete • c: Close • f: Filter • o: Sort • a: App-only • +: Start

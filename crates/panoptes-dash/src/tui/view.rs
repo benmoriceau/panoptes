@@ -53,6 +53,7 @@ impl Widget for DashboardScreen<'_> {
             state,
             filter: view.filter,
             sort: view.sort,
+            app_created_only: view.app_created_only,
             interval_ms: app.info.interval_ms,
             clock,
             theme,
@@ -86,6 +87,7 @@ impl Widget for DashboardScreen<'_> {
                 tab: &app.active_tab,
                 filter: view.filter,
                 hide_closed: view.hide_closed,
+                app_created_only: view.app_created_only,
                 theme,
             }
             .render(screen.body, buf);
@@ -111,6 +113,7 @@ impl Widget for DashboardScreen<'_> {
             .is_some_and(|session| resumes_on_switch(state, session));
         let footer_hints = hints(DASHBOARD, Placement::Footer, |c| match c {
             DashboardCommand::ToggleClosed => view.hide_closed,
+            DashboardCommand::ToggleAppCreated => view.app_created_only,
             DashboardCommand::SwitchTo => selected_resumes,
             _ => false,
         });
@@ -516,6 +519,23 @@ mod tests {
             &rendered,
             &["▶ New Session", "+ Start new session", "Agent Alpha"],
         );
+    }
+
+    #[test]
+    fn app_only_mode_renders_header_badge_footer_toggle_and_only_app_created_tiles() {
+        let mut app = app();
+        app.app_created_sessions.insert(endpoint(WORKING_ID));
+        press(&mut app, key(KeyCode::Char('a')));
+        // Clear the transient notice so the 160-col footer shows the full toggle hint.
+        app.notice = None;
+        let rendered = render_screen(&mut app, 160, 24);
+        assert_contains_all(
+            &rendered,
+            &["[app-only]", "1: All (1)", "Snake game CLI tool", "a: All"],
+        );
+        assert!(!rendered.contains("Build minesweeper CLI game"));
+        assert!(!rendered.contains("Audit security rules"));
+        assert!(!rendered.contains("Multiplayer army attacks"));
     }
 
     #[test]

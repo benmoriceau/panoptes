@@ -485,6 +485,8 @@ pub enum DashboardCommand {
     CycleFilter,
     /// Toggle stable/priority sort.
     ToggleSort,
+    /// Toggle showing only sessions created through the app.
+    ToggleAppCreated,
     /// Advance the animation frame.
     Refresh,
 }
@@ -554,6 +556,7 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('c')], C::ToggleClosed).toggle_hint("Show", "Close"),
         Binding::new(&[K::ch('f')], C::CycleFilter).hint("Filter"),
         Binding::new(&[K::ch('o')], C::ToggleSort).hint("Sort"),
+        Binding::new(&[K::ch('a')], C::ToggleAppCreated).toggle_hint("All", "App-only"),
         Binding::new(&[K::ch('+')], C::NewSession).hint("Start"),
         Binding::new(&[K::ch('r')], C::Refresh),
     ]
@@ -1182,7 +1185,7 @@ mod tests {
         assert_eq!(
             footer,
             "q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • \
-             x: Delete • c: Close • f: Filter • o: Sort • +: Start"
+             x: Delete • c: Close • f: Filter • o: Sort • a: App-only • +: Start"
         );
     }
 
@@ -1192,6 +1195,10 @@ mod tests {
             c == DashboardCommand::ToggleClosed
         }));
         assert!(footer.contains("c: Show"));
+        let footer = render(&hints(DASHBOARD, Placement::Footer, |c| {
+            c == DashboardCommand::ToggleAppCreated
+        }));
+        assert!(footer.contains("a: All") && footer.contains("c: Close"));
         let footer = render(&hints(DASHBOARD, Placement::Footer, |c| {
             c == DashboardCommand::SwitchTo
         }));

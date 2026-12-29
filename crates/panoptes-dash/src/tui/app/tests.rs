@@ -1132,7 +1132,8 @@ fn starting_session_from_all_or_ungrouped_does_not_auto_attach() {
         else {
             panic!("unexpected {effects:?}");
         };
-        assert!(app.pending_attachments.is_empty());
+        assert_eq!(app.pending_attachments.len(), 1);
+        assert_eq!(app.pending_attachments.group_attachment_count(), 0);
 
         let effects = handle(
             &mut app,
@@ -1149,6 +1150,10 @@ fn starting_session_from_all_or_ungrouped_does_not_auto_attach() {
         );
         assert!(effects.is_empty());
         assert_eq!(app.tab_groups.group_for(AGENT_ID, "ungrouped-new"), None);
+        assert!(
+            app.app_created_sessions
+                .contains(&endpoint("ungrouped-new"))
+        );
     }
 }
 
@@ -1227,9 +1232,10 @@ fn deleting_group_before_match_drops_pending_attachment() {
     // Delete the group via `D` + `y` before the session starts.
     press(&mut app, key(KeyCode::Char('D')));
     press(&mut app, key(KeyCode::Char('y')));
-    assert!(app.pending_attachments.is_empty());
+    assert_eq!(app.pending_attachments.group_attachment_count(), 0);
 
-    // Even if the provider replies with a session_id, nothing is assigned.
+    // Even if the provider replies with a session_id, nothing is assigned to the deleted group,
+    // while the session is still remembered as app-created.
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
@@ -1245,6 +1251,206 @@ fn deleting_group_before_match_drops_pending_attachment() {
     );
     assert!(effects.is_empty());
     assert_eq!(app.tab_groups.group_for(&agent_id, "orphan-new"), None);
+    assert!(app.app_created_sessions.contains(&endpoint("orphan-new")));
+}
+
+// --- app-only mode (tiles created through the app) ---
+
+#[test]
+fn app_only_mode_hides_existing_sessions_and_shows_only_app_started_tiles() {
+    let mut app = app();
+    assert_eq!(app.visible_sessions().len(), 4);
+
+    // Turn on app-only mode: all pre-existing sessions disappear, `+ New Session` is selected.
+    press(&mut app, key(KeyCode::Char('a')));
+    assert!(app.view.app_created_only);
+    assert!(app.visible_sessions().is_empty());
+    assert!(app.is_new_session_selected());
+    assert_eq!(app.tab_summaries()[0].count, 0);
+
+    // Start a new session via `+` (provider returns session_id: None, discovered on next poll).
+    press(&mut app, key(KeyCode::Char('+')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [
+        Effect::StartSession {
+            ticket, agent_id, ..
+        },
+    ] = &effects[..]
+    else {
+        panic!("unexpected {effects:?}");
+    };
+    handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket: *ticket,
+            agent_id: agent_id.clone(),
+            display_name: "Agent Alpha".into(),
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: None,
+                launch: Some("tmux main:2".into()),
+            }),
+        },
+    );
+
+    // Next poll brings the newly spawned session alongside all pre-existing sessions.
+    let mut sessions = sample_sessions();
+    sessions.push(
+        SessionBuilder::new("spawned-here")
+            .title("Created inside Panoptes")
+            .build(),
+    );
+    app.handle_event(
+        AppEvent::StateUpdated(state_with(sessions)),
+        FIXED_NOW_MS + 1_000,
+    );
+
+    let visible: Vec<String> = app
+        .visible_sessions()
+        .into_iter()
+        .map(|s| s.session_id)
+        .collect();
+    assert_eq!(visible, ["spawned-here"]);
+    assert_eq!(app.tab_summaries()[0].count, 1);
+
+    // Turn off app-only mode: every session is visible again.
+    press(&mut app, key(KeyCode::Char('a')));
+    assert!(!app.view.app_created_only);
+    assert_eq!(app.visible_sessions().len(), 5);
+    assert_eq!(app.tab_summaries()[0].count, 5);
+
+    // Turn it back on: still only the app-created session is shown.
+    press(&mut app, key(KeyCode::Char('a')));
+    let visible: Vec<String> = app
+        .visible_sessions()
+        .into_iter()
+        .map(|s| s.session_id)
+        .collect();
+    assert_eq!(visible, ["spawned-here"]);
+}
+
+#[test]
+fn app_only_mode_tracks_immediate_session_id_and_control_plane_launches() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('a')));
+
+    // 1. Immediate session_id from `+`.
+    press(&mut app, key(KeyCode::Char('+')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [
+        Effect::StartSession {
+            ticket, agent_id, ..
+        },
+    ] = &effects[..]
+    else {
+        panic!("unexpected {effects:?}");
+    };
+    handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket: *ticket,
+            agent_id: agent_id.clone(),
+            display_name: "Agent Alpha".into(),
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: Some("immediate-1".into()),
+                launch: None,
+            }),
+        },
+    );
+
+    // 2. Control-plane launch from `n` (New Group).
+    press(&mut app, key(KeyCode::Char('n')));
+    type_text(&mut app, "Squad");
+    press(&mut app, key(KeyCode::Tab));
+    press(&mut app, key(KeyCode::Char(' ')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let cp_ticket = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::StartSession { ticket, .. } => Some(*ticket),
+            _ => None,
+        })
+        .expect("expected StartSession for control plane");
+    handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket: cp_ticket,
+            agent_id: AGENT_ID.into(),
+            display_name: "Agent Alpha".into(),
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: None,
+                launch: None,
+            }),
+        },
+    );
+
+    let mut sessions = sample_sessions();
+    sessions.push(SessionBuilder::new("immediate-1").build());
+    sessions.push(SessionBuilder::new("cp-spawned").build());
+    app.handle_event(
+        AppEvent::StateUpdated(state_with(sessions)),
+        FIXED_NOW_MS + 1_000,
+    );
+
+    let visible: Vec<String> = app
+        .visible_sessions()
+        .into_iter()
+        .map(|s| s.session_id)
+        .collect();
+    assert_eq!(visible, ["immediate-1", "cp-spawned"]);
+}
+
+#[test]
+fn failed_launch_and_resumed_past_session_are_not_marked_app_created() {
+    let mut app = app();
+
+    // Failed start must not mark a subsequent external session as app-created.
+    press(&mut app, key(KeyCode::Char('+')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [
+        Effect::StartSession {
+            ticket, agent_id, ..
+        },
+    ] = &effects[..]
+    else {
+        panic!("unexpected {effects:?}");
+    };
+    handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket: *ticket,
+            agent_id: agent_id.clone(),
+            display_name: "Agent Alpha".into(),
+            result: Err("launch failed".into()),
+        },
+    );
+
+    // Resuming a closed past session must not mark it as app-created either.
+    select(&mut app, 3); // CLOSED_ID
+    let effects = press(&mut app, key(KeyCode::Char('s')));
+    assert!(matches!(&effects[..], [Effect::ResumeSession { .. }]));
+    handle(
+        &mut app,
+        AppEvent::SessionResumed {
+            label: "army".into(),
+            result: Ok(panoptes_dash_protocol::ResumeSessionResult {
+                ok: true,
+                launch: Some("tmux".into()),
+            }),
+        },
+    );
+
+    let mut sessions = sample_sessions();
+    sessions.push(SessionBuilder::new("external-new").build());
+    app.handle_event(
+        AppEvent::StateUpdated(state_with(sessions)),
+        FIXED_NOW_MS + 1_000,
+    );
+
+    press(&mut app, key(KeyCode::Char('a')));
+    assert!(app.visible_sessions().is_empty());
 }
 
 // --- deleting a tab group from the dashboard ---

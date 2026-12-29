@@ -445,3 +445,64 @@ fn tui_displays_folded_claude_subagent_cost_on_parent_tile() {
 
     tui.quit_and_wait();
 }
+
+#[test]
+fn tui_app_only_mode_toggles_and_shows_only_sessions_started_through_app() {
+    let mut rig = SimRig::new();
+    let _external = rig.spawn_claude(SimClaudeOpts {
+        session_id: Some("e2e20010-0000-4000-8000-000000000010"),
+        prompt: Some("External pre-existing tile"),
+        ..Default::default()
+    });
+
+    let mut tui = spawn_tui(&rig, &[]);
+    tui.wait_for_text("External pre-existing tile", WAIT);
+
+    // Press `a` to enable app-only mode: the pre-existing session disappears.
+    tui.send_key(Key::Char('a'));
+    tui.wait_for_predicate("app-only mode hides external session", WAIT, |screen| {
+        screen.contains("[app-only]")
+            && screen.contains("1: All (0)")
+            && !screen.contains("External pre-existing tile")
+            && screen.contains("New Session")
+    });
+
+    // Launch a new session from inside the app (`+` dialog).
+    tui.send_key(Key::Char('+'));
+    tui.wait_for_text("Claude Code", WAIT);
+    tui.send_key(Key::Tab);
+    tui.send_key(Key::Tab);
+    tui.send_text("Created inside TUI");
+    tui.send_key(Key::Enter);
+
+    // The newly launched session appears in app-only mode while the external one stays hidden.
+    tui.wait_for_predicate("app-created tile appears alone", WAIT, |screen| {
+        screen.contains("[app-only]")
+            && screen.contains("1: All (1)")
+            && screen.contains("Created inside TUI")
+            && !screen.contains("External pre-existing tile")
+    });
+
+    // Press `a` again to disable app-only mode: both sessions are visible (scroll up in
+    // case the 80x24 PTY only fits one session tile plus the `+ New Session` tile at once).
+    tui.send_key(Key::Char('a'));
+    tui.wait_for_predicate("app-only mode turned off", WAIT, |screen| {
+        !screen.contains("[app-only]") && screen.contains("1: All (2)")
+    });
+    tui.wait_for_text("External pre-existing tile", WAIT);
+    for _ in 0..3 {
+        tui.send_key(Key::Up);
+    }
+    tui.wait_for_text("Created inside TUI", WAIT);
+
+    // Press `a` once more: back to only the app-created session.
+    tui.send_key(Key::Char('a'));
+    tui.wait_for_predicate("app-only mode restored", WAIT, |screen| {
+        screen.contains("[app-only]")
+            && screen.contains("1: All (1)")
+            && screen.contains("Created inside TUI")
+            && !screen.contains("External pre-existing tile")
+    });
+
+    tui.quit_and_wait();
+}
