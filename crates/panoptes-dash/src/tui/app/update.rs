@@ -47,6 +47,18 @@ impl App {
                 }
             }
             Action::ToggleSort => self.view.sort = self.view.sort.toggle(),
+            Action::ToggleAppCreated => {
+                self.view.app_created_only = !self.view.app_created_only;
+                self.sync_selection();
+                if self.view.app_created_only {
+                    self.inform(
+                        "App-only mode: showing sessions created here",
+                        NOTICE_SHORT_MS,
+                    );
+                } else {
+                    self.inform("App-only mode off: showing all sessions", NOTICE_SHORT_MS);
+                }
+            }
             Action::Refresh => self.advance_spinner(),
             Action::OpenDetail => return self.open_detail_on_selection(false),
             Action::ComposeToSelected => return self.open_detail_on_selection(true),
@@ -245,24 +257,22 @@ impl App {
             .as_deref()
             .and_then(|group| self.open_control_plane_for_group(group, None));
         let ticket = self.take_launch_ticket();
-        if let Some(group) = target_group {
-            let known = self
-                .state
-                .sessions
-                .iter()
-                .filter(|s| s.agent_id == agent_id)
-                .map(|s| s.session_id.clone())
-                .collect();
-            self.pending_attachments.push(PendingAttachment {
-                ticket,
-                agent_id: agent_id.clone(),
-                group,
-                cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
-                known,
-                created_ms: self.now_ms,
-                is_control_plane: false,
-            });
-        }
+        let known = self
+            .state
+            .sessions
+            .iter()
+            .filter(|s| s.agent_id == agent_id)
+            .map(|s| s.session_id.clone())
+            .collect();
+        self.pending_attachments.push(PendingAttachment {
+            ticket,
+            agent_id: agent_id.clone(),
+            group: target_group,
+            cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
+            known,
+            created_ms: self.now_ms,
+            is_control_plane: false,
+        });
         self.modal = Modal::None;
         self.inform(format!("Starting {display_name} session…"), NOTICE_MS);
         vec![Effect::StartSession {
@@ -479,7 +489,7 @@ impl App {
             self.pending_attachments.push(PendingAttachment {
                 ticket,
                 agent_id: agent_id.clone(),
-                group: created.clone(),
+                group: Some(created.clone()),
                 cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
                 known,
                 created_ms: self.now_ms,

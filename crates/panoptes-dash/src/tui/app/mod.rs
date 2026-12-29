@@ -22,7 +22,8 @@ use super::theme::SPINNER_FRAMES;
 use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
-use panoptes_dash_protocol::{DashboardState, ProviderManifest, SessionSnapshot};
+use panoptes_dash_protocol::{DashboardState, ProviderManifest, SessionEndpoint, SessionSnapshot};
+use std::collections::HashSet;
 
 /// Everything the dashboard knows.
 #[derive(Debug, Clone)]
@@ -53,8 +54,10 @@ pub struct App {
     pub info: AppInfo,
     /// Time of the event being handled, in Unix milliseconds.
     pub now_ms: u64,
-    /// Newly launched sessions waiting to be auto-attached to a tab group.
+    /// Newly launched sessions waiting to be discovered (and optionally attached to a tab group).
     pub(super) pending_attachments: PendingAttachments,
+    /// Sessions created through this app during the current run.
+    pub app_created_sessions: HashSet<SessionEndpoint>,
     /// Ticket of the next conversation load.
     next_ticket: u64,
     /// Ticket of the next session launch.
@@ -109,6 +112,7 @@ impl App {
             info,
             now_ms: 0,
             pending_attachments: PendingAttachments::default(),
+            app_created_sessions: HashSet::new(),
             next_ticket: 0,
             next_launch_ticket: 0,
         };
@@ -226,7 +230,13 @@ impl App {
 
     /// Sessions shown on the active tab, in display order.
     pub fn visible_sessions(&self) -> Vec<SessionSnapshot> {
-        visible_sessions(&self.state, &self.view, &self.active_tab, &self.tab_groups)
+        visible_sessions(
+            &self.state,
+            &self.view,
+            &self.active_tab,
+            &self.tab_groups,
+            &self.app_created_sessions,
+        )
     }
 
     /// The selected session (the anchored one, or the one now at the selection's position),
@@ -247,7 +257,12 @@ impl App {
 
     /// Per-tab session counts.
     pub fn tab_summaries(&self) -> Vec<TabSummary> {
-        tab_summaries(&self.state, &self.view, &self.tab_groups)
+        tab_summaries(
+            &self.state,
+            &self.view,
+            &self.tab_groups,
+            &self.app_created_sessions,
+        )
     }
 
     /// Index of the active tab in the tab bar.

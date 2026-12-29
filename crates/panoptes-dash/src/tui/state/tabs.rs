@@ -2,7 +2,8 @@
 
 use super::ViewOptions;
 use crate::tab_groups::TabGroupStore;
-use panoptes_dash_protocol::{DashboardState, SessionStatus};
+use panoptes_dash_protocol::{DashboardState, SessionEndpoint, SessionStatus};
+use std::collections::HashSet;
 
 /// The tab whose tiles are shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,13 +90,18 @@ pub fn numbered_tab(tab_groups: &TabGroupStore, one_based: usize) -> Option<Acti
     tabs(tab_groups).get(index).cloned()
 }
 
-/// Per-tab counts of the sessions passing the status filters.
+/// Per-tab counts of the sessions passing the status and scope filters.
 pub fn tab_summaries(
     state: &DashboardState,
     view: &ViewOptions,
     tab_groups: &TabGroupStore,
+    app_created: &HashSet<SessionEndpoint>,
 ) -> Vec<TabSummary> {
-    let matching: Vec<_> = state.sessions.iter().filter(|s| view.passes(s)).collect();
+    let matching: Vec<_> = state
+        .sessions
+        .iter()
+        .filter(|s| view.passes(s, app_created))
+        .collect();
     tabs(tab_groups)
         .into_iter()
         .map(|tab| {
@@ -187,7 +193,12 @@ mod tests {
 
     #[test]
     fn summaries_count_sessions_and_waiting_per_tab() {
-        let summaries = tab_summaries(&sample_dashboard(), &ViewOptions::default(), &grouped());
+        let summaries = tab_summaries(
+            &sample_dashboard(),
+            &ViewOptions::default(),
+            &grouped(),
+            &HashSet::new(),
+        );
         let counts: Vec<(usize, bool)> =
             summaries.iter().map(|s| (s.count, s.has_waiting)).collect();
         assert_eq!(counts, [(4, true), (2, false), (1, true), (1, false)]);
@@ -200,8 +211,26 @@ mod tests {
             ..ViewOptions::default()
         };
         assert_eq!(
-            tab_summaries(&sample_dashboard(), &view, &grouped())[1].count,
+            tab_summaries(&sample_dashboard(), &view, &grouped(), &HashSet::new())[1].count,
             1
         );
+    }
+
+    #[test]
+    fn summaries_respect_app_created_only_mode() {
+        let view = ViewOptions {
+            app_created_only: true,
+            ..ViewOptions::default()
+        };
+        let app_created = HashSet::from([SessionEndpoint {
+            agent_id: AGENT_ID.into(),
+            session_id: WAITING_ID.into(),
+        }]);
+        let counts: Vec<(usize, bool)> =
+            tab_summaries(&sample_dashboard(), &view, &grouped(), &app_created)
+                .iter()
+                .map(|s| (s.count, s.has_waiting))
+                .collect();
+        assert_eq!(counts, [(1, true), (0, false), (1, true), (0, false)]);
     }
 }

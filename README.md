@@ -225,6 +225,7 @@ On the dashboard:
 | `c` | Hide / show `close` sessions |
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
 | `o` | Toggle the sort order (`stable` or `priority`) |
+| `a` | Toggle app-only mode (show only sessions created through Panoptes during this run) |
 | `r` | Force a redraw |
 | `q` / `Esc` / `Ctrl+C` | Quit |
 

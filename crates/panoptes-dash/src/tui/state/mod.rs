@@ -30,6 +30,7 @@ pub use text_area::TextArea;
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_protocol::{DashboardState, SessionEndpoint, SessionSnapshot, SessionStatus};
 use ratatui::layout::Rect;
+use std::collections::HashSet;
 
 /// What the user chose to see: filters, sort order and detail-view preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub struct ViewOptions {
     pub filter: StatusFilter,
     /// Tile order.
     pub sort: SortMode,
+    /// Whether to show only sessions created through this app during this run.
+    pub app_created_only: bool,
     /// Whether the detail view shows tool calls (kept across openings).
     pub show_tools: bool,
 }
@@ -50,15 +53,22 @@ impl Default for ViewOptions {
             hide_closed: false,
             filter: StatusFilter::All,
             sort: SortMode::Stable,
+            app_created_only: false,
             show_tools: true,
         }
     }
 }
 
 impl ViewOptions {
-    /// Whether a session passes the closed-session and status filters.
-    pub fn passes(&self, session: &SessionSnapshot) -> bool {
-        (!self.hide_closed || session.status.is_open()) && self.filter.matches(session.status)
+    /// Whether a session passes the closed-session, status, and app-created filters.
+    pub fn passes(
+        &self,
+        session: &SessionSnapshot,
+        app_created: &HashSet<SessionEndpoint>,
+    ) -> bool {
+        (!self.hide_closed || session.status.is_open())
+            && self.filter.matches(session.status)
+            && (!self.app_created_only || app_created.contains(&endpoint_of(session)))
     }
 }
 
@@ -68,11 +78,12 @@ pub fn visible_sessions(
     view: &ViewOptions,
     tab: &ActiveTab,
     tab_groups: &TabGroupStore,
+    app_created: &HashSet<SessionEndpoint>,
 ) -> Vec<SessionSnapshot> {
     let mut items: Vec<SessionSnapshot> = state
         .sessions
         .iter()
-        .filter(|s| view.passes(s))
+        .filter(|s| view.passes(s, app_created))
         .filter(|s| tab.contains(tab_groups.group_for(&s.agent_id, &s.session_id)))
         .cloned()
         .collect();
@@ -217,7 +228,29 @@ mod tests {
             view,
             &ActiveTab::All,
             &TabGroupStore::new_in_memory(),
+            &HashSet::new(),
         )
+    }
+
+    #[test]
+    fn app_created_only_keeps_only_recorded_endpoints() {
+        let state = sample_dashboard();
+        let view = ViewOptions {
+            app_created_only: true,
+            ..ViewOptions::default()
+        };
+        assert!(visible(&view, &state).is_empty());
+
+        let app_created = HashSet::from([endpoint(IDLE_ID)]);
+        let shown = visible_sessions(
+            &state,
+            &view,
+            &ActiveTab::All,
+            &TabGroupStore::new_in_memory(),
+            &app_created,
+        );
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].session_id, IDLE_ID);
     }
 
     #[test]

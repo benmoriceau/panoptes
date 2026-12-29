@@ -16,19 +16,38 @@ pub struct EmptyState<'a> {
     pub filter: StatusFilter,
     /// Whether closed sessions are hidden.
     pub hide_closed: bool,
+    /// Whether only sessions created through the app are shown.
+    pub app_created_only: bool,
     /// Colours.
     pub theme: &'a Theme,
 }
 
 impl EmptyState<'_> {
     fn message(&self) -> String {
-        let filters = format!(
-            "(filter: {}, hide_closed: {})",
-            self.filter.label(),
-            self.hide_closed
-        );
+        let filters = if self.app_created_only {
+            format!(
+                "(filter: {}, hide_closed: {}, app_only: true)",
+                self.filter.label(),
+                self.hide_closed
+            )
+        } else {
+            format!(
+                "(filter: {}, hide_closed: {})",
+                self.filter.label(),
+                self.hide_closed
+            )
+        };
         let tabs = hint_keys(DASHBOARD, "Tabs");
         let assign = keys_for(DASHBOARD, DashboardCommand::AssignTabGroup);
+        if self.app_created_only {
+            let toggle = keys_for(DASHBOARD, DashboardCommand::ToggleAppCreated);
+            let start = keys_for(DASHBOARD, DashboardCommand::NewSession);
+            return format!(
+                "No app-created sessions in {} {filters}.\n\nPress {start} to start a new \
+                 session here, or press {toggle} to show all sessions.",
+                self.tab.label(),
+            );
+        }
         match self.tab {
             ActiveTab::All => format!(
                 "No matching agent sessions right now {filters}.\n\nStart a coding-agent session \
@@ -79,9 +98,26 @@ mod tests {
             tab: &tab,
             filter: StatusFilter::OpenOnly,
             hide_closed: true,
+            app_created_only: false,
             theme: &theme,
         };
         let buf = render_widget(widget, 80, 8);
         insta::assert_snapshot!(format!("empty_state_{}", tab.label()), buffer_text(&buf));
+    }
+
+    #[test]
+    fn explains_app_only_empty_state() {
+        let theme = Theme::default();
+        let widget = EmptyState {
+            tab: &ActiveTab::All,
+            filter: StatusFilter::All,
+            hide_closed: false,
+            app_created_only: true,
+            theme: &theme,
+        };
+        let rendered = buffer_text(&render_widget(widget, 90, 8));
+        assert!(rendered.contains("No app-created sessions in All"));
+        assert!(rendered.contains("app_only: true"));
+        assert!(rendered.contains("press a to show all sessions"));
     }
 }

@@ -30,6 +30,7 @@ pub(super) fn handle_key(key: KeyEvent) -> Option<Action> {
         DashboardCommand::ToggleClosed => Action::ToggleClosed,
         DashboardCommand::CycleFilter => Action::CycleFilter,
         DashboardCommand::ToggleSort => Action::ToggleSort,
+        DashboardCommand::ToggleAppCreated => Action::ToggleAppCreated,
         DashboardCommand::Refresh => Action::Refresh,
     };
     Some(action)
@@ -63,6 +64,7 @@ mod tests {
     #[case::plus(KeyCode::Char('+'), Action::OpenNewSession)]
     #[case::s(KeyCode::Char('s'), Action::SwitchToSelected)]
     #[case::x(KeyCode::Char('x'), Action::RequestDelete)]
+    #[case::a(KeyCode::Char('a'), Action::ToggleAppCreated)]
     #[case::digit(KeyCode::Char('3'), Action::JumpToTab(3))]
     fn keys_map_to_actions(#[case] code: KeyCode, #[case] expected: Action) {
         assert_eq!(handle_key(key(code)), Some(expected));
@@ -115,6 +117,21 @@ mod tests {
         let mut app = app();
         press(&mut app, key(KeyCode::Char('c')));
         assert!(app.view.hide_closed);
+    }
+
+    #[test]
+    fn a_toggles_app_created_only_mode() {
+        let mut app = app();
+        assert!(!app.view.app_created_only);
+        assert_eq!(app.visible_sessions().len(), 4);
+
+        press(&mut app, key(KeyCode::Char('a')));
+        assert!(app.view.app_created_only);
+        assert!(app.visible_sessions().is_empty());
+
+        press(&mut app, key(KeyCode::Char('a')));
+        assert!(!app.view.app_created_only);
+        assert_eq!(app.visible_sessions().len(), 4);
     }
 
     #[test]

@@ -24,14 +24,15 @@ impl App {
         self.session_titles.apply_to_sessions(&mut state.sessions);
         self.state = state;
         self.ensure_valid_active_tab();
-        let attached = self.pending_attachments.apply_discovered(
+        let discovered = self.pending_attachments.apply_discovered(
             &self.state.sessions,
             &mut self.tab_groups,
+            &mut self.app_created_sessions,
             self.now_ms,
         );
         self.sync_selection();
         let mut effects = Vec::new();
-        if attached {
+        if discovered.assigned_any {
             effects.push(self.save_tab_groups());
         }
         if let Some(dir) = self.group_summaries.persist_dir() {
@@ -258,28 +259,30 @@ impl App {
                     format!("Started {display_name} session{via}"),
                     NOTICE_LONG_MS,
                 );
-                if let Some(session_id) = started.session_id
-                    && let Some(pending) = self.pending_attachments.take_by_ticket(ticket)
-                    && self.tab_groups.contains_group(&pending.group)
-                    && self.tab_groups.group_for(agent_id, &session_id).is_none()
-                {
-                    let assigned = if pending.is_control_plane {
-                        self.tab_groups
-                            .set_control_plane(
-                                &pending.group,
-                                Some(SessionEndpoint {
-                                    agent_id: agent_id.to_string(),
-                                    session_id,
-                                }),
-                            )
-                            .is_ok()
-                    } else {
-                        self.tab_groups
-                            .assign_session(agent_id, &session_id, Some(&pending.group))
-                            .is_ok()
+                if let Some(session_id) = started.session_id {
+                    let endpoint = SessionEndpoint {
+                        agent_id: agent_id.to_string(),
+                        session_id: session_id.clone(),
                     };
+                    self.app_created_sessions.insert(endpoint.clone());
+                    let pending = self.pending_attachments.take_by_ticket(ticket);
+                    let assigned = pending
+                        .and_then(|p| p.group.map(|g| (g, p.is_control_plane)))
+                        .is_some_and(|(group, is_control_plane)| {
+                            self.tab_groups.contains_group(&group)
+                                && self.tab_groups.group_for(agent_id, &session_id).is_none()
+                                && if is_control_plane {
+                                    self.tab_groups
+                                        .set_control_plane(&group, Some(endpoint))
+                                        .is_ok()
+                                } else {
+                                    self.tab_groups
+                                        .assign_session(agent_id, &session_id, Some(&group))
+                                        .is_ok()
+                                }
+                        });
+                    self.sync_selection();
                     if assigned {
-                        self.sync_selection();
                         return vec![self.save_tab_groups()];
                     }
                 }

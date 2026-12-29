@@ -39,6 +39,8 @@ pub enum Action {
     CycleFilter,
     /// Toggle stable/priority sort.
     ToggleSort,
+    /// Toggle showing only sessions created through the app.
+    ToggleAppCreated,
     /// Advance the animation frame.
     Refresh,
     /// Open the selected session's conversation.

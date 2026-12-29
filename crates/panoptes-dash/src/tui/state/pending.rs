@@ -1,19 +1,21 @@
-//! Tracks newly launched sessions waiting to be auto-attached to a tab group.
+//! Tracks newly launched sessions waiting to be discovered on a later poll.
 //!
-//! When the user starts a session from a group tab, the provider may return a `session_id`
-//! immediately or `None` (the session only appears on a later poll). [`PendingAttachments`]
-//! holds these in-flight launches until either the launch response gives an ID, a subsequent
-//! poll discovers a matching new open session, the target group is deleted, or the entry
-//! expires after [`PENDING_ATTACHMENT_TTL_MS`].
+//! When the user starts a session through the app (from any tab, or as a new group's control
+//! plane), the provider may return a `session_id` immediately or `None` (the session only appears
+//! on a later poll). [`PendingAttachments`] holds these in-flight launches until either the launch
+//! response gives an ID, a subsequent poll discovers a matching new open session, or the entry
+//! expires after [`PENDING_ATTACHMENT_TTL_MS`]. Matched sessions are always recorded as
+//! app-created, and are also attached to their target tab group when one was requested and still
+//! exists.
 
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use std::collections::HashSet;
 
-/// How long a pending attachment waits for its session to appear before expiring (2 minutes).
+/// How long a pending launch waits for its session to appear before expiring (2 minutes).
 pub const PENDING_ATTACHMENT_TTL_MS: u64 = 120_000;
 
-/// A session launch that should be attached to a tab group once discovered.
+/// A session launch started through the app, optionally targeting a tab group once discovered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAttachment {
     /// Launch ticket matching [`Effect::StartSession`](crate::tui::action::Effect::StartSession)
@@ -21,8 +23,8 @@ pub struct PendingAttachment {
     pub ticket: u64,
     /// Provider `agent_id` that was launched.
     pub agent_id: String,
-    /// Tab group to attach the newly started session to.
-    pub group: String,
+    /// Optional tab group to attach the newly started session to.
+    pub group: Option<String>,
     /// Requested working directory (or default cwd), used to prefer matching candidates.
     pub cwd: Option<String>,
     /// Session IDs of `agent_id` already present when the launch was submitted.
@@ -33,53 +35,74 @@ pub struct PendingAttachment {
     pub is_control_plane: bool,
 }
 
-/// FIFO queue of recently launched sessions waiting to be attached to a tab group.
+/// Outcome of matching pending launches against newly discovered sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiscoveryOutcome {
+    /// Whether at least one session was newly recorded as app-created.
+    pub recorded_any: bool,
+    /// Whether at least one session was assigned to a tab group (requiring a save).
+    pub assigned_any: bool,
+}
+
+/// FIFO queue of recently launched sessions waiting to be discovered.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PendingAttachments {
     entries: Vec<PendingAttachment>,
 }
 
 impl PendingAttachments {
-    /// Adds a pending attachment to the queue.
+    /// Adds a pending launch to the queue.
     pub fn push(&mut self, entry: PendingAttachment) {
         self.entries.push(entry);
     }
 
-    /// Removes and returns the pending attachment with `ticket`, if present.
+    /// Removes and returns the pending launch with `ticket`, if present.
     pub fn take_by_ticket(&mut self, ticket: u64) -> Option<PendingAttachment> {
         let pos = self.entries.iter().position(|e| e.ticket == ticket)?;
         Some(self.entries.remove(pos))
     }
 
-    /// Drops all pending attachments targeting `group`.
+    /// Clears the target group on any pending launch targeting `group` (keeping the launch
+    /// tracked so the session is still recorded as app-created when it appears).
     pub fn remove_group(&mut self, group: &str) {
-        self.entries.retain(|e| e.group != group);
+        for entry in &mut self.entries {
+            if entry.group.as_deref() == Some(group) {
+                entry.group = None;
+                entry.is_control_plane = false;
+            }
+        }
     }
 
-    /// Drops entries that have expired or whose target group no longer exists.
+    /// Drops expired entries and clears target groups that no longer exist.
     pub fn prune(&mut self, now_ms: u64, tab_groups: &TabGroupStore) {
-        self.entries.retain(|e| {
-            now_ms.saturating_sub(e.created_ms) < PENDING_ATTACHMENT_TTL_MS
-                && tab_groups.contains_group(&e.group)
-        });
+        self.entries
+            .retain(|e| now_ms.saturating_sub(e.created_ms) < PENDING_ATTACHMENT_TTL_MS);
+        for entry in &mut self.entries {
+            if let Some(group) = entry.group.as_deref()
+                && !tab_groups.contains_group(group)
+            {
+                entry.group = None;
+                entry.is_control_plane = false;
+            }
+        }
     }
 
-    /// Matches pending attachments (FIFO) against newly-appeared open sessions in `sessions`,
-    /// assigning each match to its target group in `tab_groups`.
-    ///
-    /// Returns `true` if at least one session was assigned.
+    /// Matches pending launches (FIFO) against newly-appeared open sessions in `sessions`,
+    /// recording each match in `app_created` and assigning it to its target group (if any) in
+    /// `tab_groups`.
     pub fn apply_discovered(
         &mut self,
         sessions: &[SessionSnapshot],
         tab_groups: &mut TabGroupStore,
+        app_created: &mut HashSet<SessionEndpoint>,
         now_ms: u64,
-    ) -> bool {
+    ) -> DiscoveryOutcome {
         self.prune(now_ms, tab_groups);
         if self.entries.is_empty() {
-            return false;
+            return DiscoveryOutcome::default();
         }
 
-        let mut assigned_any = false;
+        let mut outcome = DiscoveryOutcome::default();
         let mut remaining = Vec::with_capacity(self.entries.len());
         for pending in self.entries.drain(..) {
             let best = sessions
@@ -88,51 +111,59 @@ impl PendingAttachments {
                     s.agent_id == pending.agent_id
                         && s.status.is_open()
                         && !pending.known.contains(&s.session_id)
-                        && tab_groups.group_for(&s.agent_id, &s.session_id).is_none()
+                        && !app_created.contains(&SessionEndpoint {
+                            agent_id: s.agent_id.clone(),
+                            session_id: s.session_id.clone(),
+                        })
+                        && (pending.group.is_none()
+                            || tab_groups.group_for(&s.agent_id, &s.session_id).is_none())
                 })
                 .max_by(|a, b| compare_candidates(a, b, pending.cwd.as_deref()));
 
             if let Some(matched) = best {
-                let assigned = if pending.is_control_plane {
-                    tab_groups
-                        .set_control_plane(
-                            &pending.group,
-                            Some(SessionEndpoint {
-                                agent_id: matched.agent_id.clone(),
-                                session_id: matched.session_id.clone(),
-                            }),
-                        )
-                        .is_ok()
-                } else {
-                    tab_groups
-                        .assign_session(
-                            &matched.agent_id,
-                            &matched.session_id,
-                            Some(&pending.group),
-                        )
-                        .is_ok()
+                let ep = SessionEndpoint {
+                    agent_id: matched.agent_id.clone(),
+                    session_id: matched.session_id.clone(),
                 };
-                if assigned {
-                    assigned_any = true;
+                if app_created.insert(ep.clone()) {
+                    outcome.recorded_any = true;
+                }
+                if let Some(group) = pending.group.as_deref() {
+                    let assigned = if pending.is_control_plane {
+                        tab_groups.set_control_plane(group, Some(ep)).is_ok()
+                    } else {
+                        tab_groups
+                            .assign_session(&matched.agent_id, &matched.session_id, Some(group))
+                            .is_ok()
+                    };
+                    if assigned {
+                        outcome.assigned_any = true;
+                    }
                 }
             } else {
                 remaining.push(pending);
             }
         }
         self.entries = remaining;
-        assigned_any
+        outcome
     }
 
-    /// Whether there are no pending attachments.
+    /// Whether there are no pending launches.
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Number of pending attachments.
+    /// Number of pending launches.
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Number of pending launches targeting a tab group.
+    #[cfg(test)]
+    pub fn group_attachment_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.group.is_some()).count()
     }
 }
 
@@ -185,7 +216,7 @@ mod tests {
 
     fn pending(
         ticket: u64,
-        group: &str,
+        group: Option<&str>,
         cwd: Option<&str>,
         known: &[&str],
         created_ms: u64,
@@ -193,7 +224,7 @@ mod tests {
         PendingAttachment {
             ticket,
             agent_id: AGENT_ID.into(),
-            group: group.into(),
+            group: group.map(str::to_string),
             cwd: cwd.map(str::to_string),
             known: known.iter().map(|s| (*s).to_string()).collect(),
             created_ms,
@@ -214,10 +245,11 @@ mod tests {
     #[test]
     fn matches_new_open_session_ignoring_known_and_closed() {
         let mut store = store_with(&["Frontend"]);
+        let mut app_created = HashSet::new();
         let mut queue = PendingAttachments::default();
         queue.push(pending(
             1,
-            "Frontend",
+            Some("Frontend"),
             Some("/tmp/app"),
             &["old-1"],
             FIXED_NOW_MS,
@@ -234,24 +266,71 @@ mod tests {
                 .cwd("/tmp/app")
                 .build(),
         ];
-        assert!(!queue.apply_discovered(&sessions, &mut store, FIXED_NOW_MS + 1_000));
+        let outcome = queue.apply_discovered(
+            &sessions,
+            &mut store,
+            &mut app_created,
+            FIXED_NOW_MS + 1_000,
+        );
+        assert_eq!(outcome, DiscoveryOutcome::default());
         assert_eq!(queue.len(), 1);
 
         let mut next = sessions;
         next.push(SessionBuilder::new("fresh-1").cwd("/tmp/app/").build());
-        assert!(queue.apply_discovered(&next, &mut store, FIXED_NOW_MS + 2_000));
+        let outcome =
+            queue.apply_discovered(&next, &mut store, &mut app_created, FIXED_NOW_MS + 2_000);
+        assert!(outcome.recorded_any && outcome.assigned_any);
         assert!(queue.is_empty());
         assert_eq!(store.group_for(AGENT_ID, "fresh-1"), Some("Frontend"));
         assert_eq!(store.group_for(AGENT_ID, "old-1"), None);
+        assert!(app_created.contains(&SessionEndpoint {
+            agent_id: AGENT_ID.into(),
+            session_id: "fresh-1".into(),
+        }));
+    }
+
+    #[test]
+    fn matches_ungrouped_launches_without_assigning_group() {
+        let mut store = store_with(&["Frontend"]);
+        let mut app_created = HashSet::new();
+        let mut queue = PendingAttachments::default();
+        queue.push(pending(1, None, Some("/tmp/app"), &["old-1"], FIXED_NOW_MS));
+        queue.push(pending(2, None, Some("/tmp/app"), &["old-1"], FIXED_NOW_MS));
+
+        let sessions = vec![
+            SessionBuilder::new("old-1").cwd("/tmp/app").build(),
+            SessionBuilder::new("fresh-1").cwd("/tmp/app").build(),
+            SessionBuilder::new("fresh-2").cwd("/tmp/app").build(),
+        ];
+        let outcome = queue.apply_discovered(
+            &sessions,
+            &mut store,
+            &mut app_created,
+            FIXED_NOW_MS + 1_000,
+        );
+        assert!(outcome.recorded_any);
+        assert!(!outcome.assigned_any);
+        assert!(queue.is_empty());
+        assert_eq!(app_created.len(), 2);
+        assert!(app_created.contains(&SessionEndpoint {
+            agent_id: AGENT_ID.into(),
+            session_id: "fresh-1".into(),
+        }));
+        assert!(app_created.contains(&SessionEndpoint {
+            agent_id: AGENT_ID.into(),
+            session_id: "fresh-2".into(),
+        }));
+        assert_eq!(store.group_for(AGENT_ID, "fresh-1"), None);
     }
 
     #[test]
     fn prefers_matching_cwd_then_newest_started_at() {
         let mut store = store_with(&["Frontend"]);
+        let mut app_created = HashSet::new();
         let mut queue = PendingAttachments::default();
         queue.push(pending(
             1,
-            "Frontend",
+            Some("Frontend"),
             Some("/tmp/target"),
             &[],
             FIXED_NOW_MS,
@@ -264,11 +343,13 @@ mod tests {
             .build();
         match_older.started_at_ms = Some(FIXED_NOW_MS + 100);
 
-        assert!(queue.apply_discovered(
+        let outcome = queue.apply_discovered(
             &[other_newer, match_older],
             &mut store,
-            FIXED_NOW_MS + 1_000
-        ));
+            &mut app_created,
+            FIXED_NOW_MS + 1_000,
+        );
+        assert!(outcome.recorded_any && outcome.assigned_any);
         assert_eq!(store.group_for(AGENT_ID, "match-older"), Some("Frontend"));
         assert_eq!(store.group_for(AGENT_ID, "other-newer"), None);
     }
@@ -276,10 +357,11 @@ mod tests {
     #[test]
     fn falls_back_to_newest_started_at_when_cwd_unknown() {
         let mut store = store_with(&["Frontend"]);
+        let mut app_created = HashSet::new();
         let mut queue = PendingAttachments::default();
         queue.push(pending(
             1,
-            "Frontend",
+            Some("Frontend"),
             Some("/tmp/target"),
             &[],
             FIXED_NOW_MS,
@@ -292,20 +374,27 @@ mod tests {
         newer.cwd = None;
         newer.started_at_ms = Some(FIXED_NOW_MS + 300);
 
-        assert!(queue.apply_discovered(&[older, newer], &mut store, FIXED_NOW_MS + 1_000));
+        let outcome = queue.apply_discovered(
+            &[older, newer],
+            &mut store,
+            &mut app_created,
+            FIXED_NOW_MS + 1_000,
+        );
+        assert!(outcome.recorded_any && outcome.assigned_any);
         assert_eq!(store.group_for(AGENT_ID, "s-newer"), Some("Frontend"));
     }
 
     #[test]
-    fn prunes_expired_and_deleted_group_entries() {
+    fn prunes_expired_entries_and_clears_deleted_groups() {
         let mut store = store_with(&["Frontend", "Backend"]);
         let mut queue = PendingAttachments::default();
-        queue.push(pending(1, "Frontend", None, &[], FIXED_NOW_MS));
-        queue.push(pending(2, "Backend", None, &[], FIXED_NOW_MS));
+        queue.push(pending(1, Some("Frontend"), None, &[], FIXED_NOW_MS));
+        queue.push(pending(2, Some("Backend"), None, &[], FIXED_NOW_MS));
 
         store.delete_group("Backend").unwrap();
         queue.prune(FIXED_NOW_MS + PENDING_ATTACHMENT_TTL_MS - 1, &store);
-        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue.group_attachment_count(), 1);
 
         queue.prune(FIXED_NOW_MS + PENDING_ATTACHMENT_TTL_MS, &store);
         assert!(queue.is_empty());
