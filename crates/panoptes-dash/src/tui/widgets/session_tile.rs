@@ -142,17 +142,25 @@ impl SessionTile<'_> {
         (block, fallback)
     }
 
-    fn status_line(&self, fallback: Option<TabGroupBadge<'_>>) -> Line<'static> {
+    fn status_line(&self, fallback: Option<TabGroupBadge<'_>>, width: usize) -> Line<'static> {
         let t = self.theme;
-        let mut spans = vec![StatusBadge::new(self.session.status, self.spinner_frame, t).span()];
+        let badge = StatusBadge::new(self.session.status, self.spinner_frame, t).span();
+        let mut used = display_width(badge.content.as_ref());
+        let mut spans = vec![badge];
         if let Some(badge) = fallback {
-            spans.push(Span::styled(
-                format!(" · [{}]", badge.label()),
-                t.bold(badge.color),
-            ));
+            let text = format!(" · [{}]", badge.label());
+            used += display_width(&text);
+            spans.push(Span::styled(text, t.bold(badge.color)));
         }
         if let Some(detail) = &self.session.status_detail {
             spans.push(Span::styled(format!(" · {detail}"), t.dim()));
+        } else if let Some(question) = &self.session.pending_question {
+            let prefix = " · ? ";
+            let avail = width.saturating_sub(used + display_width(prefix));
+            if avail > 0 {
+                let shown = truncate_end(question, avail);
+                spans.push(Span::styled(format!("{prefix}{shown}"), t.fg(t.warning)));
+            }
         }
         Line::from(spans)
     }
@@ -206,7 +214,7 @@ impl Widget for SessionTile<'_> {
         }
 
         let width = usize::from(inner.width);
-        let status = self.status_line(fallback_badge);
+        let status = self.status_line(fallback_badge, width);
         let (title1, title2) = self.title_lines(width);
         let id = self.id_line(width);
         let usage = UsageLine::new(self.session, self.theme).line(width);
@@ -375,5 +383,18 @@ mod tests {
         };
         let text = buffer_text(&render_widget(tile(&session, &theme), 60, 9));
         assert!(text.contains("closed • 1h ago"));
+    }
+
+    #[test]
+    fn pending_question_without_detail_renders_question_preview_on_status_line() {
+        let theme = Theme::default();
+        let session = SessionSnapshot {
+            status: SessionStatus::WaitingForInput,
+            status_detail: None,
+            pending_question: Some("Which database should I use?".into()),
+            ..sample_sessions()[0].clone()
+        };
+        let text = buffer_text(&render_widget(tile(&session, &theme), 60, 9));
+        assert!(text.contains("◆ waiting for input · ? Which database should I use?"));
     }
 }

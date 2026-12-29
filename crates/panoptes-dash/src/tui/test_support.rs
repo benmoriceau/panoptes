@@ -61,6 +61,7 @@ impl SessionBuilder {
             title: "Untitled session".into(),
             status: SessionStatus::Idle,
             status_detail: None,
+            pending_question: None,
             cwd: None,
             pid: None,
             started_at_ms: None,

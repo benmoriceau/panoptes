@@ -369,15 +369,29 @@ impl ConversationView<'_> {
                 true,
             ),
             StatusKind::WaitingForInput => {
-                let detail = s
-                    .status_detail
-                    .as_deref()
-                    .map(|d| format!(" ({d})"))
-                    .unwrap_or_default();
-                (
-                    format!("{} {name} is waiting for your input{detail}", style.icon),
-                    true,
-                )
+                match (s.status_detail.as_deref(), s.pending_question.as_deref()) {
+                    (None, Some(question)) => (
+                        format!(
+                            "{} {name} asked a question and is waiting for your answer: {question}",
+                            style.icon
+                        ),
+                        true,
+                    ),
+                    (Some(d), Some(question)) => (
+                        format!(
+                            "{} {name} is waiting for your input ({d}): {question}",
+                            style.icon
+                        ),
+                        true,
+                    ),
+                    (detail, None) => {
+                        let detail = detail.map(|d| format!(" ({d})")).unwrap_or_default();
+                        (
+                            format!("{} {name} is waiting for your input{detail}", style.icon),
+                            true,
+                        )
+                    }
+                }
             }
             StatusKind::Idle => (
                 format!(

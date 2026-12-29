@@ -7,6 +7,7 @@
 //! panoptes --plugin ./target/release/examples/mock_custom_agent
 //! ```
 
+use panoptes_dash_protocol::question::extract_pending_question;
 use panoptes_dash_protocol::sdk::{PluginError, PluginHandler, run_stdio_plugin};
 use panoptes_dash_protocol::title::{
     SessionTitleInputs, clean_prompt_title, contains_worker_registration, resolve_session_title,
@@ -182,6 +183,10 @@ impl PluginHandler for MockCustomAgent {
             },
             SessionSnapshot {
                 status_detail: Some("permission prompt".to_string()),
+                pending_question: extract_pending_question(
+                    "Adding an index concurrently requires running outside a transaction \
+                     block. May I edit `migrations/004_billing.sql`?",
+                ),
                 cwd: Some("/Users/dev/billing-api".to_string()),
                 started_at_ms: Some(self.started_at_ms.saturating_sub(120_000)),
                 peer_name: Some("billing-agent".to_string()),
@@ -420,6 +425,7 @@ fn snapshot(id: &str, title: &str, status: SessionStatus, updated_at_ms: u64) ->
         title: title.to_string(),
         status,
         status_detail: None,
+        pending_question: None,
         cwd: None,
         pid: Some(std::process::id()),
         started_at_ms: None,

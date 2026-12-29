@@ -255,6 +255,7 @@ pub(super) fn session_snapshot(session_id: &str, pid: Option<u32>) -> SessionSna
         title: "Synthetic session".to_string(),
         status: SessionStatus::Idle,
         status_detail: None,
+        pending_question: None,
         cwd: Some("/tmp/repo".to_string()),
         pid,
         started_at_ms: Some(NOW_MS - 60_000),

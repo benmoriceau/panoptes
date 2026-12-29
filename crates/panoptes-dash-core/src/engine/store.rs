@@ -3,6 +3,7 @@
 
 use super::clustering::SessionMap;
 use super::conversation::PushedConversations;
+use panoptes_dash_protocol::question::normalize_snapshot_question;
 use panoptes_dash_protocol::title::normalize_snapshot_title;
 use panoptes_dash_protocol::{
     PluginNotification, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus,
@@ -21,6 +22,7 @@ pub(super) fn endpoint_of(session: &SessionSnapshot) -> SessionEndpoint {
 fn mark_closed(session: &mut SessionSnapshot, now: u64, detail: Option<&str>) {
     session.status = SessionStatus::Close;
     session.pid = None;
+    session.pending_question = None;
     session.updated_at_ms = now;
     if let Some(detail) = detail {
         session.status_detail = Some(detail.to_string());
@@ -126,6 +128,7 @@ impl SessionStore {
                     continue;
                 }
                 session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
+                normalize_snapshot_question(&mut session);
                 if !self.arrival_seq.contains_key(&key) {
                     new_arrivals.push(key.clone());
                 }
@@ -219,6 +222,7 @@ impl SessionStore {
             session.updated_at_ms = now;
         }
         session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
+        normalize_snapshot_question(&mut session);
         let is_new = !self.arrival_seq.contains_key(&key);
         self.pushed.insert(key.clone());
         self.sessions.insert(key.clone(), session);
@@ -246,6 +250,7 @@ impl SessionStore {
                 continue;
             }
             session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
+            normalize_snapshot_question(&mut session);
             if !self.arrival_seq.contains_key(&key) {
                 new_arrivals.push(key.clone());
             }
@@ -696,5 +701,36 @@ mod tests {
         s2.cwd = Some("/work/auth".into());
         store.apply_notification(PluginNotification::SessionUpsert { session: s2 }, NOW);
         assert_eq!(store.sessions()[&endpoint("ag", "s2")].title, "Fix OAuth");
+    }
+
+    #[test]
+    fn normalizes_pending_questions_on_polled_pushed_and_closed_sessions() {
+        let mut store = store();
+        let polled_q = session("ag", "s1")
+            .status(SessionStatus::Idle)
+            .pending_question("  Which database should I use?  ")
+            .build();
+        store.apply_polls(vec![polled("ag", vec![polled_q])], NOW);
+        let s1 = &store.sessions()[&endpoint("ag", "s1")];
+        assert_eq!(s1.status, SessionStatus::WaitingForInput);
+        assert_eq!(
+            s1.pending_question.as_deref(),
+            Some("Which database should I use?")
+        );
+
+        let pushed_q = session("ag", "p1")
+            .status(SessionStatus::Idle)
+            .pending_question("Should I proceed?")
+            .build();
+        store.apply_notification(upsert(pushed_q), NOW);
+        let p1 = &store.sessions()[&endpoint("ag", "p1")];
+        assert_eq!(p1.status, SessionStatus::WaitingForInput);
+        assert_eq!(p1.pending_question.as_deref(), Some("Should I proceed?"));
+
+        // Closing a session clears its pending question.
+        store.apply_polls(vec![polled("ag", vec![])], NOW + 1);
+        let closed = &store.sessions()[&endpoint("ag", "s1")];
+        assert_eq!(closed.status, SessionStatus::Close);
+        assert_eq!(closed.pending_question, None);
     }
 }

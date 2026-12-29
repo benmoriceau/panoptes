@@ -90,32 +90,51 @@ pub(super) fn is_db_active(row: &DbSummaryRow) -> bool {
             || row.has_waiting_steps)
 }
 
-/// Resolves live status and optional detail for an open session.
+/// Resolved live status, optional detail, and optional pending question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ResolvedStatus {
+    pub status: SessionStatus,
+    pub detail: Option<String>,
+    pub pending_question: Option<String>,
+}
+
+/// Resolves live status, optional detail, and optional pending question for an open session.
 ///
-/// Invariant: whenever [`SessionStatus::WaitingForInput`] is returned, `status_detail` is
-/// always `Some(non_empty)` so `terminal::ensure_sendable` blocks accidental typing.
+/// Invariant: whenever [`SessionStatus::WaitingForInput`] is returned for a blocking
+/// confirmation/dialog prompt, `detail` is `Some(non_empty)` so `terminal::ensure_sendable`
+/// blocks accidental typing. When the agent ended its turn with a plain-text question (no
+/// blocking tool dialog), `detail` is `None` and `pending_question` is `Some(...)`, so the
+/// dashboard highlights the question while still letting the user type an answer.
 pub(super) fn resolve_live_status(
     db: Option<&DbSummaryRow>,
     transcript: Option<&TranscriptMetadata>,
-) -> (SessionStatus, Option<String>) {
+) -> ResolvedStatus {
+    let resolved = |status, detail, pending_question| ResolvedStatus {
+        status,
+        detail,
+        pending_question,
+    };
+
     if let Some(tr) = transcript {
         if matches!(tr.last_step_status.as_deref(), Some("WAITING" | "PENDING")) {
             let detail = match tr.last_tool_name.as_deref() {
                 Some(tool) if !tool.is_empty() => format!("confirm {tool}"),
                 _ => "tool confirmation".to_string(),
             };
-            return (SessionStatus::WaitingForInput, Some(detail));
+            return resolved(SessionStatus::WaitingForInput, Some(detail), None);
         }
         if tr.awaiting_question {
-            return (
+            return resolved(
                 SessionStatus::WaitingForInput,
                 Some("question prompt".to_string()),
+                tr.pending_question.clone(),
             );
         }
         if tr.awaiting_plan_approval {
-            return (
+            return resolved(
                 SessionStatus::WaitingForInput,
                 Some("plan approval".to_string()),
+                None,
             );
         }
     }
@@ -125,11 +144,11 @@ pub(super) fn resolve_live_status(
             Some(tool) if !tool.is_empty() => format!("confirm {tool}"),
             _ => "tool confirmation".to_string(),
         };
-        return (SessionStatus::WaitingForInput, Some(detail));
+        return resolved(SessionStatus::WaitingForInput, Some(detail), None);
     }
 
     if db.is_some_and(|r| !r.killed && r.status == "CASCADE_RUN_STATUS_CANCELING") {
-        return (SessionStatus::Working, Some("cancelling".to_string()));
+        return resolved(SessionStatus::Working, Some("cancelling".to_string()), None);
     }
 
     let tr_running = transcript
@@ -146,10 +165,17 @@ pub(super) fn resolve_live_status(
                         && t.last_tool_name.as_deref() == Some("run_command"))
             })
             .map(|_| "shell command".to_string());
-        return (SessionStatus::Working, detail);
+        return resolved(SessionStatus::Working, detail, None);
     }
 
-    (SessionStatus::Idle, None)
+    if let Some(question) = transcript
+        .filter(|tr| tr.awaiting_text_answer)
+        .and_then(|tr| tr.pending_question.clone())
+    {
+        return resolved(SessionStatus::WaitingForInput, None, Some(question));
+    }
+
+    resolved(SessionStatus::Idle, None, None)
 }
 
 fn is_transcript_ahead_of_db(tr: &TranscriptMetadata, db: Option<&DbSummaryRow>) -> bool {
@@ -271,12 +297,14 @@ pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapsho
         }
     }
 
-    let (status, status_detail) = if is_live {
-        resolve_live_status(input.db, input.transcript)
+    let (status, status_detail, pending_question) = if is_live {
+        let live = resolve_live_status(input.db, input.transcript);
+        (live.status, live.detail, live.pending_question)
     } else {
         (
             SessionStatus::Close,
             stale_running.then(|| "process exited".to_string()),
+            None,
         )
     };
 
@@ -314,6 +342,7 @@ pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapsho
             title,
             status,
             status_detail,
+            pending_question,
             cwd,
             pid,
             started_at_ms,

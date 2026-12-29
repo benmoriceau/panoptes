@@ -6,6 +6,7 @@ use super::summary_db::parse_timestamp_ms;
 use super::usage::UsageTracker;
 use panoptes_dash_core::provider_support::jsonl::LineSink;
 use panoptes_dash_core::provider_support::text::{normalize_whitespace, truncate_chars};
+use panoptes_dash_protocol::question::{extract_pending_question, normalize_question_text};
 use panoptes_dash_protocol::title::{clean_prompt_title, contains_worker_registration};
 use serde::Deserialize;
 use serde_json::Value;
@@ -113,6 +114,11 @@ pub(super) struct TranscriptMetadata {
     pub last_tool_name: Option<String>,
     pub awaiting_question: bool,
     pub awaiting_plan_approval: bool,
+    /// `true` when the latest completed `PLANNER_RESPONSE` ended by asking the user a
+    /// plain-text question without calling a blocking tool.
+    pub awaiting_text_answer: bool,
+    /// Extracted pending question text, from either a question tool or a plain-text reply.
+    pub pending_question: Option<String>,
     pub pending_tool_results: usize,
     peer_events: StepEntries<OutgoingPeerEvent>,
     pub usage: UsageTracker,
@@ -147,7 +153,7 @@ impl TranscriptMetadata {
     /// waiting for the next planner step), rather than a completed final response or
     /// cancelled/errored step.
     pub fn is_mid_turn(&self) -> bool {
-        if self.awaiting_question || self.awaiting_plan_approval {
+        if self.awaiting_question || self.awaiting_plan_approval || self.awaiting_text_answer {
             return false;
         }
         if matches!(
@@ -213,6 +219,7 @@ impl TranscriptMetadata {
             self.update_waiting_state(
                 &step_type,
                 &step_status,
+                step.content.as_deref(),
                 &step.tool_calls,
                 is_strictly_newer,
             );
@@ -244,6 +251,7 @@ impl TranscriptMetadata {
         &mut self,
         step_type: &str,
         step_status: &str,
+        content: Option<&str>,
         tool_calls: &[ToolCallEntry],
         is_strictly_newer: bool,
     ) {
@@ -252,7 +260,11 @@ impl TranscriptMetadata {
             "ASK_QUESTION" => {
                 self.pending_tool_results = 0;
                 self.awaiting_plan_approval = false;
+                self.awaiting_text_answer = false;
                 self.awaiting_question = !is_aborted;
+                self.pending_question = (!is_aborted)
+                    .then(|| content.and_then(normalize_question_text))
+                    .flatten();
             }
             "PLANNER_RESPONSE" => {
                 if is_aborted {
@@ -262,8 +274,24 @@ impl TranscriptMetadata {
                     self.awaiting_question = tool_calls.iter().any(|tc| tc.name == "ask_question");
                     self.awaiting_plan_approval =
                         tool_calls.iter().any(|tc| tc.name == "exit_plan_mode");
-                } else if is_strictly_newer {
-                    self.clear_waiting_state();
+                    self.awaiting_text_answer = false;
+                    self.pending_question = self
+                        .awaiting_question
+                        .then(|| extract_ask_question_arg(tool_calls))
+                        .flatten();
+                } else {
+                    if is_strictly_newer {
+                        self.clear_waiting_state();
+                    }
+                    if !matches!(step_status, "RUNNING" | "GENERATING") {
+                        if let Some(question) = content.and_then(extract_pending_question) {
+                            self.awaiting_text_answer = true;
+                            self.pending_question = Some(question);
+                        } else if !self.awaiting_question && !self.awaiting_plan_approval {
+                            self.awaiting_text_answer = false;
+                            self.pending_question = None;
+                        }
+                    }
                 }
             }
             other if is_tool_result_step(other) => {
@@ -276,6 +304,7 @@ impl TranscriptMetadata {
                     if self.pending_tool_results == 0 {
                         self.awaiting_question = false;
                         self.awaiting_plan_approval = false;
+                        self.pending_question = None;
                     }
                 }
             }
@@ -291,7 +320,22 @@ impl TranscriptMetadata {
         self.pending_tool_results = 0;
         self.awaiting_question = false;
         self.awaiting_plan_approval = false;
+        self.awaiting_text_answer = false;
+        self.pending_question = None;
     }
+}
+
+/// Extracts the first question text from an `ask_question` tool call's arguments, if present.
+fn extract_ask_question_arg(tool_calls: &[ToolCallEntry]) -> Option<String> {
+    let tc = tool_calls.iter().find(|tc| tc.name == "ask_question")?;
+    if let Some(questions) = tc.args.get("questions").and_then(Value::as_array) {
+        for q in questions {
+            if let Some(text) = arg_str(q, "question").and_then(|s| normalize_question_text(&s)) {
+                return Some(text);
+            }
+        }
+    }
+    arg_str(&tc.args, "question").and_then(|s| normalize_question_text(&s))
 }
 
 fn is_tool_result_step(step_type: &str) -> bool {
@@ -577,5 +621,71 @@ mod tests {
         );
         assert!(!meta.awaiting_plan_approval);
         assert!(meta.is_mid_turn());
+    }
+
+    #[test]
+    fn plain_text_planner_question_sets_and_clears_awaiting_text_answer() {
+        let mut meta = TranscriptMetadata::default();
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 20,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "content": "I can wire up either Postgres or SQLite.\n\nWhich database do you prefer?"
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(meta.awaiting_text_answer);
+        assert!(!meta.awaiting_question);
+        assert!(!meta.is_mid_turn());
+        assert_eq!(
+            meta.pending_question.as_deref(),
+            Some("Which database do you prefer?")
+        );
+
+        // Once the user answers, awaiting_text_answer and pending_question clear.
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 21,
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "content": "<USER_REQUEST>Use Postgres</USER_REQUEST>"
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(!meta.awaiting_text_answer);
+        assert_eq!(meta.pending_question, None);
+        assert!(meta.is_mid_turn());
+    }
+
+    #[test]
+    fn ask_question_tool_extracts_question_text_from_args() {
+        let mut meta = TranscriptMetadata::default();
+        meta.apply_step(
+            TranscriptStep::parse(
+                &json!({
+                    "step_index": 30,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{
+                        "name": "ask_question",
+                        "args": {
+                            "questions": [{"question": "\"Deploy to staging?\""}]
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        assert!(meta.awaiting_question);
+        assert!(!meta.awaiting_text_answer);
+        assert_eq!(meta.pending_question.as_deref(), Some("Deploy to staging?"));
     }
 }

@@ -12,6 +12,7 @@ use crate::text::{display_width, truncate_end};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::ActiveTab;
 use crate::tui::theme::Theme;
+use panoptes_dash_protocol::question::QUESTION_DETAIL_LABEL;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -58,6 +59,12 @@ fn live_action_bullet(session: &SessionSnapshot) -> String {
     let detail = session
         .status_detail
         .as_deref()
+        .or_else(|| {
+            session
+                .pending_question
+                .as_ref()
+                .map(|_| QUESTION_DETAIL_LABEL)
+        })
         .map(GroupSummaryStore::sanitize_line)
         .filter(|d| !d.is_empty());
     let status_part = match detail {

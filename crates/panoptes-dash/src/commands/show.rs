@@ -64,6 +64,9 @@ fn write_header<W: Write>(w: &mut W, session: &SessionSnapshot) -> io::Result<()
         session.status.as_str()
     )?;
     writeln!(w, "Title: {}", session.title)?;
+    if let Some(question) = &session.pending_question {
+        writeln!(w, "Question: {question}")?;
+    }
     if let Some(cwd) = &session.cwd {
         writeln!(w, "Dir:   {}", tui::shorten_home_path(cwd))?;
     }

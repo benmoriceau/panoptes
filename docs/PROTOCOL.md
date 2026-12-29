@@ -63,6 +63,7 @@ Normalized snapshot of a single coding-agent session. Only `session_id`, `agent_
 | `title` | `string` | Required | Short summary of what the session is doing. See [Section 2.3.1](#231-session-title-resolution) for orchestrator worker-registration rules. |
 | `status` | `SessionStatus` | Required | Current canonical status. |
 | `status_detail` | `string?` | Optional (`null`, omitted) | Extra status context (e.g. `"permission prompt"`, `"shell command"`). |
+| `pending_question` | `string?` | Optional (`null`, omitted) | Pending question the coding agent asked the user (via a question tool or a plain-text reply without requiring tool output). See [Section 2.3.2](#232-pending-questions). |
 | `cwd` | `string?` | Optional (`null`, omitted) | Session working directory. |
 | `pid` | `u32?` | Optional (`null`, omitted) | Process ID for display (`null`/omitted when closed). |
 | `started_at_ms` | `u64?` | Optional (`null`, omitted) | Session start timestamp (Unix epoch milliseconds). |
@@ -84,6 +85,14 @@ Every provider (built-in or 3rd-party plugin) populates `SessionSnapshot.title` 
   3. Before any human prompt exists, fall back to the working directory basename, then `"Untitled session"`.
 - **Normal sessions & Control Plane sessions**: Follow the provider's normal precedence (explicit rename → auto/AI title → prompt → fallback → `cwd` basename → `"Untitled session"`).
 - Rust plugins can call `panoptes_dash_protocol::title::resolve_session_title` directly. As a safety net, the dashboard engine also strips any leaked `[Group Control Plane]` text from `SessionSnapshot.title`.
+
+#### 2.3.2 Pending Questions
+
+Coding agents sometimes ask the user a question in plain text at the end of a turn without calling a blocking tool or requiring a tool output, which would otherwise leave the session appearing `"idle"`.
+
+- Providers (built-in or 3rd-party) populate `SessionSnapshot.pending_question` (at most `240` characters, `MAX_QUESTION_CHARS`) for both explicit question tools (`ask_question`, `AskUserQuestion`) and plain-text trailing questions extracted via `panoptes_dash_protocol::question::extract_pending_question`.
+- The dashboard engine normalizes `pending_question` on every polled and pushed session (`normalize_snapshot_question`): blank strings are dropped, closed sessions clear `pending_question`, and an `"idle"` session with a non-empty `pending_question` is promoted to `"waiting for input"`.
+- **Blocking vs. answerable**: a blocking interactive dialog/widget sets both `status: "waiting for input"` and a non-empty `status_detail` (e.g. `"question prompt"`, `"permission prompt"`), which causes `send_message` to refuse accidental typing. A plain-text question at the normal prompt sets `status: "waiting for input"`, `status_detail: null`, and `pending_question: "<question>"`, so the dashboard flags the session for attention while still allowing the user to reply directly via `send_message` or the TUI composer.
 
 ### 2.4 `SessionUsage`
 

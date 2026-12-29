@@ -6,6 +6,7 @@ use crate::commands::{print_warnings, write_json, write_stdout};
 use crate::session_titles::SessionTitleStore;
 use crate::tui;
 use anyhow::Result;
+use panoptes_dash_protocol::question::QUESTION_DETAIL_LABEL;
 use panoptes_dash_protocol::{
     DashboardState, LinkDirection, SessionEndpoint, SessionGroup, SessionLink, SessionSnapshot,
     SessionStatus, StatusCounts,
@@ -153,6 +154,12 @@ fn write_session<W: Write>(
     let detail = session
         .status_detail
         .as_deref()
+        .or_else(|| {
+            session
+                .pending_question
+                .as_ref()
+                .map(|_| QUESTION_DETAIL_LABEL)
+        })
         .map(|d| format!(" ({d})"))
         .unwrap_or_default();
     let peer_tag = session
@@ -186,6 +193,9 @@ fn write_session<W: Write>(
         "    ID: {id}  |  Dir: {cwd}  |  {pid}{group_tag}",
         id = session.session_id
     )?;
+    if let Some(question) = &session.pending_question {
+        writeln!(w, "    Question: {question}")?;
+    }
     if let Some(usage) = &session.usage {
         writeln!(w, "    Usage: {}", tui::format_usage_plain(Some(usage)))?;
     }
@@ -363,6 +373,23 @@ mod tests {
             .build();
         let out = render(&state_with(vec![s], vec![]));
         assert!(out.contains("◆ [waiting for input (approval)]"), "{out}");
+    }
+
+    #[test]
+    fn pending_question_is_shown_in_status_and_question_line() {
+        let s = session("s")
+            .status(SessionStatus::WaitingForInput)
+            .pending_question("Which database should I use?")
+            .build();
+        let out = render(&state_with(vec![s], vec![]));
+        assert!(
+            out.contains("◆ [waiting for input (answer question)]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("    Question: Which database should I use?\n"),
+            "{out}"
+        );
     }
 
     #[rstest]
