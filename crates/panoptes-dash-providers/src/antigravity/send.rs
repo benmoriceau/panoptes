@@ -91,20 +91,21 @@ pub(super) fn verify_send_target(
         .then(|| tr_file.refresh(&tr_path).ok())
         .flatten();
 
-    let (status, status_detail) = resolve_live_status(db_row, transcript);
-    if status == SessionStatus::WaitingForInput {
-        return Err(SendError::WaitingForInput {
-            detail: status_detail.unwrap_or_else(|| "interactive confirmation".to_string()),
-        });
+    let live = resolve_live_status(db_row, transcript);
+    if live.status == SessionStatus::WaitingForInput
+        && let Some(detail) = live.detail
+    {
+        return Err(SendError::WaitingForInput { detail });
     }
-    if !status.is_open() {
+    if !live.status.is_open() {
         return Err(SendError::Closed);
     }
 
     Ok(SessionSnapshot {
         pid: Some(pid),
-        status,
-        status_detail,
+        status: live.status,
+        status_detail: live.detail,
+        pending_question: live.pending_question,
         ..session.clone()
     })
 }

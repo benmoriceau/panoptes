@@ -379,11 +379,11 @@ fn resolves_live_statuses(
     }
     tr.awaiting_question = awaiting_question;
 
-    let (status, detail) = resolve_live_status(Some(&db), Some(&tr));
-    assert_eq!(status, expected_status);
-    assert_eq!(detail.as_deref(), expected_detail);
-    if status == SessionStatus::WaitingForInput {
-        assert!(detail.is_some());
+    let live = resolve_live_status(Some(&db), Some(&tr));
+    assert_eq!(live.status, expected_status);
+    assert_eq!(live.detail.as_deref(), expected_detail);
+    if live.status == SessionStatus::WaitingForInput && live.pending_question.is_none() {
+        assert!(live.detail.is_some());
     }
 }
 
@@ -1692,15 +1692,19 @@ fn resolves_waiting_steps_plan_approval_and_modern_working_statuses() {
         )
         .unwrap(),
     );
+    let status_pair = |db: Option<&DbSummaryRow>, tr: Option<&TranscriptMetadata>| {
+        let r = resolve_live_status(db, tr);
+        (r.status, r.detail)
+    };
     assert_eq!(
-        resolve_live_status(Some(&db_waiting), Some(&tr_cmd)),
+        status_pair(Some(&db_waiting), Some(&tr_cmd)),
         (
             SessionStatus::WaitingForInput,
             Some("confirm run_command".to_string())
         )
     );
     assert_eq!(
-        resolve_live_status(Some(&db_waiting), None),
+        status_pair(Some(&db_waiting), None),
         (
             SessionStatus::WaitingForInput,
             Some("tool confirmation".to_string())
@@ -1715,7 +1719,7 @@ fn resolves_waiting_steps_plan_approval_and_modern_working_statuses() {
         ..Default::default()
     };
     assert_eq!(
-        resolve_live_status(Some(&db_killed), None),
+        status_pair(Some(&db_killed), None),
         (SessionStatus::Idle, None)
     );
 
@@ -1726,7 +1730,7 @@ fn resolves_waiting_steps_plan_approval_and_modern_working_statuses() {
         ..Default::default()
     };
     assert_eq!(
-        resolve_live_status(Some(&db_running), Some(&tr_cmd)),
+        status_pair(Some(&db_running), Some(&tr_cmd)),
         (SessionStatus::Working, Some("shell command".to_string()))
     );
 
@@ -1749,7 +1753,7 @@ fn resolves_waiting_steps_plan_approval_and_modern_working_statuses() {
         ..Default::default()
     };
     assert_eq!(
-        resolve_live_status(Some(&db_idle), Some(&tr_plan)),
+        status_pair(Some(&db_idle), Some(&tr_plan)),
         (
             SessionStatus::WaitingForInput,
             Some("plan approval".to_string())
@@ -1767,13 +1771,17 @@ fn resolves_waiting_steps_plan_approval_and_modern_working_statuses() {
         .unwrap(),
     );
     assert_eq!(
-        resolve_live_status(Some(&db_running), Some(&tr_plan)),
+        status_pair(Some(&db_running), Some(&tr_plan)),
         (SessionStatus::Working, None)
     );
 }
 
 #[test]
 fn mid_turn_transcript_ahead_of_stale_idle_db_is_working_but_aborted_turn_is_idle() {
+    let status_pair = |db: Option<&DbSummaryRow>, tr: Option<&TranscriptMetadata>| {
+        let r = resolve_live_status(db, tr);
+        (r.status, r.detail)
+    };
     let mut tr = TranscriptMetadata::default();
     tr.apply_step(
         TranscriptStep::parse(
@@ -1791,7 +1799,7 @@ fn mid_turn_transcript_ahead_of_stale_idle_db_is_working_but_aborted_turn_is_idl
 
     // No DB row yet -> Working("shell command").
     assert_eq!(
-        resolve_live_status(None, Some(&tr)),
+        status_pair(None, Some(&tr)),
         (SessionStatus::Working, Some("shell command".to_string()))
     );
 
@@ -1803,7 +1811,7 @@ fn mid_turn_transcript_ahead_of_stale_idle_db_is_working_but_aborted_turn_is_idl
         ..Default::default()
     };
     assert_eq!(
-        resolve_live_status(Some(&stale_db), Some(&tr)),
+        status_pair(Some(&stale_db), Some(&tr)),
         (SessionStatus::Working, Some("shell command".to_string()))
     );
 
@@ -1815,7 +1823,7 @@ fn mid_turn_transcript_ahead_of_stale_idle_db_is_working_but_aborted_turn_is_idl
         ..Default::default()
     };
     assert_eq!(
-        resolve_live_status(Some(&current_db), Some(&tr)),
+        status_pair(Some(&current_db), Some(&tr)),
         (SessionStatus::Idle, None)
     );
 }
@@ -2050,4 +2058,66 @@ async fn send_refuses_db_has_waiting_steps_and_exit_plan_mode_and_hub_keeps_wait
             if detail == "plan approval"
     ));
     assert!(plan_delivered.take().is_empty());
+}
+
+#[tokio::test]
+async fn plain_text_question_shows_waiting_for_input_and_allows_sending_answer() {
+    let home = AntigravityHome::new();
+    let id = "10000000-0000-4000-8000-000000000044";
+    let pid = std::process::id();
+    let lock = home.hold_lock("antigravity-cli", id);
+    home.write_db_stub("antigravity-cli");
+    home.write_transcript(
+        "antigravity-cli",
+        id,
+        &[
+            json!({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": "<USER_REQUEST>Set up auth</USER_REQUEST>"
+            }),
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Should I use OAuth2 or API keys?"
+            }),
+        ],
+    );
+    let rows = json!([db_row(
+        id,
+        json!({
+            "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+            "app_data_dir": "antigravity-cli",
+            "status": "CASCADE_RUN_STATUS_IDLE",
+            "not_fully_idle": 0,
+            "has_waiting_steps": 0,
+            "step_count": 2
+        })
+    )]);
+    let runner = FakeRunner::new()
+        .on_program("sqlite3", CommandOutput::ok(rows.to_string()))
+        .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+    let (adapter, delivered) = home.recording_adapter(runner);
+
+    let sessions = adapter
+        .poll_sessions(&PollContext { recent_hours: 24 })
+        .await
+        .unwrap();
+    let s = find(&sessions, id);
+    assert_eq!(s.status, SessionStatus::WaitingForInput);
+    assert_eq!(s.status_detail, None);
+    assert_eq!(
+        s.pending_question.as_deref(),
+        Some("Should I use OAuth2 or API keys?")
+    );
+
+    // Unlike a blocking confirmation widget, a plain-text question at the normal prompt can be
+    // answered directly via `send_message`.
+    let msg = sanitize_message("Use OAuth2").unwrap();
+    let res = adapter.send_message(s, &msg).await.unwrap();
+    assert!(res.ok);
+    assert_eq!(delivered.take().len(), 1);
 }

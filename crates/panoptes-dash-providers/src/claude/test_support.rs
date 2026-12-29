@@ -202,6 +202,7 @@ pub(super) fn session_snapshot(session_id: &str, pid: Option<u32>) -> SessionSna
         title: "t".into(),
         status: SessionStatus::Idle,
         status_detail: None,
+        pending_question: None,
         cwd: None,
         pid,
         started_at_ms: None,

@@ -35,7 +35,28 @@ impl LiveSession<'_> {
     pub fn snapshot(&self, catalog: &ModelCatalog, now_ms: u64) -> SessionSnapshot {
         let rec = self.record;
         let tr = self.transcript;
-        let LiveStatus { status, detail } = rec.live_status(self.alive);
+        let LiveStatus {
+            mut status,
+            mut detail,
+        } = rec.live_status(self.alive);
+        let mut pending_question = None;
+        if self.alive
+            && let Some(tr) = tr
+        {
+            if tr.pending_question_tool_id.is_some() {
+                if status == SessionStatus::Idle {
+                    status = SessionStatus::WaitingForInput;
+                    detail = Some("question prompt".to_string());
+                }
+                pending_question = tr.pending_question.clone();
+            } else if status == SessionStatus::Idle && tr.pending_question.is_some() {
+                status = SessionStatus::WaitingForInput;
+                detail = None;
+                pending_question = tr.pending_question.clone();
+            } else if status == SessionStatus::WaitingForInput {
+                pending_question = tr.pending_question.clone();
+            }
+        }
         let (usage, subagent_cost_usd) = build_session_usage(
             tr.map(|t| &t.usage),
             &self.subagents.ledgers,
@@ -59,6 +80,7 @@ impl LiveSession<'_> {
             title: resolve_title(Some(rec), tr),
             status,
             status_detail: detail,
+            pending_question,
             cwd: rec.cwd.clone().or_else(|| tr.and_then(|t| t.cwd.clone())),
             pid: self.alive.then_some(rec.pid),
             started_at_ms: rec.started_at.or_else(|| tr.and_then(|t| t.started_at_ms)),
@@ -105,6 +127,7 @@ impl ClosedSession<'_> {
             title: resolve_title(None, Some(tr)),
             status: SessionStatus::Close,
             status_detail: None,
+            pending_question: None,
             cwd: tr.cwd.clone(),
             pid: None,
             started_at_ms: tr.started_at_ms,
@@ -469,5 +492,58 @@ mod tests {
         .snapshot(&ModelCatalog::default(), 0);
         let keys: Vec<&str> = snapshot.metadata.keys().map(String::as_str).collect();
         assert_eq!(keys, ["entrypoint", "git_branch", "kind", "version"]);
+    }
+
+    #[test]
+    fn live_snapshot_promotes_idle_session_with_plain_text_question_to_waiting_for_input() {
+        let record = PidSessionRecord {
+            pid: 42,
+            status: Some("idle".into()),
+            ..PidSessionRecord::default()
+        };
+        let tr = TranscriptMetadata {
+            pending_question: Some("Which database should I use?".into()),
+            ..TranscriptMetadata::default()
+        };
+        let snapshot = LiveSession {
+            record: &record,
+            alive: true,
+            transcript: Some(&tr),
+            subagents: SubagentData::default(),
+        }
+        .snapshot(&ModelCatalog::default(), 0);
+        assert_eq!(snapshot.status, SessionStatus::WaitingForInput);
+        assert_eq!(snapshot.status_detail, None);
+        assert_eq!(
+            snapshot.pending_question.as_deref(),
+            Some("Which database should I use?")
+        );
+    }
+
+    #[test]
+    fn live_snapshot_marks_unanswered_ask_user_question_tool_with_question_prompt_detail() {
+        let record = PidSessionRecord {
+            pid: 42,
+            status: Some("idle".into()),
+            ..PidSessionRecord::default()
+        };
+        let tr = TranscriptMetadata {
+            pending_question_tool_id: Some("ask-1".into()),
+            pending_question: Some("Keep backwards compatibility?".into()),
+            ..TranscriptMetadata::default()
+        };
+        let snapshot = LiveSession {
+            record: &record,
+            alive: true,
+            transcript: Some(&tr),
+            subagents: SubagentData::default(),
+        }
+        .snapshot(&ModelCatalog::default(), 0);
+        assert_eq!(snapshot.status, SessionStatus::WaitingForInput);
+        assert_eq!(snapshot.status_detail.as_deref(), Some("question prompt"));
+        assert_eq!(
+            snapshot.pending_question.as_deref(),
+            Some("Keep backwards compatibility?")
+        );
     }
 }

@@ -52,6 +52,7 @@
 //!             title: "Fix the login bug".into(),
 //!             status: SessionStatus::Working,
 //!             status_detail: None,
+//!             pending_question: None,
 //!             cwd: Some("/src/app".into()),
 //!             pid: None,
 //!             started_at_ms: None,
@@ -101,6 +102,7 @@
 
 #![warn(missing_docs)]
 
+pub mod question;
 pub mod sdk;
 pub mod title;
 
@@ -384,6 +386,13 @@ pub struct SessionSnapshot {
     /// Extra detail about the status, e.g. `"permission prompt"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_detail: Option<String>,
+    /// Pending question the agent asked the user that needs an answer, if any.
+    ///
+    /// Populated for explicit question tools (such as `ask_question` / `AskUserQuestion`) and
+    /// for plain-text questions where the agent finished its turn waiting for the user's reply
+    /// without requiring a tool output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_question: Option<String>,
     /// Working directory of the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -1039,6 +1048,7 @@ pub(crate) mod test_support {
             title: format!("Title {id}"),
             status,
             status_detail: None,
+            pending_question: None,
             cwd: None,
             pid: None,
             started_at_ms: None,

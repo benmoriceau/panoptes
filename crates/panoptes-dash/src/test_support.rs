@@ -48,6 +48,7 @@ pub fn session(id: &str) -> SessionBuilder {
         title: format!("Task {id}"),
         status: SessionStatus::Idle,
         status_detail: None,
+        pending_question: None,
         cwd: Some("/tmp/proj".into()),
         pid: None,
         started_at_ms: Some(100),
@@ -71,6 +72,11 @@ impl SessionBuilder {
 
     pub fn detail(mut self, detail: &str) -> Self {
         self.0.status_detail = Some(detail.into());
+        self
+    }
+
+    pub fn pending_question(mut self, question: &str) -> Self {
+        self.0.pending_question = Some(question.into());
         self
     }
 

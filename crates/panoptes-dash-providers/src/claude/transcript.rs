@@ -7,6 +7,7 @@ use super::peers::PeerActivity;
 use super::usage::{TurnUsage, UsageLedger};
 use panoptes_dash_core::provider_support::jsonl::LineSink;
 use panoptes_dash_core::provider_support::text::clean_non_empty;
+use panoptes_dash_protocol::question::{extract_pending_question, normalize_question_text};
 use panoptes_dash_protocol::title::{clean_prompt_title, contains_worker_registration};
 
 /// Everything the session list needs from one transcript.
@@ -27,6 +28,11 @@ pub(super) struct TranscriptMetadata {
     pub titles: TitleSources,
     pub peers: PeerActivity,
     pub usage: UsageLedger,
+    /// Pending `AskUserQuestion` tool call id, cleared when its `tool_result` or a new user
+    /// prompt arrives.
+    pub pending_question_tool_id: Option<String>,
+    /// Pending question extracted from `AskUserQuestion` or a plain-text assistant reply.
+    pub pending_question: Option<String>,
 }
 
 /// Title candidates found in a transcript (see `snapshot::resolve_title` for precedence).
@@ -142,10 +148,32 @@ impl TranscriptMetadata {
         };
         self.record_turn_usage(line, message);
         let content = message.content.as_ref().map(Content::of);
+        let mut saw_tool_use = false;
+        let mut ask_question_call: Option<(String, Option<String>)> = None;
         for block in content.into_iter().flat_map(Content::blocks) {
             if let Block::ToolUse(tool_use) = block {
+                saw_tool_use = true;
                 self.peers.record_send_request(&tool_use, ts_ms);
+                if !line.is_sidechain() && tool_use.name == Some("AskUserQuestion") {
+                    let id = tool_use.id.unwrap_or_default().to_string();
+                    let question = extract_claude_ask_question(tool_use.input);
+                    ask_question_call = Some((id, question));
+                }
             }
+        }
+        if line.is_sidechain() || message.model.as_deref() == Some("<synthetic>") {
+            return;
+        }
+        if let Some((id, question)) = ask_question_call {
+            self.pending_question_tool_id = Some(id);
+            self.pending_question = question;
+        } else if saw_tool_use {
+            self.pending_question = None;
+        } else if self.pending_question_tool_id.is_none() {
+            self.pending_question = content
+                .and_then(Content::joined_text)
+                .as_deref()
+                .and_then(extract_pending_question);
         }
     }
 
@@ -194,20 +222,65 @@ impl TranscriptMetadata {
                 self.titles.first_user_prompt = Some(prompt);
             }
         }
+        let mut saw_human_text = false;
         match content {
-            Content::Text(raw) => self.peers.record_inbound(raw, ts_ms),
+            Content::Text(raw) => {
+                if !line.is_meta() && !raw.trim().is_empty() {
+                    saw_human_text = true;
+                }
+                self.peers.record_inbound(raw, ts_ms);
+            }
             Content::Blocks(_) => {
                 for block in content.blocks() {
                     match block {
-                        Block::Text(raw) => self.peers.record_inbound(raw, ts_ms),
-                        Block::ToolResult(result) => self.peers.record_tool_result(&result, ts_ms),
+                        Block::Text(raw) => {
+                            if !line.is_meta() && !raw.trim().is_empty() {
+                                saw_human_text = true;
+                            }
+                            self.peers.record_inbound(raw, ts_ms);
+                        }
+                        Block::ToolResult(result) => {
+                            if !line.is_sidechain()
+                                && self.pending_question_tool_id.as_deref().is_some_and(|id| {
+                                    id.is_empty() || Some(id) == result.tool_use_id
+                                })
+                            {
+                                self.pending_question_tool_id = None;
+                                self.pending_question = None;
+                            }
+                            self.peers.record_tool_result(&result, ts_ms);
+                        }
                         Block::ToolUse(_) | Block::Other => {}
                     }
                 }
             }
             Content::Other => {}
         }
+        if !line.is_sidechain() && saw_human_text {
+            self.pending_question_tool_id = None;
+            self.pending_question = None;
+        }
     }
+}
+
+/// Extracts the first question string from Claude Code's `AskUserQuestion` tool input.
+fn extract_claude_ask_question(input: Option<&serde_json::Value>) -> Option<String> {
+    let input = input?;
+    if let Some(questions) = input.get("questions").and_then(serde_json::Value::as_array) {
+        for q in questions {
+            if let Some(text) = q
+                .get("question")
+                .and_then(serde_json::Value::as_str)
+                .and_then(normalize_question_text)
+            {
+                return Some(text);
+            }
+        }
+    }
+    input
+        .get("question")
+        .and_then(serde_json::Value::as_str)
+        .and_then(normalize_question_text)
 }
 
 /// Replaces `slot` with the cleaned `raw` text, unless it is absent or blank.
@@ -411,6 +484,72 @@ mod tests {
         let meta =
             metadata(&[json!({"type": "user", "message": {"role": "assistant", "content": "x"}})]);
         assert_eq!(meta.titles.first_user_prompt, None);
+    }
+
+    #[test]
+    fn plain_text_assistant_question_sets_and_clears_pending_question() {
+        let meta = metadata(&[
+            json!({"type": "user", "message": {"role": "user", "content": "Migrate the DB"}}),
+            json!({"type": "assistant", "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Should I run the migration against staging first?"}]
+            }}),
+        ]);
+        assert_eq!(meta.pending_question_tool_id, None);
+        assert_eq!(
+            meta.pending_question.as_deref(),
+            Some("Should I run the migration against staging first?")
+        );
+
+        // User answer clears the pending question.
+        let cleared = metadata(&[
+            json!({"type": "assistant", "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Should I run the migration against staging first?"}]
+            }}),
+            json!({"type": "user", "message": {"role": "user", "content": "Yes, staging first."}}),
+        ]);
+        assert_eq!(cleared.pending_question, None);
+    }
+
+    #[test]
+    fn ask_user_question_tool_tracks_id_and_clears_on_tool_result() {
+        let ask = json!({
+            "type": "tool_use",
+            "id": "ask-1",
+            "name": "AskUserQuestion",
+            "input": {"questions": [{"question": "Which auth provider should I configure?"}]}
+        });
+        let meta = metadata(&[
+            json!({"type": "assistant", "message": {"role": "assistant", "content": [ask.clone()]}}),
+        ]);
+        assert_eq!(meta.pending_question_tool_id.as_deref(), Some("ask-1"));
+        assert_eq!(
+            meta.pending_question.as_deref(),
+            Some("Which auth provider should I configure?")
+        );
+
+        let answered = metadata(&[
+            json!({"type": "assistant", "message": {"role": "assistant", "content": [ask]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "ask-1", "content": "OAuth2"}
+            ]}}),
+        ]);
+        assert_eq!(answered.pending_question_tool_id, None);
+        assert_eq!(answered.pending_question, None);
+    }
+
+    #[test]
+    fn sidechain_questions_do_not_set_parent_pending_question() {
+        let meta = metadata(&[json!({
+            "type": "assistant",
+            "isSidechain": true,
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Should I inspect another file?"}]
+            }
+        })]);
+        assert_eq!(meta.pending_question, None);
     }
 
     proptest! {

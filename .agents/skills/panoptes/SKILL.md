@@ -41,7 +41,7 @@ BIN="$(command -v panoptes || true)"
 
 Useful `panoptes list --json` queries:
 - Counts & status breakdown: `.counts` (`waiting_for_input`, `working`, `idle`, `close`)
-- Sessions blocked on user confirmation: `.sessions[]` where `status == "waiting for input"` (check `status_detail`, e.g. `"permission prompt"`)
+- Sessions blocked on user confirmation or waiting for an answer: `.sessions[]` where `status == "waiting for input"` (check `status_detail`, e.g. `"permission prompt"`, and `pending_question` for unanswered questions)
 - Open vs closed sessions: filter `status != "close"`
 
 ### Inspect a Session's Full Conversation

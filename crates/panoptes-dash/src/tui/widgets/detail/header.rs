@@ -6,6 +6,7 @@ use crate::tui::theme::Theme;
 use crate::tui::widgets::session_tile::TabGroupBadge;
 use crate::tui::widgets::status_badge::StatusBadge;
 use panoptes_dash_protocol::SessionSnapshot;
+use panoptes_dash_protocol::question::QUESTION_DETAIL_LABEL;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -64,6 +65,7 @@ impl DetailHeader<'_> {
         let detail = s
             .status_detail
             .as_deref()
+            .or_else(|| s.pending_question.as_ref().map(|_| QUESTION_DETAIL_LABEL))
             .map(|d| format!(" ({d})"))
             .unwrap_or_default();
         let group = match self.group {

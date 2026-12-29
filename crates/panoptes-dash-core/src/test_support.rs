@@ -40,6 +40,7 @@ pub(crate) fn session(agent_id: &str, session_id: &str) -> SessionBuilder {
         title: format!("Task {session_id}"),
         status: SessionStatus::Idle,
         status_detail: None,
+        pending_question: None,
         cwd: None,
         pid: Some(123),
         started_at_ms: Some(10),
@@ -63,6 +64,11 @@ impl SessionBuilder {
 
     pub(crate) fn detail(mut self, detail: &str) -> Self {
         self.0.status_detail = Some(detail.into());
+        self
+    }
+
+    pub(crate) fn pending_question(mut self, question: &str) -> Self {
+        self.0.pending_question = Some(question.into());
         self
     }
 

@@ -34,6 +34,7 @@ Note: `errors` is omitted when empty.
 | `title` | `string` | Resolved task title / summary |
 | `status` | `string` | Exact enum string: `"waiting for input"`, `"working"`, `"idle"`, or `"close"` |
 | `status_detail` | `string?` | Optional blocker/activity detail (e.g. `"permission prompt"`, `"shell command"`, `"process exited"`) |
+| `pending_question` | `string?` | Optional pending question the agent asked the user (via a question tool or a plain-text reply without requiring tool output) |
 | `cwd` | `string?` | Working directory |
 | `pid` | `u32?` | Live OS process ID (omitted when closed) |
 | `started_at_ms` | `u64?` | Epoch milliseconds when session started |

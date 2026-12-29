@@ -160,10 +160,10 @@ impl Widget for MessageComposer<'_> {
         } else {
             t.success
         };
-        let title = if self.status == SessionStatus::Working {
-            " ✉ Send Instruction (queues into working session) "
-        } else {
-            " ✉ Send Instruction "
+        let title = match self.status {
+            SessionStatus::Working => " ✉ Send Instruction (queues into working session) ",
+            SessionStatus::WaitingForInput => " ✉ Answer Question ",
+            _ => " ✉ Send Instruction ",
         };
         let mut block = Block::default()
             .borders(Borders::ALL)
