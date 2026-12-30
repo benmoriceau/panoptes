@@ -15,9 +15,10 @@ use panoptes_dash_protocol::title::{
 };
 use panoptes_dash_protocol::{
     ConversationMessage, GetConversationParams, LinkDirection, ListSessionsParams, MessageRole,
-    PROTOCOL_VERSION, ProviderManifest, ResumeSessionParams, ResumeSessionResult,
-    SendMessageParams, SendMessageResult, SessionConversation, SessionEndpoint, SessionLink,
-    SessionSnapshot, SessionStatus, SessionUsage, SetTitleParams, SetTitleResult,
+    ModelOption, PROTOCOL_VERSION, ProviderManifest, RestartSessionParams, RestartSessionResult,
+    ResumeSessionParams, ResumeSessionResult, SendMessageParams, SendMessageResult,
+    SessionConversation, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus,
+    SessionUsage, SetModelParams, SetModelResult, SetTitleParams, SetTitleResult,
     StartSessionParams, StartSessionResult,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -28,10 +29,16 @@ const DISPLAY_NAME: &str = "Custom Agent (Mock)";
 const SESSION_IDS: [&str; 3] = ["custom-001", "custom-002", "custom-003"];
 /// A session that starts closed; `agent.resume_session` reopens it.
 const CLOSED_SESSION_ID: &str = "custom-000";
+/// The models offered, as `(id, display name)`.
+const MODELS: [(&str, &str); 2] = [
+    ("demo-model-pro", "Demo Model Pro"),
+    ("demo-model-fast", "Demo Model Fast"),
+];
 
 /// A fake agent with three open sessions and a closed one; messages sent to it are appended
-/// to the transcripts, `agent.start_session` adds new mock sessions, and
-/// `agent.resume_session` reopens the closed one.
+/// to the transcripts, `agent.start_session` adds new mock sessions,
+/// `agent.resume_session` reopens the closed one, and `agent.restart_session` and
+/// `agent.set_model` change what the open ones report.
 struct MockCustomAgent {
     started_at_ms: u64,
     sent_messages: HashMap<String, Vec<ConversationMessage>>,
@@ -39,6 +46,10 @@ struct MockCustomAgent {
     next_session_num: usize,
     /// When the closed session was resumed, if it was.
     resumed_at_ms: Option<u64>,
+    /// When each restarted session was last restarted.
+    restarted_at_ms: HashMap<String, u64>,
+    /// The model chosen for each session that was switched to another.
+    chosen_models: HashMap<String, String>,
 }
 
 impl MockCustomAgent {
@@ -49,6 +60,8 @@ impl MockCustomAgent {
             started_sessions: Vec::new(),
             next_session_num: 4,
             resumed_at_ms: None,
+            restarted_at_ms: HashMap::new(),
+            chosen_models: HashMap::new(),
         }
     }
 
@@ -70,6 +83,35 @@ impl MockCustomAgent {
                 updated_at_ms,
             )
         }
+    }
+
+    /// Checks that `session_id` can be restarted or switched to another model. The dashboard
+    /// checked it too, but the session may have changed since it was last listed.
+    fn check_controllable(&mut self, session_id: &str) -> Result<(), PluginError> {
+        let sessions = self.list_sessions(ListSessionsParams::default())?;
+        match sessions.iter().find(|s| s.session_id == session_id) {
+            None => Err(PluginError::invalid_params(format!(
+                "unknown session '{session_id}'"
+            ))),
+            Some(session) => match session.status {
+                SessionStatus::Close => Err(PluginError::failed("session is closed")),
+                SessionStatus::WaitingForInput => {
+                    Err(PluginError::failed("session is waiting for input"))
+                }
+                _ => Ok(()),
+            },
+        }
+    }
+
+    fn choose_model(&mut self, session_id: &str, model: &str) -> Result<(), PluginError> {
+        if !MODELS.iter().any(|(id, _)| *id == model) {
+            return Err(PluginError::invalid_params(format!(
+                "unknown model '{model}'"
+            )));
+        }
+        self.chosen_models
+            .insert(session_id.to_string(), model.to_string());
+        Ok(())
     }
 
     fn scripted_messages(&self, session_id: &str) -> Vec<ConversationMessage> {
@@ -233,6 +275,16 @@ impl PluginHandler for MockCustomAgent {
         ];
         sessions.push(self.resumable_session());
         sessions.extend(self.started_sessions.iter().cloned());
+        for session in &mut sessions {
+            if let Some(restarted_at) = self.restarted_at_ms.get(&session.session_id) {
+                session.status = SessionStatus::Idle;
+                session.status_detail = None;
+                session.started_at_ms = Some(*restarted_at);
+            }
+            if let Some(model) = self.chosen_models.get(&session.session_id) {
+                session.usage.get_or_insert_default().model = Some(model.clone());
+            }
+        }
         Ok(sessions)
     }
 
@@ -371,6 +423,38 @@ impl PluginHandler for MockCustomAgent {
         })
     }
 
+    fn restart_session(
+        &mut self,
+        params: RestartSessionParams,
+    ) -> Result<RestartSessionResult, PluginError> {
+        self.check_controllable(&params.session_id)?;
+        if let Some(model) = &params.model {
+            self.choose_model(&params.session_id, model)?;
+        }
+        self.restarted_at_ms.insert(params.session_id, now_ms());
+        Ok(RestartSessionResult {
+            ok: true,
+            launch: Some("mock-stdio-rpc".to_string()),
+        })
+    }
+
+    fn list_models(&mut self) -> Result<Vec<ModelOption>, PluginError> {
+        let option = |(id, name): (&str, &str)| ModelOption {
+            id: id.to_string(),
+            display_name: Some(name.to_string()),
+        };
+        Ok(MODELS.map(option).to_vec())
+    }
+
+    fn set_model(&mut self, params: SetModelParams) -> Result<SetModelResult, PluginError> {
+        self.check_controllable(&params.session_id)?;
+        self.choose_model(&params.session_id, &params.model)?;
+        Ok(SetModelResult {
+            ok: true,
+            detail: Some("mock-stdio-rpc".to_string()),
+        })
+    }
+
     fn set_title(&mut self, params: SetTitleParams) -> Result<SetTitleResult, PluginError> {
         let clean = validate_session_title(&params.title)
             .map_err(|err| PluginError::invalid_params(err.to_string()))?;
@@ -471,5 +555,85 @@ fn main() {
     if let Err(err) = run_stdio_plugin(MockCustomAgent::new()) {
         eprintln!("mock_custom_agent error: {err}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WORKING: &str = SESSION_IDS[0];
+    const WAITING: &str = SESSION_IDS[1];
+
+    fn session(agent: &mut MockCustomAgent, id: &str) -> SessionSnapshot {
+        let sessions = agent.list_sessions(ListSessionsParams::default()).unwrap();
+        sessions.into_iter().find(|s| s.session_id == id).unwrap()
+    }
+
+    fn restart(
+        agent: &mut MockCustomAgent,
+        id: &str,
+        model: Option<&str>,
+    ) -> Result<RestartSessionResult, PluginError> {
+        agent.restart_session(RestartSessionParams {
+            session_id: id.to_string(),
+            model: model.map(str::to_string),
+        })
+    }
+
+    fn set_model(
+        agent: &mut MockCustomAgent,
+        id: &str,
+        model: &str,
+    ) -> Result<SetModelResult, PluginError> {
+        agent.set_model(SetModelParams {
+            session_id: id.to_string(),
+            model: model.to_string(),
+        })
+    }
+
+    #[test]
+    fn a_session_can_be_switched_to_every_model_offered() {
+        let mut agent = MockCustomAgent::new();
+        for model in agent.list_models().unwrap() {
+            assert!(set_model(&mut agent, WORKING, &model.id).unwrap().ok);
+            let usage = session(&mut agent, WORKING).usage.unwrap();
+            assert_eq!(usage.model, Some(model.id));
+        }
+    }
+
+    #[test]
+    fn a_restarted_session_is_idle_and_keeps_its_model_unless_told_otherwise() {
+        let mut agent = MockCustomAgent::new();
+        let before = session(&mut agent, WORKING);
+        assert_eq!(before.status, SessionStatus::Working);
+
+        assert!(restart(&mut agent, WORKING, None).unwrap().ok);
+        let after = session(&mut agent, WORKING);
+        assert_eq!(after.status, SessionStatus::Idle);
+        assert!(after.started_at_ms >= before.started_at_ms);
+        assert_eq!(after.usage, before.usage);
+
+        restart(&mut agent, WORKING, Some("demo-model-fast")).unwrap();
+        let usage = session(&mut agent, WORKING).usage.unwrap();
+        assert_eq!(usage.model.as_deref(), Some("demo-model-fast"));
+    }
+
+    #[test]
+    fn what_cannot_be_done_is_refused_and_changes_nothing() {
+        let mut agent = MockCustomAgent::new();
+        for (id, model, reason) in [
+            ("nope", "demo-model-fast", "unknown session 'nope'"),
+            (WAITING, "demo-model-fast", "session is waiting for input"),
+            (CLOSED_SESSION_ID, "demo-model-fast", "session is closed"),
+            (WORKING, "nope", "unknown model 'nope'"),
+        ] {
+            let err = restart(&mut agent, id, Some(model)).unwrap_err();
+            assert_eq!(err.message(), reason);
+            let err = set_model(&mut agent, id, model).unwrap_err();
+            assert_eq!(err.message(), reason);
+        }
+        assert!(agent.restarted_at_ms.is_empty());
+        assert!(agent.chosen_models.is_empty());
     }
 }

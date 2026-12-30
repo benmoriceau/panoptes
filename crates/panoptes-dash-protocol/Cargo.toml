@@ -22,3 +22,8 @@ thiserror = { workspace = true }
 insta = { workspace = true }
 proptest = { workspace = true }
 rstest = { workspace = true }
+
+# `cargo test` only builds an example unless it is told to run its tests.
+[[example]]
+name = "mock_custom_agent"
+test = true

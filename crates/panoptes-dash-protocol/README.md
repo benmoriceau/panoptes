@@ -204,7 +204,7 @@ print to it: log to stderr or a file. You can unit-test a handler without a proc
 a `JsonRpcRequest` to `sdk::handle_request`.
 
 [`examples/mock_custom_agent.rs`][example] is a complete reference plugin. It implements links,
-transcripts, send, start, resume and titles.
+transcripts, send, start, resume, restart, models and titles.
 
 ### Without Rust
 
