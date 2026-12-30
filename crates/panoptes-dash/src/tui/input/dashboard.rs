@@ -53,7 +53,6 @@ mod tests {
 
     #[rstest]
     #[case::q(KeyCode::Char('q'), Action::Quit)]
-    #[case::esc(KeyCode::Esc, Action::Quit)]
     #[case::h(KeyCode::Char('h'), Action::MoveSelection(SpatialDir::Left))]
     #[case::down(KeyCode::Down, Action::MoveSelection(SpatialDir::Down))]
     #[case::enter(KeyCode::Enter, Action::OpenDetail)]
@@ -78,6 +77,17 @@ mod tests {
     #[test]
     fn q_quits() {
         assert_eq!(press(&mut app(), key(KeyCode::Char('q'))), [Effect::Quit]);
+    }
+
+    /// `Esc` closes dialogs and the detail view: one press too many must not end the dashboard.
+    #[test]
+    fn esc_closes_what_is_open_and_never_quits() {
+        let mut app = app();
+        press(&mut app, key(KeyCode::Enter));
+        assert!(matches!(app.modal, Modal::Detail(_)));
+        assert_eq!(press(&mut app, key(KeyCode::Esc)), []);
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(press(&mut app, key(KeyCode::Esc)), []);
     }
 
     #[test]

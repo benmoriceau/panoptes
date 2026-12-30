@@ -519,9 +519,8 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         )
         .hint("Jump")
         .placement(Placement::TabBar),
-        Binding::new(&[K::ch('q'), K::key(KeyCode::Esc)], C::Quit)
-            .hint("Quit")
-            .show_keys(1),
+        // Not `Esc`: it closes dialogs, and one press too many would end the dashboard.
+        Binding::new(&[K::ch('q')], C::Quit).hint("Quit"),
         Binding::new(&[K::ch('h'), K::key(KeyCode::Left)], C::MoveLeft)
             .hint("Move")
             .show_keys(1),
@@ -1106,7 +1105,7 @@ mod tests {
 
     #[rstest]
     #[case::q_quits(plain(KeyCode::Char('q')), Some(DashboardCommand::Quit))]
-    #[case::esc_quits(plain(KeyCode::Esc), Some(DashboardCommand::Quit))]
+    #[case::esc_does_not_quit(plain(KeyCode::Esc), None)]
     #[case::shift_tab_is_prev(
         ev(KeyCode::Tab, KeyModifiers::SHIFT),
         Some(DashboardCommand::PrevTab)

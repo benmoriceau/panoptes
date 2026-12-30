@@ -270,7 +270,7 @@ On the dashboard:
 | `o` | Toggle the sort order (`stable` or `priority`) |
 | `a` | Toggle app-only mode (show only sessions created through Panoptes during this run) |
 | `r` | Force a redraw |
-| `q` / `Esc` / `Ctrl+C` | Quit |
+| `q` / `Ctrl+C` | Quit |
 
 Quitting closes the dashboard at once and stops whatever only the dashboard needed, such as a
 quota check. An action that is still in progress is finished first: a message being typed, a
