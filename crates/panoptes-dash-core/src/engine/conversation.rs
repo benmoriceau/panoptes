@@ -4,16 +4,20 @@
 use super::send::{self, SendTargets};
 use super::{model, restart, resume, start, title};
 use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions};
+use crate::clock::now_ms;
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
     StartSessionError,
 };
+use crate::peer_links::PeerLinkStore;
+use panoptes_dash_protocol::peer::peer_message_summary;
 use panoptes_dash_protocol::{
     ModelOption, RestartSessionResult, ResumeSessionResult, SendMessageResult, SessionConversation,
     SessionEndpoint, SessionSnapshot, SetModelResult, SetTitleResult, StartSessionParams,
     StartSessionResult,
 };
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 use tokio::sync::watch;
 
@@ -55,6 +59,7 @@ pub struct ConversationService {
     registry: AdapterRegistry,
     pushed: PushedConversations,
     targets: watch::Receiver<Arc<SendTargets>>,
+    link_store_path: Option<PathBuf>,
 }
 
 impl ConversationService {
@@ -62,11 +67,13 @@ impl ConversationService {
         registry: AdapterRegistry,
         pushed: PushedConversations,
         targets: watch::Receiver<Arc<SendTargets>>,
+        link_store_path: Option<PathBuf>,
     ) -> Self {
         Self {
             registry,
             pushed,
             targets,
+            link_store_path,
         }
     }
 
@@ -117,11 +124,24 @@ impl ConversationService {
         session: &SessionSnapshot,
         message: &str,
     ) -> Result<SendMessageResult, SendError> {
+        self.send_message_from(session, message, None).await
+    }
+
+    /// Sends `message` to `session`, optionally attributed to peer session `from`.
+    ///
+    /// # Errors
+    /// As [`Self::send_to_from`].
+    pub async fn send_message_from(
+        &self,
+        session: &SessionSnapshot,
+        message: &str,
+        from: Option<&SessionEndpoint>,
+    ) -> Result<SendMessageResult, SendError> {
         let endpoint = SessionEndpoint {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
-        self.send_to(&endpoint, message).await
+        self.send_to_from(&endpoint, message, from).await
     }
 
     /// Sends `message` to `endpoint`.
@@ -133,6 +153,7 @@ impl ConversationService {
     ///
     /// # Errors
     /// - [`SendError::InvalidMessage`]: blank or over-long after sanitizing.
+    /// - [`SendError::SelfSend`]: `from` equals `endpoint`.
     /// - [`SendError::Unsupported`]: no registered provider for the agent can send.
     /// - [`SendError::NotFound`]: the provider has not reported this session.
     /// - [`SendError::Closed`] / [`SendError::WaitingForInput`]: the session cannot take input.
@@ -142,8 +163,43 @@ impl ConversationService {
         endpoint: &SessionEndpoint,
         message: &str,
     ) -> Result<SendMessageResult, SendError> {
+        self.send_to_from(endpoint, message, None).await
+    }
+
+    /// Sends `message` to `endpoint`, wrapping it in the canonical panoptes peer envelope and
+    /// recording the directed link in the persisted [`PeerLinkStore`] when `from` is `Some`.
+    ///
+    /// # Errors
+    /// As [`Self::send_to`].
+    pub async fn send_to_from(
+        &self,
+        endpoint: &SessionEndpoint,
+        message: &str,
+        from: Option<&SessionEndpoint>,
+    ) -> Result<SendMessageResult, SendError> {
         let targets = Arc::clone(&self.targets.borrow());
-        send::deliver(&self.registry, &targets, endpoint, message).await
+        let result = send::deliver(&self.registry, &targets, endpoint, message, from).await?;
+        if let (Some(source), Some(path)) = (from, &self.link_store_path) {
+            let path = path.clone();
+            let source = source.clone();
+            let target = endpoint.clone();
+            let summary = peer_message_summary(message);
+            let ts = now_ms();
+            let recorded = tokio::task::spawn_blocking(move || {
+                PeerLinkStore::record_message_at(&path, &source, &target, summary, ts)
+            })
+            .await;
+            match recorded {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!(%err, "failed to record peer link after message delivery");
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "peer link recording task failed");
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// Starts a new session through the registered provider for `agent_id`.

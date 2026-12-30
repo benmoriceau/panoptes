@@ -102,6 +102,7 @@
 
 #![warn(missing_docs)]
 
+pub mod peer;
 pub mod question;
 pub mod sdk;
 pub mod title;
@@ -657,6 +658,10 @@ pub struct SendMessageParams {
     pub session_id: String,
     /// Sanitized message text (control characters removed, newlines kept).
     pub message: String,
+    /// Sending session when this message originated from another session via the `panoptes`
+    /// peer protocol (`panoptes send --from ...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<SessionEndpoint>,
 }
 
 /// Result returned by `agent.send_message`, and printed by `panoptes send --json`.
@@ -1457,8 +1462,21 @@ mod tests {
         let params = SendMessageParams {
             session_id: "sess-1".into(),
             message: "Continue with tests".into(),
+            from: None,
         };
+        let encoded = serde_json::to_value(&params).unwrap();
+        assert!(encoded.get("from").is_none());
         assert_eq!(round_trip(&params), params);
+
+        let with_from = SendMessageParams {
+            session_id: "sess-2".into(),
+            message: "[Panoptes Peer from claude-code/sess-1] Check CI".into(),
+            from: Some(SessionEndpoint {
+                agent_id: "claude-code".into(),
+                session_id: "sess-1".into(),
+            }),
+        };
+        assert_eq!(round_trip(&with_from), with_from);
     }
 
     #[test]

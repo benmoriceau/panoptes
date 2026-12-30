@@ -20,6 +20,8 @@ pub struct TileGrid<'a> {
     pub scene: &'a DashboardScene,
     /// Visible sessions, indexed like the scene's tiles.
     pub sessions: &'a [SessionSnapshot],
+    /// All dashboard sessions (including those on other tabs/filters) for peer label lookup.
+    pub all_sessions: &'a [SessionSnapshot],
     /// Registered providers, for the trailing `+` "New Session" tile.
     pub providers: &'a [ProviderManifest],
     /// Communication links, for peer highlighting and labels.
@@ -63,7 +65,8 @@ impl TileGrid<'_> {
                     .render(*rect, canvas);
                     for node in &layout.nodes {
                         let session = &self.sessions[node.visible_idx];
-                        let peers = peer_labels(session, self.sessions, self.links, &node_numbers);
+                        let peers =
+                            peer_labels(session, self.all_sessions, self.links, &node_numbers);
                         self.tile(
                             session,
                             node.visible_idx,
@@ -79,7 +82,13 @@ impl TileGrid<'_> {
                         match cell {
                             SceneCell::Session(visible_idx) => {
                                 let session = &self.sessions[visible_idx];
-                                self.tile(session, visible_idx, None, &[], &highlighted)
+                                let peers = peer_labels(
+                                    session,
+                                    self.all_sessions,
+                                    self.links,
+                                    &node_numbers,
+                                );
+                                self.tile(session, visible_idx, None, &peers, &highlighted)
                                     .render(rect, canvas);
                             }
                             SceneCell::NewSession => {
@@ -157,6 +166,7 @@ mod tests {
         TileGrid {
             scene,
             sessions: &state.sessions,
+            all_sessions: &state.sessions,
             providers: &state.providers,
             links: &state.links,
             groups,
@@ -195,5 +205,47 @@ mod tests {
         let scene = DashboardScene::default();
         let buf = render_widget(grid(&scene, &state, &groups, &theme, 0), 20, 3);
         assert_eq!(buffer_text(&buf), "\n\n\n");
+    }
+
+    #[test]
+    fn standalone_tile_shows_peer_label_when_peer_is_hidden_from_current_view() {
+        let mut state = sample_dashboard();
+        let source = &state.sessions[0];
+        let target = &state.sessions[1];
+        state.links.push(panoptes_dash_protocol::SessionLink {
+            source: panoptes_dash_protocol::SessionEndpoint {
+                agent_id: source.agent_id.clone(),
+                session_id: source.session_id.clone(),
+            },
+            target: panoptes_dash_protocol::SessionEndpoint {
+                agent_id: target.agent_id.clone(),
+                session_id: target.session_id.clone(),
+            },
+            direction: panoptes_dash_protocol::LinkDirection::SourceToTarget,
+            message_count: 2,
+            last_message_summary: Some("Sync".into()),
+            last_activity_ms: FIXED_NOW_MS,
+        });
+        let visible = vec![source.clone()];
+        let (theme, groups) = (Theme::default(), TabGroupStore::new_in_memory());
+        let scene = build_scene(&state, &visible, 1, 70, 0, false);
+        let widget = TileGrid {
+            scene: &scene,
+            sessions: &visible,
+            all_sessions: &state.sessions,
+            providers: &state.providers,
+            links: &state.links,
+            groups: &groups,
+            selected: 0,
+            scroll_y: 0,
+            spinner_frame: 0,
+            now_ms: FIXED_NOW_MS,
+            theme: &theme,
+        };
+        let text = buffer_text(&render_widget(widget, 70, 9));
+        assert!(
+            text.contains("⇄ Peers: → snake-c9 (2)"),
+            "expected peer label on standalone tile:\n{text}"
+        );
     }
 }

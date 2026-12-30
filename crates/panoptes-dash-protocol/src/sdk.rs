@@ -853,6 +853,7 @@ mod tests {
         let params = SendMessageParams {
             session_id: "abc".into(),
             message: "hello".into(),
+            from: None,
         };
         let err = DefaultHandler.send_message(params).unwrap_err();
         assert_eq!(err.code(), error_codes::METHOD_NOT_FOUND);

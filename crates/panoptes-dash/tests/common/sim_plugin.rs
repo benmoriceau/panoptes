@@ -88,32 +88,65 @@ json_escape() {{
 }}
 
 json_str() {{
-  printf '%s\n' "$1" | awk -v key="\"$2\":" '
+  printf '%s\n' "$1" | awk -v key="\"$2\"" '
     {{
-      idx = index($0, key)
-      if (idx == 0) exit 0
-      rest = substr($0, idx + length(key))
-      sub(/^[ \t]*/, "", rest)
-      if (substr(rest, 1, 1) != "\"") exit 0
-      rest = substr(rest, 2)
-      out = ""
+      n = length($0)
+      depth = 0
+      in_str = 0
       esc = 0
-      for (i = 1; i <= length(rest); i++) {{
-        c = substr(rest, i, 1)
-        if (esc) {{
-          if (c == "n") out = out "\n"
-          else if (c == "t") out = out "\t"
-          else out = out c
-          esc = 0
-        }} else if (c == "\\") {{
-          esc = 1
-        }} else if (c == "\"") {{
-          break
-        }} else {{
-          out = out c
+      for (i = 1; i <= n; i++) {{
+        c = substr($0, i, 1)
+        if (in_str) {{
+          if (esc) {{
+            esc = 0
+          }} else if (c == "\\") {{
+            esc = 1
+          }} else if (c == "\"") {{
+            in_str = 0
+          }}
+          continue
+        }}
+        if (c == "{{") {{
+          depth++
+          continue
+        }}
+        if (c == "}}") {{
+          depth--
+          continue
+        }}
+        if (c == "\"") {{
+          if (depth == 2 && substr($0, i, length(key)) == key) {{
+            j = i + length(key)
+            while (j <= n && (substr($0, j, 1) == " " || substr($0, j, 1) == "\t")) j++
+            if (substr($0, j, 1) == ":") {{
+              j++
+              while (j <= n && (substr($0, j, 1) == " " || substr($0, j, 1) == "\t")) j++
+              if (substr($0, j, 1) != "\"") exit 0
+              j++
+              out = ""
+              vesc = 0
+              for (; j <= n; j++) {{
+                vc = substr($0, j, 1)
+                if (vesc) {{
+                  if (vc == "n") out = out "\n"
+                  else if (vc == "t") out = out "\t"
+                  else out = out vc
+                  vesc = 0
+                }} else if (vc == "\\") {{
+                  vesc = 1
+                }} else if (vc == "\"") {{
+                  printf "%s", out
+                  exit 0
+                }} else {{
+                  out = out vc
+                }}
+              }}
+              exit 0
+            }}
+          }}
+          in_str = 1
         }}
       }}
-      printf "%s", out
     }}
   '
 }}

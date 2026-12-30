@@ -295,7 +295,6 @@ fn peers_home() -> ClaudeHome {
         &PidJson::new(live_pid(), "snake-id")
             .set("cwd", "/Users/test/snake")
             .set("name", "snake-c9")
-            .set("messagingSocketPath", "/tmp/cc-socks/99901.sock")
             .set("status", "idle"),
     );
     home.write_transcript(
@@ -339,11 +338,47 @@ async fn conversation_shows_sent_and_received_peer_messages() {
     assert_eq!(
         labels,
         [
-            Some("to missing-id"),
-            Some("to minesweeper-b0"),
-            Some("from minesweeper-b0")
+            Some("to missing-"),
+            Some("to mine-id"),
+            Some("from mine-id")
         ]
     );
+}
+
+#[tokio::test]
+async fn claude_native_peer_transport_produces_no_links() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "a-sess").set("name", "alpha"));
+    home.write_transcript(
+        "-a",
+        "a-sess",
+        concat!(
+            r#"{"type":"user","message":{"role":"user","content":"start"}}"#, "\n",
+            r#"{"type":"assistant","timestamp":"2026-12-02T14:00:00Z","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"SendMessage","input":{"to":"beta","message":"Native ping"}}]}}"#, "\n",
+            r#"{"type":"user","timestamp":"2026-12-02T14:00:01Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"{\"success\":true}"}]}}"#, "\n",
+        ),
+    );
+    home.write_transcript(
+        "-b",
+        "b-sess",
+        concat!(
+            r#"{"type":"user","message":{"role":"user","content":"recv"}}"#, "\n",
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t0","content":"This session is beta [xyz]"}]}}"#, "\n",
+            r#"{"type":"queue-operation","content":"<cross-session-message from-name=\"alpha\">\nNative ping\n</cross-session-message>"}"#, "\n",
+        ),
+    );
+    let adapter = home.adapter();
+    let sessions = poll(&adapter).await;
+    assert_eq!(sessions.len(), 2);
+    assert!(
+        adapter
+            .poll_links(&RECENT, &sessions)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let conv = adapter.get_conversation("a-sess").await.unwrap();
+    assert!(!conv.messages.iter().any(|m| m.role == MessageRole::Peer));
 }
 
 #[tokio::test]
@@ -421,7 +456,7 @@ async fn send_delivers_to_the_session_as_read_from_disk() {
     let (adapter, delivery) = home.recording_adapter();
 
     let result = adapter
-        .send_message(&session_snapshot("s1", Some(live_pid())), &hello())
+        .send_message(&session_snapshot("s1", Some(live_pid())), &hello(), None)
         .await
         .unwrap();
 
@@ -444,7 +479,10 @@ async fn refusal_with(
     (adapter, delivery): (ClaudeAdapter, RecordingDelivery),
     session: &SessionSnapshot,
 ) -> SendError {
-    let err = adapter.send_message(session, &hello()).await.unwrap_err();
+    let err = adapter
+        .send_message(session, &hello(), None)
+        .await
+        .unwrap_err();
     assert!(delivery.delivered().is_empty(), "nothing may be typed");
     match err {
         AdapterError::Send(err) => err,

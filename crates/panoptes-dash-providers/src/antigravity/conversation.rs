@@ -6,11 +6,13 @@ use super::transcript::{
 };
 use panoptes_dash_core::provider_support::jsonl::LineSink;
 use panoptes_dash_core::provider_support::text::{normalize_whitespace, truncate_chars};
+use panoptes_dash_protocol::peer::{
+    parse_panoptes_send_command, parse_peer_message, short_endpoint_label,
+};
 use panoptes_dash_protocol::{ConversationMessage, MessageRole};
 
 const TOOL_SUMMARY_CHARS: usize = 140;
 const ERROR_SUMMARY_CHARS: usize = 160;
-const SHORT_ID_CHARS: usize = 8;
 
 const TOOL_SUMMARY_KEYS: &[&str] = &[
     "CommandLine",
@@ -84,7 +86,13 @@ impl StepMessages {
                 if let Some(raw) = step.content.as_deref() {
                     let clean = extract_user_request(raw);
                     if !clean.is_empty() {
-                        self.push(MessageRole::User, clean, ts_ms, None);
+                        if let Some(envelope) = parse_peer_message(&clean) {
+                            let label =
+                                format!("from {}", short_endpoint_label(&envelope.from.session_id));
+                            self.push(MessageRole::Peer, envelope.body, ts_ms, Some(label));
+                        } else {
+                            self.push(MessageRole::User, clean, ts_ms, None);
+                        }
                     }
                 }
             }
@@ -145,12 +153,12 @@ impl StepMessages {
     }
 
     fn push_tool_call(&mut self, tc: &ToolCallEntry, ts_ms: Option<u64>) {
-        if tc.name == "send_message" {
-            let recipient = arg_str(&tc.args, "Recipient").unwrap_or_else(|| "peer".to_string());
-            let short: String = recipient.chars().take(SHORT_ID_CHARS).collect();
-            let content = arg_str(&tc.args, "Message")
-                .map(|m| truncate_chars(&normalize_whitespace(&m), TOOL_SUMMARY_CHARS))
-                .unwrap_or_else(|| format!("message to {short}"));
+        if tc.name == "run_command"
+            && let Some(command) = arg_str(&tc.args, "CommandLine")
+            && let Some(call) = parse_panoptes_send_command(&command)
+        {
+            let short = short_endpoint_label(&call.target);
+            let content = truncate_chars(&normalize_whitespace(&call.message), TOOL_SUMMARY_CHARS);
             self.push(
                 MessageRole::Peer,
                 content,
@@ -207,18 +215,25 @@ mod tests {
                 "content": "Checking files.",
                 "tool_calls": [
                     { "name": "read_file", "args": { "Path": "\"/repo/lib.rs\"" } },
-                    { "name": "send_message", "args": { "Recipient": "\"conv-12345678-abcd\"", "Message": "\"Please check CI\"" } }
+                    { "name": "run_command", "args": { "CommandLine": "\"panoptes send --from s1 conv-12345678-abcd \\\"Please check CI\\\"\"" } },
+                    { "name": "send_message", "args": { "Recipient": "\"native-peer\"", "Message": "\"Ignored as peer\"" } }
                 ]
             }),
             json!({
                 "step_index": 2,
+                "type": "USER_INPUT",
+                "created_at": "2026-12-10T06:26:22Z",
+                "content": "<USER_REQUEST>[Panoptes Peer from claude-code/coord-112233] Ack</USER_REQUEST>"
+            }),
+            json!({
+                "step_index": 3,
                 "type": "RUN_COMMAND",
                 "status": "ERROR",
                 "created_at": "2026-12-10T06:26:23Z",
                 "content": "cargo test failed"
             }),
             json!({
-                "step_index": 3,
+                "step_index": 4,
                 "type": "CHECKPOINT",
                 "created_at": "2026-12-10T06:26:24Z"
             }),
@@ -228,7 +243,7 @@ mod tests {
         }
 
         let messages = conv.messages();
-        assert_eq!(messages.len(), 6);
+        assert_eq!(messages.len(), 8);
         assert_eq!(messages[0].role, MessageRole::User);
         assert_eq!(messages[0].content, "Run tests");
         assert_eq!(messages[1].role, MessageRole::Assistant);
@@ -239,10 +254,16 @@ mod tests {
         assert_eq!(messages[3].role, MessageRole::Peer);
         assert_eq!(messages[3].label.as_deref(), Some("to conv-123"));
         assert_eq!(messages[3].content, "Please check CI");
+        // Native Antigravity send_message renders as an ordinary tool call, not Peer.
         assert_eq!(messages[4].role, MessageRole::Tool);
-        assert_eq!(messages[4].label.as_deref(), Some("error"));
-        assert_eq!(messages[5].role, MessageRole::System);
-        assert_eq!(messages[5].content, "Conversation compacted");
+        assert_eq!(messages[4].label.as_deref(), Some("send_message"));
+        assert_eq!(messages[5].role, MessageRole::Peer);
+        assert_eq!(messages[5].label.as_deref(), Some("from coord-11"));
+        assert_eq!(messages[5].content, "Ack");
+        assert_eq!(messages[6].role, MessageRole::Tool);
+        assert_eq!(messages[6].label.as_deref(), Some("error"));
+        assert_eq!(messages[7].role, MessageRole::System);
+        assert_eq!(messages[7].content, "Conversation compacted");
     }
 
     #[test]

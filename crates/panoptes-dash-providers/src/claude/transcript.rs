@@ -108,11 +108,7 @@ impl LineSink for TranscriptMetadata {
                 line.model_usage.as_ref(),
                 line.timestamp_ms().or(self.updated_at_ms),
             ),
-            EventKind::QueueOperation => {
-                if let Some(raw) = text_of(line.content.as_ref()) {
-                    self.peers.record_inbound(&raw, ts_ms);
-                }
-            }
+            EventKind::QueueOperation => {}
             EventKind::Assistant => self.record_assistant(&line, ts_ms),
             EventKind::User => self.record_user(&line, ts_ms),
             EventKind::LocalCommand | EventKind::Other => {}
@@ -153,7 +149,7 @@ impl TranscriptMetadata {
         for block in content.into_iter().flat_map(Content::blocks) {
             if let Block::ToolUse(tool_use) = block {
                 saw_tool_use = true;
-                self.peers.record_send_request(&tool_use, ts_ms);
+                self.peers.record_tool_use(&tool_use, ts_ms);
                 if !line.is_sidechain() && tool_use.name == Some("AskUserQuestion") {
                     let id = tool_use.id.unwrap_or_default().to_string();
                     let question = extract_claude_ask_question(tool_use.input);
@@ -227,8 +223,8 @@ impl TranscriptMetadata {
             Content::Text(raw) => {
                 if !line.is_meta() && !raw.trim().is_empty() {
                     saw_human_text = true;
+                    self.peers.record_inbound(raw, ts_ms);
                 }
-                self.peers.record_inbound(raw, ts_ms);
             }
             Content::Blocks(_) => {
                 for block in content.blocks() {
@@ -236,8 +232,8 @@ impl TranscriptMetadata {
                         Block::Text(raw) => {
                             if !line.is_meta() && !raw.trim().is_empty() {
                                 saw_human_text = true;
+                                self.peers.record_inbound(raw, ts_ms);
                             }
-                            self.peers.record_inbound(raw, ts_ms);
                         }
                         Block::ToolResult(result) => {
                             if !line.is_sidechain()
@@ -460,7 +456,28 @@ mod tests {
     }
 
     #[test]
-    fn records_confirmed_sends_and_inbound_messages() {
+    fn records_confirmed_panoptes_sends_and_inbound_messages() {
+        let send = json!({
+            "type": "tool_use", "id": "t1", "name": "Bash",
+            "input": {"command": "panoptes send --from s1 s2 \"hi\""}
+        });
+        let meta = metadata(&[
+            json!({"type": "assistant", "timestamp": "2026-12-02T12:00:00Z",
+                "message": {"content": [send]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "Sent message to s2 (s2)"}
+            ]}}),
+            json!({"type": "user", "timestamp": "2026-12-02T12:00:05Z",
+                "message": {"role": "user", "content":
+                "[Panoptes Peer from antigravity/s2] reply"}}),
+        ]);
+        assert_eq!(meta.peers.confirmed_sends.len(), 1);
+        assert_eq!(meta.peers.inbound.len(), 1);
+        assert_eq!(meta.peers.inbound[0].ts_ms, 1_796_212_805_000);
+    }
+
+    #[test]
+    fn ignores_claude_native_send_message_and_cross_session_xml() {
         let send = json!({
             "type": "tool_use", "id": "t1", "name": "SendMessage",
             "input": {"to": "peer", "message": "hi"}
@@ -474,9 +491,8 @@ mod tests {
             json!({"type": "queue-operation", "content":
                 "<cross-session-message from-name=\"peer\">\nreply\n</cross-session-message>"}),
         ]);
-        assert_eq!(meta.peers.confirmed_sends.len(), 1);
-        assert_eq!(meta.peers.inbound.len(), 1);
-        assert_eq!(meta.peers.inbound[0].ts_ms, 1_796_212_800_000);
+        assert!(meta.peers.confirmed_sends.is_empty());
+        assert!(meta.peers.inbound.is_empty());
     }
 
     #[test]

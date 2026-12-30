@@ -10,7 +10,8 @@
 //! - `presence/<id>.lock` & `daemon/hub_*.json`: `flock`-locked presence files, `lsof`/`ps`
 //!   process inspection, and active IDE language-server records (`discovery`);
 //! - `brain/<id>/.system_generated/logs/transcript.jsonl`: incremental step logs
-//!   (`panoptes_dash_core::provider_support::jsonl`, `transcript`, `conversation`, `usage`, `peers`).
+//!   (`panoptes_dash_core::provider_support::jsonl`, `transcript`, `conversation`, `usage`,
+//!   panoptes-protocol `peers`).
 //!
 //! All blocking I/O runs on Tokio's blocking pool (`tokio::task::spawn_blocking`). Message
 //! sending (`send`) is supported strictly for live terminal `agy` CLI sessions after send-time
@@ -46,8 +47,8 @@ use panoptes_dash_core::provider_support::run_blocking;
 use panoptes_dash_core::terminal::SanitizedMessage;
 use panoptes_dash_protocol::{
     ModelOption, PROTOCOL_VERSION, ProviderManifest, ProviderQuota, RestartSessionResult,
-    ResumeSessionResult, SendMessageResult, SessionConversation, SessionLink, SessionSnapshot,
-    SetModelResult, StartSessionParams, StartSessionResult,
+    ResumeSessionResult, SendMessageResult, SessionConversation, SessionEndpoint, SessionLink,
+    SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
 };
 use state::{AntigravityEnv, AntigravityState};
 use std::path::PathBuf;
@@ -148,6 +149,7 @@ impl AgentAdapter for AntigravityAdapter {
         &self,
         session: &SessionSnapshot,
         message: &SanitizedMessage,
+        _from: Option<&SessionEndpoint>,
     ) -> AdapterResult<SendMessageResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();

@@ -291,7 +291,7 @@ impl AntigravityState {
         let kept = deduplicate_snapshots(candidates);
         let mut child_counts: HashMap<String, usize> = HashMap::new();
         for ranked in &kept {
-            if let Some(parent_id) = &ranked.activity.parent_session_id {
+            if let Some(parent_id) = &ranked.parent_session_id {
                 *child_counts.entry(parent_id.clone()).or_insert(0) += 1;
             }
         }

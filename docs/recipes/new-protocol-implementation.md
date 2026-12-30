@@ -133,8 +133,8 @@ use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::SendError;
 use panoptes_dash_core::terminal::SanitizedMessage;
 use panoptes_dash_protocol::{
-    PROTOCOL_VERSION, ProviderManifest, SendMessageResult, SessionConversation, SessionLink,
-    SessionSnapshot,
+    PROTOCOL_VERSION, ProviderManifest, SendMessageResult, SessionConversation, SessionEndpoint,
+    SessionLink, SessionSnapshot,
 };
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -265,6 +265,7 @@ impl AgentAdapter for MyAgentAdapter {
         &self,
         _session: &SessionSnapshot,
         _message: &SanitizedMessage,
+        _from: Option<&SessionEndpoint>,
     ) -> AdapterResult<SendMessageResult> {
         Err(SendError::Unsupported {
             agent_id: AGENT_ID.to_string(),

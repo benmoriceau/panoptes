@@ -8,10 +8,12 @@
 
 use super::screen::{DEFAULT_COLS, DEFAULT_ROWS, Screen};
 use rustix::fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -42,6 +44,7 @@ pub struct PtySession {
     screen: Arc<Mutex<Screen>>,
     stop_reader: Arc<AtomicBool>,
     reader: Option<JoinHandle<()>>,
+    log_file: Option<PathBuf>,
 }
 
 impl PtySession {
@@ -53,11 +56,16 @@ impl PtySession {
     /// Spawns `cmd` attached to a fresh PTY of size `cols` × `rows`.
     pub fn spawn_with_size(mut cmd: Command, cols: usize, rows: usize) -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
+        fcntl_setfd(&master, FdFlags::CLOEXEC).expect("set CLOEXEC on master");
         grantpt(&master).expect("grantpt");
         unlockpt(&master).expect("unlockpt");
         let slave_name = ptsname(&master, Vec::new()).expect("ptsname");
-        let slave = rustix::fs::open(&slave_name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty())
-            .expect("open PTY slave");
+        let slave = rustix::fs::open(
+            &slave_name,
+            OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .expect("open PTY slave");
 
         let winsize = Winsize {
             ws_row: u16::try_from(rows).expect("rows fit in u16"),
@@ -97,6 +105,28 @@ impl PtySession {
             screen,
             stop_reader,
             reader: Some(reader),
+            log_file: None,
+        }
+    }
+
+    /// Attaches a log file whose contents are appended to timeout panic dumps.
+    pub fn with_log_file(mut self, path: PathBuf) -> Self {
+        self.log_file = Some(path);
+        self
+    }
+
+    fn format_log_dump(&self) -> String {
+        let Some(path) = &self.log_file else {
+            return String::new();
+        };
+        match fs::read_to_string(path) {
+            Ok(contents) if !contents.is_empty() => {
+                format!(
+                    "\n--- LOG ({}) ---\n{contents}\n--- END LOG ---",
+                    path.display()
+                )
+            }
+            _ => String::new(),
         }
     }
 
@@ -170,8 +200,9 @@ impl PtySession {
                 return;
             }
             if Instant::now() >= deadline {
+                let log_dump = self.format_log_dump();
                 panic!(
-                    "timed out after {timeout:?} waiting for {description}\n--- SCREEN ---\n{text}\n--- END SCREEN ---"
+                    "timed out after {timeout:?} waiting for {description}\n--- SCREEN ---\n{text}\n--- END SCREEN ---{log_dump}"
                 );
             }
             thread::sleep(Duration::from_millis(25));
@@ -225,8 +256,9 @@ impl PtySession {
                 let _ = child.wait();
                 self.child = None;
                 let screen = self.screen_text();
+                let log_dump = self.format_log_dump();
                 panic!(
-                    "timed out waiting for panoptes to exit after {timeout:?}\n--- SCREEN ---\n{screen}\n--- END SCREEN ---"
+                    "timed out waiting for panoptes to exit after {timeout:?}\n--- SCREEN ---\n{screen}\n--- END SCREEN ---{log_dump}"
                 );
             }
             thread::sleep(Duration::from_millis(20));

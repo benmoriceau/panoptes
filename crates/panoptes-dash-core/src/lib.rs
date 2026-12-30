@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod clock;
 pub mod engine;
 pub mod error;
+pub mod peer_links;
 pub mod plugin_host;
 pub mod provider_support;
 pub mod terminal;

@@ -48,9 +48,12 @@ them working together from one place.
   `waiting for input`, `idle`, `close`), title, session ID, working directory, PID and age.
   Sessions closed in the last 24 hours stay visible, and sessions that exit while you watch
   are marked `close`.
-- **The connections between agents.** Panoptes detects the messages your sessions send each
-  other and draws each connected group as a graph, with arrows and message counts. Selecting
-  a session highlights its direct peers, so a missing connection stands out.
+- **The connections between agents.** All cross-session messaging goes through the
+  `panoptes` protocol (`panoptes send --from <sender> <target> "<message>"`) rather than
+  agent-specific tools. Panoptes persists cross-agent links across Claude Code, Antigravity,
+  and plugins, draws connected groups as a graph with arrows and message counts, highlights
+  direct peers when selected, and shows `⇄ Peers:` labels even on standalone tiles whose
+  peers live on another tab.
 - **The full conversation, live.** Open any session to follow its transcript as it grows,
   including tool calls and the messages it exchanged with its peers.
 - **Context, tokens and cost.** Context window usage (`Ctx: 175.8k/1M (18%)`), total tokens
@@ -194,9 +197,12 @@ Resuming runs the agent CLI's own resume command in a new tab, pane or window of
 
 ### Exit codes
 
-`send` exits with status `1` and prints `Error: …` on stderr (nothing on stdout, even with
-`--json`) when the session is unknown, ambiguous, closed or waiting for input, the message is
-empty, or the delivery fails, including a provider answering `"ok": false`.
+`send` accepts `--from <session-id>` (or `PANOPTES_SESSION_ID`) to identify the sending
+session for cross-session peer messaging; when omitted, Panoptes checks ancestor PIDs
+automatically. Self-sends are refused. `send` exits with status `1` and prints `Error: …` on
+stderr (nothing on stdout, even with `--json`) when the session is unknown, ambiguous, closed
+or waiting for input, the message is empty, or the delivery fails, including a provider
+answering `"ok": false`.
 
 `resume` exits the same way when the session is unknown, ambiguous or still running, its
 provider cannot resume sessions (or this session, e.g. an Antigravity IDE conversation, a

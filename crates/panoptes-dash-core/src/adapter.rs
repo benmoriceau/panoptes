@@ -8,8 +8,8 @@ use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
 use panoptes_dash_protocol::{
     ModelOption, ProviderManifest, ProviderQuota, RestartSessionResult, ResumeSessionResult,
-    SendMessageResult, SessionConversation, SessionLink, SessionSnapshot, SetModelResult,
-    SetTitleResult, StartSessionParams, StartSessionResult,
+    SendMessageResult, SessionConversation, SessionEndpoint, SessionLink, SessionSnapshot,
+    SetModelResult, SetTitleResult, StartSessionParams, StartSessionResult,
 };
 
 pub use crate::error::{AdapterError, AdapterResult};
@@ -86,6 +86,7 @@ pub trait AgentAdapter: Send + Sync {
         &self,
         _session: &SessionSnapshot,
         _message: &SanitizedMessage,
+        _from: Option<&SessionEndpoint>,
     ) -> AdapterResult<SendMessageResult> {
         Err(SendError::Unsupported {
             agent_id: self.manifest().agent_id,
@@ -306,6 +307,7 @@ mod tests {
             .send_message(
                 &crate::test_support::session("mini", "sess-99").build(),
                 &message,
+                None,
             )
             .await
             .unwrap_err();

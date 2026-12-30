@@ -1,12 +1,15 @@
 //! The conversation shown in a session's detail view, folded from its transcript.
 
 use super::line::{Block, Content, EventKind, RawMessage, ToolUse, TranscriptLine, text_of};
-use super::peers::{BodyHash, CrossSessionMessage};
+use crate::panoptes_peers::BodyHash;
 use panoptes_dash_core::provider_support::jsonl::LineSink;
 use panoptes_dash_core::provider_support::text::{
     extract_xml_tag, normalize_whitespace, truncate_chars,
 };
-use panoptes_dash_protocol::{ConversationMessage, MessageRole};
+use panoptes_dash_protocol::peer::{
+    parse_panoptes_send_command, parse_peer_message, short_endpoint_label,
+};
+use panoptes_dash_protocol::{ConversationMessage, MessageRole, SessionEndpoint};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -33,8 +36,8 @@ pub(super) struct ConversationState {
     /// Id of the assistant message the last assistant text belongs to; consecutive text
     /// blocks of the same message are merged into one entry.
     last_assistant_msg_id: Option<String>,
-    /// Bodies of peer deliveries already shown (they can appear twice in a transcript).
-    seen_peer_messages: HashSet<BodyHash>,
+    /// Bodies of panoptes peer deliveries already shown, keyed by sender and body hash.
+    seen_peer_messages: HashSet<(SessionEndpoint, BodyHash)>,
     pub messages: Vec<ConversationMessage>,
 }
 
@@ -47,8 +50,7 @@ impl LineSink for ConversationState {
         !raw.is_empty()
             && (raw.contains("\"user\"")
                 || raw.contains("\"assistant\"")
-                || raw.contains("\"system\"")
-                || raw.contains("\"queue-operation\""))
+                || raw.contains("\"system\""))
     }
 
     fn parse(raw: &str) -> Option<Self::Line> {
@@ -57,18 +59,11 @@ impl LineSink for ConversationState {
 
     fn apply(&mut self, line: TranscriptLine) {
         // Subagent (sidechain) traffic is not part of the main conversation.
-        if line.is_sidechain() {
+        if line.is_sidechain() || line.is_meta() {
             return;
         }
         let ts_ms = line.timestamp_ms();
         match line.kind() {
-            EventKind::QueueOperation => self.push_peer_delivery(line.content.as_ref(), ts_ms),
-            // Meta lines are hidden, except a peer delivery injected as a meta user line.
-            EventKind::User if line.is_meta() => {
-                let content = line.message.as_ref().and_then(|m| m.content.as_ref());
-                self.push_peer_delivery(content, ts_ms);
-            }
-            _ if line.is_meta() => {}
             EventKind::User => self.apply_user(line.message.as_ref(), ts_ms),
             EventKind::Assistant => self.apply_assistant(line.message.as_ref(), ts_ms),
             EventKind::LocalCommand => {
@@ -106,21 +101,18 @@ impl ConversationState {
         });
     }
 
-    fn push_peer_delivery(&mut self, content: Option<&Value>, ts_ms: Option<u64>) {
-        if let Some(raw) = text_of(content) {
-            self.try_push_peer_delivery(&raw, ts_ms);
-        }
-    }
-
-    /// Shows the cross-session message in `raw`, once per body. Returns whether `raw` was a
-    /// peer delivery (even an already shown one), so it is not also shown as user text.
+    /// Shows a panoptes peer delivery envelope in `raw`, once per `(sender, body)`.
+    /// Returns whether `raw` was a panoptes peer delivery (so it is not also shown as user text).
     fn try_push_peer_delivery(&mut self, raw: &str, ts_ms: Option<u64>) -> bool {
-        let Some(message) = CrossSessionMessage::parse(raw) else {
+        let Some(envelope) = parse_peer_message(raw) else {
             return false;
         };
-        if self.seen_peer_messages.insert(BodyHash::of(&message.body)) {
-            let label = format!("from {}", message.sender_label());
-            self.push(MessageRole::Peer, message.body, ts_ms, Some(label));
+        if self
+            .seen_peer_messages
+            .insert((envelope.from.clone(), BodyHash::of(&envelope.body)))
+        {
+            let label = format!("from {}", short_endpoint_label(&envelope.from.session_id));
+            self.push(MessageRole::Peer, envelope.body, ts_ms, Some(label));
         }
         true
     }
@@ -230,20 +222,17 @@ impl ConversationState {
         self.push(MessageRole::Assistant, trimmed.to_string(), ts_ms, None);
     }
 
-    /// Shows a tool call; `SendMessage` calls are shown as outgoing peer messages.
+    /// Shows a tool call; `Bash` calls invoking `panoptes send` are shown as outgoing peer
+    /// messages. Claude-native `SendMessage` calls render as ordinary tool calls.
     fn push_tool_use(&mut self, tool_use: &ToolUse<'_>, ts_ms: Option<u64>) {
         self.last_assistant_msg_id = None;
         let name = tool_use.name.unwrap_or("Tool");
-        if name == "SendMessage"
-            && let Some(input) = tool_use.input
+        if name == "Bash"
+            && let Some(command) = tool_use.input_str("command")
+            && let Some(call) = parse_panoptes_send_command(command)
         {
-            let to = tool_use.input_str("to").unwrap_or("peer");
-            self.push(
-                MessageRole::Peer,
-                outgoing_peer_text(input),
-                ts_ms,
-                Some(format!("to {to}")),
-            );
+            let label = format!("to {}", short_endpoint_label(&call.target));
+            self.push(MessageRole::Peer, call.message, ts_ms, Some(label));
             return;
         }
         let summary = tool_use.input.map(summarize_tool_input).unwrap_or_default();
@@ -286,23 +275,6 @@ fn local_command_messages(raw: &str, ts_ms: Option<u64>) -> Vec<ConversationMess
         messages.push(message(MessageRole::System, stderr, Some("stderr")));
     }
     messages
-}
-
-/// Text of an outgoing `SendMessage`: summary and body, whichever are present.
-fn outgoing_peer_text(input: &Value) -> String {
-    let field = |key: &str| {
-        input
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    };
-    match (field("summary"), field("message")) {
-        (Some(summary), Some(body)) => format!("{summary}\n\n{body}"),
-        (Some(summary), None) => summary.to_string(),
-        (None, Some(body)) => body.to_string(),
-        (None, None) => summarize_tool_input(input),
-    }
 }
 
 /// One-line description of a tool call: its most descriptive input field, else the whole
@@ -376,9 +348,8 @@ mod tests {
             [
                 (MessageRole::User, "Real array prompt", None),
                 (MessageRole::Assistant, "Part one.\n\nPart two.", None),
-                (MessageRole::Peer, "Only summary", Some("to p1")),
                 (MessageRole::Peer, "Only body", Some("to p2")),
-                (MessageRole::Peer, "{\"to\":\"p3\"}", Some("to p3")),
+                (MessageRole::Tool, "{\"to\":\"p3\"}", Some("SendMessage")),
                 (MessageRole::User, "/run --fast", None),
                 (MessageRole::System, "warn line", Some("stderr")),
                 (MessageRole::System, "Conversation compacted", None),
@@ -427,22 +398,31 @@ mod tests {
     }
 
     #[test]
-    fn peer_delivery_is_shown_once_with_its_sender() {
-        let delivery = concat!(
-            "<cross-session-message from=\"uds:/s.sock\" from-name=\"snake\">",
-            "\nhi\n</cross-session-message>"
-        );
+    fn peer_delivery_is_shown_once_with_its_panoptes_sender() {
+        let delivery = "[Panoptes Peer from antigravity/snake-12345678]\nhi\n";
         let user_message = json!({"role": "user", "content": delivery});
+        let legacy_xml =
+            "<cross-session-message from-name=\"snake\">legacy</cross-session-message>";
         let messages = conversation(&[
-            json!({"type": "queue-operation", "content": delivery}),
+            json!({"type": "queue-operation", "content": legacy_xml}),
             json!({"type": "user", "isMeta": true, "message": user_message}),
+            json!({"type": "user", "message": user_message}),
             json!({"type": "user", "message": user_message}),
         ]);
         assert_eq!(messages.len(), 1);
         assert_eq!(
             summary(&messages[0]),
-            (MessageRole::Peer, "hi", Some("from snake"))
+            (MessageRole::Peer, "hi", Some("from snake-12"))
         );
+    }
+
+    #[test]
+    fn native_send_message_renders_as_ordinary_tool_call() {
+        let messages = conversation(&[json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "SendMessage", "input": {"to": "peer", "message": "hi"}}
+        ]}})]);
+        assert_eq!(messages[0].role, MessageRole::Tool);
+        assert_eq!(messages[0].label.as_deref(), Some("SendMessage"));
     }
 
     #[test]
@@ -481,7 +461,7 @@ mod tests {
 
     #[rstest]
     #[case::user(r#"{"type":"user"}"#, true)]
-    #[case::queue(r#"{"type":"queue-operation"}"#, true)]
+    #[case::queue(r#"{"type":"queue-operation"}"#, false)]
     #[case::snapshot(r#"{"type":"file-history-snapshot"}"#, false)]
     #[case::empty("", false)]
     fn prefilters_lines_that_cannot_produce_messages(#[case] raw: &str, #[case] expected: bool) {

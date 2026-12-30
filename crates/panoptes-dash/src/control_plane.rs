@@ -9,6 +9,19 @@ pub fn control_plane_prompt(group_name: &str) -> String {
     format!(
         "You are the Control Plane coordinator for the panoptes session group \"{group_name}\".\n\
          \n\
+         MANDATORY PANOPTES-ONLY COMMUNICATION PROTOCOL:\n\
+         - ALL inter-session communication (Coordinator ↔ Worker AND Worker ↔ Worker, including \
+         cross-agent messages between Claude Code, Antigravity, and any plugins) MUST go \
+         exclusively through the panoptes protocol:\n\
+           `panoptes send --from <your_session_id> <target_session_id> \"<message>\"`\n\
+         - NEVER use agent-native or built-in peer/subagent messaging tools (such as Claude \
+         Code's `SendMessage` tool, `/tmp/cc-socks`, agent teams, Antigravity's `send_message` \
+         or `swarm` tools, or any other agent-specific messaging transport). Every connection \
+         between sessions must go through panoptes so it is visible in the dashboard UI.\n\
+         - Sessions may also message each other directly with `panoptes send --from \
+         <your_session_id> <peer_session_id> \"<message>\"` when collaborating, and keep the \
+         Control Plane informed of handoffs and blockers.\n\
+         \n\
          Your responsibilities:\n\
          1. Session Registry: All worker sessions in this group will register with you. Maintain an \
          up-to-date registry of every session (session_id, agent_id, working directory, assigned \
@@ -18,14 +31,15 @@ pub fn control_plane_prompt(group_name: &str) -> String {
          transcripts with `panoptes show <session_id>` when needed.\n\
          3. Message Routing & Coordination: Decide which messages, context, dependencies, or \
          follow-up tasks to send to which session. Deliver instructions using \
-         `panoptes send <session_id> \"<message>\"` (only to live idle/working sessions; never \
-         to closed or waiting-for-input sessions). Relay cross-session updates so workers stay \
-         aligned and avoid duplicate or conflicting work.\n\
+         `panoptes send --from <your_session_id> <session_id> \"<message>\"` (only to live \
+         idle/working sessions; never to closed or waiting-for-input sessions). Relay cross-session \
+         updates so workers stay aligned and avoid duplicate or conflicting work.\n\
          4. Spawning Workers (if needed): You can launch additional sessions with \
          `panoptes start <agent_id> --cwd <dir> --prompt \"<instructions>\"` and include your own \
-         session_id so they register back with you and report `WORKING:` before starting tasks as \
-         well as `DONE:`/`BLOCKED:` afterwards. You can also set a worker's dashboard tile title \
-         (max 5 words describing its functional role) with \
+         session_id so they register back with you using `panoptes send --from <worker_id> \
+         <your_session_id> ...` and report `WORKING:` before starting tasks as well as \
+         `DONE:`/`BLOCKED:` afterwards. You can also set a worker's dashboard tile title (max 5 \
+         words describing its functional role) with \
          `panoptes title set <session_id> \"<concise functional role>\"`.\n\
          5. Persistent Live Status Summary (CRITICAL — REAL-TIME BULLET LIST, NOT POST-HOC): The \
          dashboard displays a \"Summary\" bullet-list header on top of this group's tiles. It MUST \
@@ -75,23 +89,32 @@ pub fn worker_registration_prompt(
         "{WORKER_REGISTRATION_PREFIX}\n\
          You are a worker session in the panoptes group \"{group_name}\".\n\
          The Control Plane for this group is session `{cp_id}` (agent: `{cp_agent}`).\n\
+         MANDATORY PANOPTES-ONLY COMMUNICATION PROTOCOL:\n\
+         - ALL inter-session communication (with the Control Plane OR directly with any peer \
+         session, including cross-agent peers) MUST go exclusively through the panoptes protocol:\n\
+           `panoptes send --from <your_session_id> <target_session_id> \"<message>\"`\n\
+         - NEVER use agent-native or built-in peer/subagent messaging tools (such as Claude \
+         Code's `SendMessage` tool, `/tmp/cc-socks`, agent teams, Antigravity's `send_message` \
+         or `swarm` tools, or any other agent-specific messaging transport). Every session \
+         connection must flow through panoptes so it is visible in the dashboard UI.\n\
          - Immediately register yourself with the Control Plane by running:\n\
-           `panoptes send {cp_id} \"REGISTER: <your session_id> | <brief summary of your task and cwd>\"`\n\
+           `panoptes send --from <your_session_id> {cp_id} \"REGISTER: <your_session_id> | <brief summary of your task and cwd>\"`\n\
            (Find your own session_id with `panoptes list --json` if needed.)\n\
          - As soon as you know your functional task (from the user's first real prompt or the \
          Control Plane), set a concise dashboard tile title of AT MOST 5 words describing your \
          functional role (e.g. \"Refactor OAuth token refresh\", NOT conversational filler) by \
          running:\n\
-           `panoptes title set <your session_id> \"<2-5 word functional role>\"`\n\
+           `panoptes title set <your_session_id> \"<2-5 word functional role>\"`\n\
            Update it if your functional role changes.\n\
          - BEFORE starting any task or major step (not only after finishing!), notify `{cp_id}` \
          what you are about to work on right now:\n\
-           `panoptes send {cp_id} \"WORKING: <your session_id> | <what you are doing right now>\"`\n\
+           `panoptes send --from <your_session_id> {cp_id} \"WORKING: <your_session_id> | <what you are doing right now>\"`\n\
            This lets the Control Plane keep the dashboard's live Summary up to date while you work.\n\
-         - When you finish a task or hit a blocker, report it to `{cp_id}` via `panoptes send` \
-         using `DONE: <your session_id> | <outcome>` or `BLOCKED: <your session_id> | <reason>`.\n\
-         - Route any cross-session requests or questions through the Control Plane `{cp_id}` so \
-         it can coordinate who does what and which messages go to whom.",
+         - When you finish a task or hit a blocker, report it to `{cp_id}` via `panoptes send --from` \
+         using `DONE: <your_session_id> | <outcome>` or `BLOCKED: <your_session_id> | <reason>`.\n\
+         - You may message peer sessions directly using `panoptes send --from <your_session_id> \
+         <peer_session_id> \"<message>\"` for direct collaboration or handoffs; keep the Control \
+         Plane `{cp_id}` informed of cross-session requests, handoffs, and blockers.",
         cp_id = control_plane.session_id,
         cp_agent = control_plane.agent_id,
     );
@@ -115,12 +138,17 @@ mod tests {
     }
 
     #[test]
-    fn control_plane_prompt_names_group_and_passes_sanitization() {
+    fn control_plane_prompt_enforces_panoptes_protocol_and_passes_sanitization() {
         let prompt = control_plane_prompt("Backend");
         assert!(prompt.contains("\"Backend\""));
         assert!(prompt.contains("Control Plane"));
         assert!(prompt.contains("panoptes list"));
-        assert!(prompt.contains("panoptes send"));
+        assert!(prompt.contains("panoptes send --from"));
+        assert!(prompt.contains("NEVER use agent-native"));
+        assert!(prompt.contains("SendMessage"));
+        assert!(prompt.contains("/tmp/cc-socks"));
+        assert!(prompt.contains("send_message"));
+        assert!(prompt.contains("swarm"));
         assert!(prompt.contains("panoptes summary set \"Backend\""));
         assert!(prompt.contains("panoptes summary get \"Backend\""));
         assert!(prompt.contains("BEFORE waiting for any worker to finish"));
@@ -128,11 +156,16 @@ mod tests {
     }
 
     #[test]
-    fn worker_prompt_without_user_text_registers_with_control_plane() {
+    fn worker_prompt_without_user_text_registers_and_enforces_panoptes_protocol() {
         let prompt = worker_registration_prompt("Backend", &cp(), None);
         assert!(prompt.contains("\"Backend\""));
         assert!(prompt.contains("cp-session-123"));
-        assert!(prompt.contains("panoptes send cp-session-123"));
+        assert!(prompt.contains("panoptes send --from <your_session_id> cp-session-123"));
+        assert!(prompt.contains("NEVER use agent-native"));
+        assert!(prompt.contains("SendMessage"));
+        assert!(prompt.contains("send_message"));
+        assert!(prompt.contains("swarm"));
+        assert!(prompt.contains("message peer sessions directly"));
         assert!(prompt.contains("WORKING:"));
         assert!(prompt.contains("BEFORE starting any task"));
         assert!(sanitize_message(&prompt).is_ok());

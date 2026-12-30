@@ -300,6 +300,16 @@ fn setup_antigravity_fixture() -> (TempDir, PathBuf, KillOnDrop) {
                 "content": "Running checks now.",
                 "tool_calls": [{ "name": "read_file", "args": { "Path": "\"/tmp/fixture/ide/README.md\"" } }]
             }),
+            json!({
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": now_rfc,
+                "tool_calls": [{
+                    "name": "run_command",
+                    "args": { "CommandLine": "\"panoptes send --from agy-ide-live-1111 agy-sub-3333 \\\"Check subagent output\\\"\"" }
+                }]
+            }),
         ],
     );
     write_transcript(
