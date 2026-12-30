@@ -12,7 +12,8 @@
 //!
 //! Layers wider than the available columns are wrapped onto extra rows.
 
-use super::edges::{EdgeInfo, degree};
+use super::edges::{EdgeInfo, degrees};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 
 /// Layers of member indices, top to bottom.
@@ -20,27 +21,24 @@ pub(super) fn assign_layers(n: usize, edges: &[EdgeInfo], max_cols: usize) -> Ve
     if n == 2 && max_cols >= 2 {
         return vec![vec![0, 1]];
     }
-    let max_degree = (0..n).map(|i| degree(edges, i)).max().unwrap_or(0);
+    let degrees = degrees(n, edges);
+    let max_degree = degrees.iter().copied().max().unwrap_or(0);
     let is_simple_path = edges.len() == n.saturating_sub(1) && max_degree <= 2 && n <= max_cols;
     if is_simple_path {
         return vec![order_path(n, edges)];
     }
 
-    let hub = pick_hub(n, edges);
+    let hub = pick_hub(&degrees);
     let dist = bfs_distances(n, edges, hub);
     // Members unreachable from the hub go on a final row.
     let ranks: Vec<usize> = dist.into_iter().map(|d| d.unwrap_or(n)).collect();
-    split_oversized_layers(group_by_rank(&ranks), max_cols, edges)
+    split_oversized_layers(group_by_rank(&ranks), max_cols, &degrees)
 }
 
 /// Highest degree, tie-breaking on lowest member index (oldest/parent first).
-fn pick_hub(n: usize, edges: &[EdgeInfo]) -> usize {
-    (0..n)
-        .max_by(|&a, &b| {
-            degree(edges, a)
-                .cmp(&degree(edges, b))
-                .then_with(|| b.cmp(&a))
-        })
+fn pick_hub(degrees: &[usize]) -> usize {
+    (0..degrees.len())
+        .max_by_key(|&node| (degrees[node], Reverse(node)))
         .unwrap_or(0)
 }
 
@@ -104,16 +102,12 @@ fn group_by_rank(ranks: &[usize]) -> Vec<Vec<usize>> {
 fn split_oversized_layers(
     raw_layers: Vec<Vec<usize>>,
     max_cols: usize,
-    edges: &[EdgeInfo],
+    degrees: &[usize],
 ) -> Vec<Vec<usize>> {
     let mut out = Vec::new();
     for mut layer in raw_layers {
         if layer.len() >= 3 && layer.len() > max_cols {
-            layer.sort_by(|&a, &b| {
-                degree(edges, b)
-                    .cmp(&degree(edges, a))
-                    .then_with(|| a.cmp(&b))
-            });
+            layer.sort_by_key(|&node| (Reverse(degrees[node]), node));
         }
         out.extend(layer.chunks(max_cols.max(1)).map(<[usize]>::to_vec));
     }

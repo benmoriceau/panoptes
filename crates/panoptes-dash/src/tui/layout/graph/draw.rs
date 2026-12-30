@@ -1,14 +1,15 @@
-//! Phase 5: draw every edge onto the wire canvas, highlighted edges last so they stay on top.
+//! Draws the edges of a cluster onto the wire canvas, highlighted edges last so they stay on top.
 
 use super::edges::EdgeInfo;
 use super::placement::Grid;
 use super::ports::Ports;
 use super::routing::RouteKind;
-use super::to_u16;
 use super::tracks::{TrackId, TrackPlan};
 use super::wire_canvas::WireCanvas;
+use super::{WireCell, to_u16};
 use ratatui::layout::Rect;
 use std::collections::HashMap;
+use std::ops::Range;
 
 const ARROW_LEFT: char = '◄';
 const ARROW_RIGHT: char = '►';
@@ -16,14 +17,18 @@ const ARROW_UP: char = '▲';
 const ARROW_DOWN: char = '▼';
 
 /// Everything needed to draw the edges of one cluster.
-pub(super) struct EdgeRouter<'a> {
-    pub edges: &'a [EdgeInfo],
-    pub routes: &'a [RouteKind],
-    pub grid: &'a Grid,
-    pub tiles: &'a [Rect],
-    pub tracks: &'a TrackPlan,
-    pub track_rows: &'a HashMap<TrackId, u16>,
-    pub ports: &'a Ports,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Wiring {
+    /// Size of the inside of the cluster box.
+    pub width: u16,
+    pub height: u16,
+    pub edges: Vec<EdgeInfo>,
+    pub routes: Vec<RouteKind>,
+    pub grid: Grid,
+    pub tiles: Vec<Rect>,
+    pub tracks: TrackPlan,
+    pub track_rows: HashMap<TrackId, u16>,
+    pub ports: Ports,
 }
 
 /// A vertical route between an upper and a lower tile, by port column and border row.
@@ -37,17 +42,25 @@ struct VerticalEnds {
     upper_is_source: bool,
 }
 
-impl EdgeRouter<'_> {
-    /// Draws all edges: plain ones first, highlighted ones over them.
-    pub(super) fn draw_all(&self, canvas: &mut WireCanvas<'_>) {
-        let mut order: Vec<usize> = (0..self.edges.len()).collect();
-        order.sort_by_key(|&idx| self.edges[idx].highlighted);
-        for edge_idx in order {
-            self.draw(canvas, edge_idx);
+impl Wiring {
+    /// The cells of `rows`, keyed by `(x, y)`: plain edges first, highlighted ones over them.
+    ///
+    /// What a cell holds depends on nothing outside its row, so the rows of a window come out the
+    /// same as when everything is drawn.
+    pub(super) fn cells(&self, rows: Range<u16>) -> HashMap<(u16, u16), WireCell> {
+        let rows = rows.start..rows.end.min(self.height);
+        let mut canvas = WireCanvas::new(self.width, rows, &self.tiles);
+        for highlighted in [false, true] {
+            for (edge_idx, edge) in self.edges.iter().enumerate() {
+                if edge.highlighted == highlighted {
+                    self.draw(&mut canvas, edge_idx);
+                }
+            }
         }
+        canvas.into_cells()
     }
 
-    fn draw(&self, canvas: &mut WireCanvas<'_>, edge_idx: usize) {
+    fn draw(&self, canvas: &mut WireCanvas, edge_idx: usize) {
         match self.routes[edge_idx] {
             RouteKind::SameRowAdjacent => self.draw_side_by_side(canvas, edge_idx),
             RouteKind::SameRowUturn => self.draw_u_turn(canvas, edge_idx),
@@ -57,7 +70,7 @@ impl EdgeRouter<'_> {
     }
 
     /// `[a] ◄────► [b]` with a `<n>msg` label underneath.
-    fn draw_side_by_side(&self, canvas: &mut WireCanvas<'_>, edge_idx: usize) {
+    fn draw_side_by_side(&self, canvas: &mut WireCanvas, edge_idx: usize) {
         let e = &self.edges[edge_idx];
         let hl = e.highlighted;
         let (left, right) = if self.grid.col[e.u] < self.grid.col[e.v] {
@@ -85,7 +98,7 @@ impl EdgeRouter<'_> {
     }
 
     /// Down from both tiles, joined along a track in the gap below; arrow into the target.
-    fn draw_u_turn(&self, canvas: &mut WireCanvas<'_>, edge_idx: usize) {
+    fn draw_u_turn(&self, canvas: &mut WireCanvas, edge_idx: usize) {
         let e = &self.edges[edge_idx];
         let hl = e.highlighted;
         let Some(y_track) = self.track_row(self.tracks.edge(edge_idx).first.as_ref()) else {
@@ -109,7 +122,7 @@ impl EdgeRouter<'_> {
     }
 
     /// Down, across one track, down into the lower tile.
-    fn draw_adjacent_layers(&self, canvas: &mut WireCanvas<'_>, edge_idx: usize) {
+    fn draw_adjacent_layers(&self, canvas: &mut WireCanvas, edge_idx: usize) {
         let e = &self.edges[edge_idx];
         let hl = e.highlighted;
         let Some(y_track) = self.track_row(self.tracks.edge(edge_idx).first.as_ref()) else {
@@ -132,7 +145,7 @@ impl EdgeRouter<'_> {
 
     /// Down, across the upper gap to the corridor, down the corridor, across the lower gap,
     /// down into the lower tile.
-    fn draw_skip_layers(&self, canvas: &mut WireCanvas<'_>, edge_idx: usize, x_corr: u16) {
+    fn draw_skip_layers(&self, canvas: &mut WireCanvas, edge_idx: usize, x_corr: u16) {
         let e = &self.edges[edge_idx];
         let hl = e.highlighted;
         let tracks = self.tracks.edge(edge_idx);
@@ -183,7 +196,7 @@ impl EdgeRouter<'_> {
 
 /// `▼` into the lower tile if the message flows down, `▲` into the upper tile if it flows up;
 /// both for bidirectional edges.
-fn draw_vertical_arrows(canvas: &mut WireCanvas<'_>, e: &EdgeInfo, ends: &VerticalEnds) {
+fn draw_vertical_arrows(canvas: &mut WireCanvas, e: &EdgeInfo, ends: &VerticalEnds) {
     if e.bidirectional || ends.upper_is_source {
         canvas.set_arrow(ends.lower_x, ends.lower_y, ARROW_DOWN, e.highlighted);
     }
@@ -193,7 +206,7 @@ fn draw_vertical_arrows(canvas: &mut WireCanvas<'_>, e: &EdgeInfo, ends: &Vertic
 }
 
 /// The label just right of column `x`, else just left of it, else nowhere.
-fn label_beside(canvas: &mut WireCanvas<'_>, x: u16, y: u16, label: &str, highlighted: bool) {
+fn label_beside(canvas: &mut WireCanvas, x: u16, y: u16, label: &str, highlighted: bool) {
     if !canvas.draw_label_if_free(x.saturating_add(1), y, label, highlighted) {
         let left = x.saturating_sub(to_u16(label.len()));
         canvas.draw_label_if_free(left, y, label, highlighted);

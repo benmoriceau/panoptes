@@ -6,7 +6,7 @@
 use super::edges::EdgeInfo;
 use super::placement::{Grid, Rows};
 use super::{GRAPH_TILE_HEIGHT, to_u16};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What a track inside one gap is reserved for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -33,7 +33,7 @@ pub(super) struct EdgeTracks {
 }
 
 /// Every gap's tracks, top to bottom, and the tracks each edge uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct TrackPlan {
     gaps: Vec<Vec<TrackKey>>,
     edges: Vec<EdgeTracks>,
@@ -46,6 +46,8 @@ impl TrackPlan {
             gaps: vec![Vec::new(); num_layers],
             edges: vec![EdgeTracks::default(); edges.len()],
         };
+        // Members whose trunk already has a track.
+        let mut trunks = HashSet::new();
         for (edge_idx, e) in edges.iter().enumerate() {
             let (la, lb) = (grid.layer[e.u], grid.layer[e.v]);
             if la == lb {
@@ -58,7 +60,7 @@ impl TrackPlan {
             let (lu, lv) = (grid.layer[upper], grid.layer[lower]);
             if lv == lu + 1 {
                 let key = TrackKey::FanOut { upper_node: upper };
-                if !plan.gaps[lu].contains(&key) {
+                if trunks.insert(upper) {
                     plan.gaps[lu].push(key.clone());
                 }
                 plan.edges[edge_idx].first = Some(TrackId { gap: lu, key });

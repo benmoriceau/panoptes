@@ -4,6 +4,7 @@ use super::*;
 use crate::test_support::{endpoint, link, session};
 use panoptes_dash_protocol::{LinkDirection, SessionLink, SessionStatus};
 use proptest::prelude::*;
+use std::time::{Duration, Instant};
 
 const DIRECTED: LinkDirection = LinkDirection::SourceToTarget;
 const BOTH: LinkDirection = LinkDirection::Bidirectional;
@@ -42,12 +43,17 @@ fn layout(
     )
 }
 
+/// All the wiring of `layout`.
+fn wires(layout: &ClusterLayout) -> HashMap<(u16, u16), WireCell> {
+    layout.wire_cells(0..u16::MAX)
+}
+
 fn layers_of(layout: &ClusterLayout) -> Vec<usize> {
     layout.nodes.iter().map(|n| n.layer).collect()
 }
 
 fn arrows(layout: &ClusterLayout) -> Vec<char> {
-    let mut arrows: Vec<char> = layout.wire_cells.values().filter_map(|c| c.arrow).collect();
+    let mut arrows: Vec<char> = wires(layout).values().filter_map(|c| c.arrow).collect();
     arrows.sort_unstable();
     arrows
 }
@@ -57,7 +63,7 @@ fn contains(rect: Rect, x: u16, y: u16) -> bool {
 }
 
 fn assert_no_wires_on_tiles(layout: &ClusterLayout) {
-    for &(x, y) in layout.wire_cells.keys() {
+    for &(x, y) in wires(layout).keys() {
         for node in &layout.nodes {
             assert!(
                 !contains(node.rect, x, y),
@@ -89,7 +95,7 @@ fn self_loops_and_outside_links_draw_nothing() {
     let links = vec![link("a", "a", BOTH, 1), link("a", "outside", DIRECTED, 1)];
     let result = layout(&["a", "b", "c"], links, None, 160);
     assert_eq!(result.nodes.len(), 3);
-    assert!(result.wire_cells.is_empty());
+    assert!(wires(&result).is_empty());
 }
 
 // --- shapes ---
@@ -150,9 +156,9 @@ fn short_bidirectional_path_is_one_row_in_order() {
 fn edges_touching_the_selection_are_highlighted() {
     let links = vec![link("a", "b", BOTH, 1), link("b", "c", BOTH, 2)];
     let selected = layout(&["a", "b", "c"], links.clone(), Some(0), 160);
-    assert!(selected.wire_cells.values().any(|c| c.highlighted));
+    assert!(wires(&selected).values().any(|c| c.highlighted));
     let unselected = layout(&["a", "b", "c"], links, None, 160);
-    assert!(unselected.wire_cells.values().all(|c| !c.highlighted));
+    assert!(wires(&unselected).values().all(|c| !c.highlighted));
 }
 
 #[test]
@@ -224,8 +230,7 @@ fn same_row_u_turn_adds_a_gap_below_the_last_layer() {
     let last_row_bottom = result.nodes[1].rect.bottom();
     assert!(result.inner_height > last_row_bottom + 1);
     assert!(
-        result
-            .wire_cells
+        wires(&result)
             .iter()
             .any(|(&(_, y), c)| y > last_row_bottom && c.mask != 0)
     );
@@ -239,6 +244,28 @@ fn oversized_layer_wraps_onto_extra_rows() {
     assert!(layers_of(&result).into_iter().max() >= Some(2));
 }
 
+/// Every wire of the coordinator runs past all the tiles above its worker, which must not make
+/// the time grow with the square or the cube of their number.
+#[test]
+fn a_coordinator_with_a_thousand_workers_is_laid_out_in_no_time() {
+    let ids: Vec<String> = (0..1_000).map(|i| format!("s{i}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let links = ids[1..].iter().map(|id| link(ids[0], id, BOTH, 1));
+    let started = Instant::now();
+    let result = layout(&ids, links.collect(), Some(0), 160);
+    let middle = result.inner_height / 2;
+    let screen = result.wire_cells(middle..middle + 50);
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    assert_eq!(result.nodes.len(), 1_000);
+    assert!(!screen.is_empty());
+    assert!(
+        screen
+            .keys()
+            .all(|(_, y)| (middle..middle + 50).contains(y))
+    );
+}
+
 // --- rendering ---
 
 fn cell(mask: u8, arrow: Option<char>, label_ch: Option<char>, highlighted: bool) -> WireCell {
@@ -250,15 +277,23 @@ fn cell(mask: u8, arrow: Option<char>, label_ch: Option<char>, highlighted: bool
     }
 }
 
-fn render(cells: Vec<((u16, u16), WireCell)>) -> Buffer {
-    let layout = ClusterLayout {
-        inner_height: 12,
-        nodes: Vec::new(),
-        wire_cells: cells.into_iter().collect(),
-    };
+/// `cells` drawn at `origin` of a buffer of 12 columns and 10 rows.
+fn render_at(origin: (u16, i32), cells: Vec<((u16, u16), WireCell)>) -> Buffer {
     let mut buf = Buffer::empty(Rect::new(0, 0, 12, 10));
-    layout.render_wires(&mut buf, 0, 0, Color::Magenta, Color::Blue);
+    let cells = cells.into_iter().collect();
+    draw_cells(
+        &cells,
+        &mut buf,
+        origin.0,
+        origin.1,
+        Color::Magenta,
+        Color::Blue,
+    );
     buf
+}
+
+fn render(cells: Vec<((u16, u16), WireCell)>) -> Buffer {
+    render_at((0, 0), cells)
 }
 
 #[test]
@@ -295,19 +330,15 @@ fn cells_outside_the_buffer_are_clipped() {
         ((40, 0), cell(wire_canvas::BIT_E, None, None, false)),
         ((0, 40), cell(wire_canvas::BIT_E, None, None, false)),
     ]);
-    assert!(buf.content.iter().all(|c| c.symbol() == " "));
+    assert_eq!(buf, Buffer::empty(buf.area));
 }
 
 #[test]
 fn wires_are_drawn_relative_to_the_origin() {
-    let layout = ClusterLayout {
-        inner_height: 1,
-        nodes: Vec::new(),
-        wire_cells: HashMap::from([((0, 0), cell(0, Some('▲'), None, false))]),
-    };
-    let mut buf = Buffer::empty(Rect::new(0, 0, 12, 10));
-    layout.render_wires(&mut buf, 5, 3, Color::Magenta, Color::Blue);
-    assert_eq!(buf[(5, 3)].symbol(), "▲");
+    let arrow = || vec![((0, 4), cell(0, Some('▲'), None, false))];
+    assert_eq!(render_at((5, 3), arrow())[(5, 7)].symbol(), "▲");
+    assert_eq!(render_at((5, -2), arrow())[(5, 2)].symbol(), "▲");
+    assert_eq!(render_at((5, -5), arrow()), render(Vec::new()));
 }
 
 // --- properties ---
@@ -423,12 +454,26 @@ proptest! {
     #[test]
     fn wires_stay_inside_the_box_and_off_the_tiles(s in scenario()) {
         let layout = s.layout();
-        for &(x, y) in layout.wire_cells.keys() {
+        for &(x, y) in wires(&layout).keys() {
             prop_assert!(x < s.width && y < layout.inner_height, "({x},{y}) outside");
             for node in &layout.nodes {
                 prop_assert!(!contains(node.rect, x, y), "({x},{y}) on {:?}", node.rect);
             }
         }
+    }
+
+    #[test]
+    fn some_rows_are_wired_as_they_are_among_all_rows(
+        s in scenario(),
+        first in any::<prop::sample::Index>(),
+        height in 0u16..60,
+    ) {
+        let layout = s.layout();
+        let first = u16::try_from(first.index(usize::from(layout.inner_height) + 1)).unwrap();
+        let rows = first..first + height;
+        let mut expected = wires(&layout);
+        expected.retain(|(_, y), _| rows.contains(y));
+        prop_assert_eq!(layout.wire_cells(rows), expected);
     }
 
     #[test]

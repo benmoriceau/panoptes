@@ -16,15 +16,14 @@ pub(super) struct EdgeInfo {
     pub highlighted: bool,
 }
 
-impl EdgeInfo {
-    pub(super) fn touches(&self, node: usize) -> bool {
-        self.u == node || self.v == node
+/// Number of edges touching each of the `n` members.
+pub(super) fn degrees(n: usize, edges: &[EdgeInfo]) -> Vec<usize> {
+    let mut degrees = vec![0; n];
+    for e in edges {
+        degrees[e.u] += 1;
+        degrees[e.v] += 1;
     }
-}
-
-/// Number of edges touching `node`.
-pub(super) fn degree(edges: &[EdgeInfo], node: usize) -> usize {
-    edges.iter().filter(|e| e.touches(node)).count()
+    degrees
 }
 
 /// Maps `group.links` onto member indices, dropping self-loops and links whose endpoints are
@@ -146,9 +145,9 @@ mod tests {
     }
 
     #[test]
-    fn degree_counts_both_directions() {
-        let edges = [edge(0, 1, false), edge(2, 0, true), edge(1, 2, false)];
-        assert_eq!(degree(&edges, 0), 2);
+    fn degrees_count_both_directions() {
+        let edges = [edge(0, 1, false), edge(2, 0, true)];
+        assert_eq!(degrees(4, &edges), [2, 1, 1, 0]);
     }
 
     #[test]

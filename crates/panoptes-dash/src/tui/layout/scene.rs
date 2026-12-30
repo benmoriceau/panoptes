@@ -4,7 +4,7 @@
 
 use crate::tui::layout::graph::{ClusterLayout, compute_cluster_layout};
 use crate::tui::layout::grid_rect::GridRect;
-use panoptes_dash_protocol::{DashboardState, SessionGroup, SessionSnapshot};
+use panoptes_dash_protocol::{DashboardState, SessionSnapshot};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use std::collections::{HashMap, HashSet};
 
@@ -30,12 +30,12 @@ pub enum SceneBand {
     Cluster {
         /// Index of the cluster in `DashboardState::groups` (selects its colour).
         cluster_index: usize,
-        /// The cluster.
-        group: SessionGroup,
+        /// Messages exchanged inside the cluster.
+        message_count: usize,
         /// Frame rectangle, borders included.
         rect: GridRect,
         /// Graph layout of the cluster's tiles and wires (relative to the frame's inside).
-        layout: ClusterLayout,
+        layout: Box<ClusterLayout>,
     },
     /// A row of standalone tiles: `(cell, tile rect)`.
     Row {
@@ -160,9 +160,9 @@ fn add_cluster_bands(
         scene.total_height = rect.bottom();
         scene.bands.push(SceneBand::Cluster {
             cluster_index,
-            group: group.clone(),
+            message_count: group.links.iter().map(|link| link.message_count).sum(),
             rect,
-            layout,
+            layout: Box::new(layout),
         });
     }
     clustered
@@ -207,7 +207,7 @@ mod tests {
     use crate::tui::test_support::{
         IDLE_ID, WAITING_ID, WORKING_ID, endpoint, link, sample_dashboard, sample_sessions,
     };
-    use panoptes_dash_protocol::LinkDirection;
+    use panoptes_dash_protocol::{LinkDirection, SessionGroup};
     use rstest::rstest;
 
     #[rstest]

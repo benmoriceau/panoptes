@@ -28,7 +28,7 @@ pub(super) fn max_columns(inner_width: u16) -> usize {
 }
 
 /// Layer and column of every member.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Grid {
     pub layer: Vec<usize>,
     pub col: Vec<usize>,

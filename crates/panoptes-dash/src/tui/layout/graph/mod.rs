@@ -7,8 +7,11 @@
 //! 3. [`crossing`]: layers reordered to reduce crossings;
 //! 4. [`placement`] and [`tracks`]: tile sizes and columns, wire tracks per gap, gap heights,
 //!    tile rectangles;
-//! 5. [`routing`], [`ports`] and [`draw`]: a route per edge, its ports on the tile borders,
-//!    and the wires drawn onto a [`wire_canvas`].
+//! 5. [`routing`] and [`ports`]: a route per edge and its ports on the tile borders.
+//!
+//! The wires themselves are only drawn, by [`draw`] onto a [`wire_canvas`], when a frame shows
+//! them, and only the rows that it shows: in a cluster of hundreds of sessions, a wire can run
+//! past hundreds of tiles.
 
 mod crossing;
 mod draw;
@@ -25,6 +28,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Height of every tile in the graph view, borders included.
 pub const GRAPH_TILE_HEIGHT: u16 = 8;
@@ -63,8 +67,7 @@ pub struct ClusterLayout {
     pub inner_height: u16,
     /// One entry per member, ordered by `member_idx`.
     pub nodes: Vec<NodeLayout>,
-    /// Wiring cells keyed by `(x, y)` relative to the inside of the cluster box.
-    pub wire_cells: HashMap<(u16, u16), WireCell>,
+    wiring: draw::Wiring,
 }
 
 /// Lays out the members of `group` inside a cluster box `inner_width` cells wide.
@@ -94,26 +97,15 @@ pub fn compute_cluster_layout(
     // Phase 4: geometry.
     let grid = placement::Grid::new(&layers, n);
     let columns = placement::place_columns(&layers, n, inner_width);
-    let track_plan = tracks::TrackPlan::new(&edges, &grid, layers.len());
-    let gap_heights = placement::gap_heights(&track_plan.tracks_per_gap());
+    let tracks = tracks::TrackPlan::new(&edges, &grid, layers.len());
+    let gap_heights = placement::gap_heights(&tracks.tracks_per_gap());
     let rows = placement::place_rows(&gap_heights);
     let tiles = placement::tile_rects(&grid, &columns, &rows);
 
     // Phase 5: wiring.
-    let routes = routing::classify_routes(&edges, &grid, &tiles, inner_width);
+    let routes = routing::classify_routes(&edges, &grid, &layers, &tiles, inner_width);
     let ports = ports::assign_ports(&edges, &routes, &grid, &tiles);
-    let track_rows = track_plan.rows(&rows, &gap_heights);
-    let mut canvas = wire_canvas::WireCanvas::new(inner_width, rows.inner_height, &tiles);
-    draw::EdgeRouter {
-        edges: &edges,
-        routes: &routes,
-        grid: &grid,
-        tiles: &tiles,
-        tracks: &track_plan,
-        track_rows: &track_rows,
-        ports: &ports,
-    }
-    .draw_all(&mut canvas);
+    let track_rows = tracks.rows(&rows, &gap_heights);
 
     let nodes = (0..n)
         .map(|member_idx| NodeLayout {
@@ -126,7 +118,17 @@ pub fn compute_cluster_layout(
     ClusterLayout {
         inner_height: rows.inner_height,
         nodes,
-        wire_cells: canvas.into_cells(),
+        wiring: draw::Wiring {
+            width: inner_width,
+            height: rows.inner_height,
+            edges,
+            routes,
+            grid,
+            tiles,
+            tracks,
+            track_rows,
+            ports,
+        },
     }
 }
 
@@ -134,6 +136,11 @@ impl ClusterLayout {
     /// Rows of the cluster box, borders included.
     pub fn framed_height(&self) -> u16 {
         self.inner_height.saturating_add(2)
+    }
+
+    /// The wiring of `rows`, keyed by `(x, y)` relative to the inside of the cluster box.
+    fn wire_cells(&self, rows: Range<u16>) -> HashMap<(u16, u16), WireCell> {
+        self.wiring.cells(rows)
     }
 
     /// Draws the wiring into `buf` with the inside of the cluster box at
@@ -148,22 +155,40 @@ impl ClusterLayout {
         base_color: Color,
         label_color: Color,
     ) {
-        for (&(x, y), cell) in &self.wire_cells {
-            let bx = origin_x.saturating_add(x);
-            let Ok(by) = u16::try_from(origin_y.saturating_add(i32::from(y))) else {
-                continue;
-            };
-            if !buf.area.contains(Position::new(bx, by)) {
-                continue;
-            }
-            let Some(ch) = cell_glyph(cell) else {
-                continue;
-            };
-            let mut utf8 = [0u8; 4];
-            buf[(bx, by)]
-                .set_symbol(ch.encode_utf8(&mut utf8))
-                .set_style(cell_style(cell, base_color, label_color));
+        // The row of the cluster box that lies on row `y` of the buffer.
+        let row_at = |y: u16| {
+            let row = i32::from(y).saturating_sub(origin_y).max(0);
+            u16::try_from(row).unwrap_or(u16::MAX)
+        };
+        let cells = self.wire_cells(row_at(buf.area.top())..row_at(buf.area.bottom()));
+        draw_cells(&cells, buf, origin_x, origin_y, base_color, label_color);
+    }
+}
+
+/// Draws `cells` as [`ClusterLayout::render_wires`] describes.
+fn draw_cells(
+    cells: &HashMap<(u16, u16), WireCell>,
+    buf: &mut Buffer,
+    origin_x: u16,
+    origin_y: i32,
+    base_color: Color,
+    label_color: Color,
+) {
+    for (&(x, y), cell) in cells {
+        let bx = origin_x.saturating_add(x);
+        let Ok(by) = u16::try_from(origin_y.saturating_add(i32::from(y))) else {
+            continue;
+        };
+        if !buf.area.contains(Position::new(bx, by)) {
+            continue;
         }
+        let Some(ch) = cell_glyph(cell) else {
+            continue;
+        };
+        let mut utf8 = [0u8; 4];
+        buf[(bx, by)]
+            .set_symbol(ch.encode_utf8(&mut utf8))
+            .set_style(cell_style(cell, base_color, label_color));
     }
 }
 

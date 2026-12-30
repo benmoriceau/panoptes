@@ -111,7 +111,7 @@ impl TileGrid<'_> {
             match band {
                 SceneBand::Cluster {
                     cluster_index,
-                    group,
+                    message_count,
                     rect,
                     layout,
                 } => {
@@ -121,7 +121,7 @@ impl TileGrid<'_> {
                     ClusterFrame {
                         cluster_index: *cluster_index,
                         layout,
-                        message_count: group.links.iter().map(|l| l.message_count).sum(),
+                        message_count: *message_count,
                         first_row,
                         theme: self.theme,
                     }

@@ -6,6 +6,7 @@
 use super::{WireCell, to_u16};
 use ratatui::layout::Rect;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Wire leaves the cell upwards.
 pub(super) const BIT_N: u8 = 1;
@@ -16,20 +17,22 @@ pub(super) const BIT_S: u8 = 4;
 /// Wire leaves the cell to the left.
 pub(super) const BIT_W: u8 = 8;
 
-/// Drawing surface of `width x height` cells on which tile rectangles are off limits.
-pub(super) struct WireCanvas<'a> {
+/// Drawing surface of some `rows`, `width` cells wide, on which tile rectangles are off limits.
+pub(super) struct WireCanvas {
     width: u16,
-    height: u16,
-    tiles: &'a [Rect],
+    rows: Range<u16>,
+    /// The tiles on `rows`.
+    tiles: Vec<Rect>,
     cells: HashMap<(u16, u16), WireCell>,
 }
 
-impl<'a> WireCanvas<'a> {
-    pub(super) fn new(width: u16, height: u16, tiles: &'a [Rect]) -> Self {
+impl WireCanvas {
+    pub(super) fn new(width: u16, rows: Range<u16>, tiles: &[Rect]) -> Self {
+        let on_rows = |tile: &&Rect| tile.y < rows.end && tile.bottom() > rows.start;
         Self {
             width,
-            height,
-            tiles,
+            tiles: tiles.iter().filter(on_rows).copied().collect(),
+            rows,
             cells: HashMap::new(),
         }
     }
@@ -41,7 +44,7 @@ impl<'a> WireCanvas<'a> {
 
     /// Outside the canvas or inside a tile.
     pub(super) fn is_blocked(&self, x: u16, y: u16) -> bool {
-        if x >= self.width || y >= self.height {
+        if x >= self.width || !self.rows.contains(&y) {
             return true;
         }
         self.tiles
@@ -63,6 +66,9 @@ impl<'a> WireCanvas<'a> {
         if x1 == x2 {
             return;
         }
+        if !self.rows.contains(&y) {
+            return;
+        }
         let (lo, hi) = (x1.min(x2), x1.max(x2));
         for x in lo..=hi {
             if x > lo {
@@ -82,7 +88,7 @@ impl<'a> WireCanvas<'a> {
             return;
         }
         let (lo, hi) = (y1.min(y2), y1.max(y2));
-        for y in lo..=hi {
+        for y in lo.max(self.rows.start)..=hi.min(self.rows.end) {
             if y > lo {
                 self.add_bit(x, y, BIT_N, highlighted);
             }
@@ -174,8 +180,8 @@ mod tests {
         height: 4,
     };
 
-    fn canvas(tiles: &[Rect]) -> WireCanvas<'_> {
-        WireCanvas::new(20, 12, tiles)
+    fn canvas(tiles: &[Rect]) -> WireCanvas {
+        WireCanvas::new(20, 0..12, tiles)
     }
 
     #[rstest]
