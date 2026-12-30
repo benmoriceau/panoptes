@@ -936,4 +936,16 @@ mod tests {
         );
         assert!(detail.contains("ZXZpbA=="), "{detail}");
     }
+
+    #[test]
+    fn footer_shows_only_key_hints_without_quotas() {
+        let mut app = app_with(sample_dashboard(), TabGroupStore::new_in_memory());
+        assert_eq!(app.state.quotas, Vec::new());
+
+        let rendered = render_screen(&mut app, 120, 32);
+
+        assert!(!rendered.contains("Quota"), "{rendered}");
+        let last = rendered.lines().last().expect("the screen has rows");
+        assert!(last.contains("q: Quit"), "{rendered}");
+    }
 }

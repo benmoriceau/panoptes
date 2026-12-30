@@ -1,10 +1,12 @@
 //! Account quota discovery for Claude Code via the Anthropic OAuth usage endpoint.
 //!
 //! Only runs when the `claude` CLI is installed and local OAuth credentials are present (in
-//! `<claude_dir>/.credentials.json` or, on macOS, the `Claude Code-credentials` keychain item).
+//! `<claude_dir>/.credentials.json` or, on macOS, the `Claude Code-credentials` keychain item),
+//! and only while an engine polls quotas (`DashboardEngine::with_quota_polling`).
 //! The bearer token is piped to `curl` via stdin (`-K -`) so it never appears in process argv,
-//! and neither credentials nor tokens are ever logged. Any missing tool, missing credential, or
-//! network/parse error returns an empty list silently.
+//! and neither credentials nor tokens are ever logged. `curl` ignores the user's `~/.curlrc`
+//! (`-q`), which could otherwise print the token (`verbose`) or route it elsewhere (`proxy`).
+//! Any missing tool, missing credential, or network/parse error returns an empty list silently.
 
 use super::AGENT_ID;
 use panoptes_dash_core::terminal::{CommandRunner, CommandSpec};
@@ -80,7 +82,17 @@ pub(super) fn poll_quota(
          header = \"User-Agent: claude-code/2.0\"\n"
     );
     let spec = CommandSpec::new("curl")
-        .args(["-sS", "--fail", "--max-time", "8", "-K", "-", USAGE_URL])
+        // `-q` (ignore ~/.curlrc) only works as the first argument.
+        .args([
+            "-q",
+            "-sS",
+            "--fail",
+            "--max-time",
+            "8",
+            "-K",
+            "-",
+            USAGE_URL,
+        ])
         .stdin(curl_config.into_bytes())
         .timeout(CURL_TIMEOUT);
     let output = match runner.run(&spec) {
@@ -232,7 +244,21 @@ mod tests {
 
         let runs = runner.runs();
         assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].program, "curl");
+        // `-q` only disables the user's `~/.curlrc` as the very first argument.
+        assert_eq!(
+            runs[0].argv(),
+            [
+                "curl",
+                "-q",
+                "-sS",
+                "--fail",
+                "--max-time",
+                "8",
+                "-K",
+                "-",
+                USAGE_URL
+            ]
+        );
         // Token must never appear in argv.
         assert!(!runs[0].args.iter().any(|a| a.contains("sk-test-token")));
         let stdin = String::from_utf8(runs[0].stdin.clone().unwrap()).unwrap();

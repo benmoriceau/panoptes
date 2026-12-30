@@ -69,6 +69,7 @@ pub struct DashboardEngine {
     dismiss_rx: mpsc::UnboundedReceiver<SessionEndpoint>,
     store: SessionStore,
     pushed_conversations: PushedConversations,
+    quota_polling: bool,
     quotas: Vec<ProviderQuota>,
     quotas_updated_at_ms: Option<u64>,
     last_errors: Vec<String>,
@@ -109,6 +110,7 @@ impl DashboardEngine {
             dismiss_rx,
             store: SessionStore::new(pushed_conversations.clone()),
             pushed_conversations,
+            quota_polling: true,
             quotas: Vec::new(),
             quotas_updated_at_ms: None,
             last_errors: Vec::new(),
@@ -122,6 +124,15 @@ impl DashboardEngine {
     /// records confirmed panoptes peer sends and merges cross-agent links on every poll.
     pub fn with_link_store(mut self, path: Option<PathBuf>) -> Self {
         self.link_store_path = path;
+        self
+    }
+
+    /// Whether [`Self::run`] refreshes provider quotas in the background (on by default).
+    ///
+    /// When off, [`Self::run`] never calls [`AgentAdapter::poll_quota`], so nothing a provider
+    /// does to look its quotas up (reading credentials, contacting a service) happens at all.
+    pub fn with_quota_polling(mut self, enabled: bool) -> Self {
+        self.quota_polling = enabled;
         self
     }
 
@@ -204,7 +215,8 @@ impl DashboardEngine {
         }
     }
 
-    /// Polls every adapter for remaining account quotas once and publishes the updated state.
+    /// Polls every adapter for remaining account quotas once and publishes the updated state,
+    /// whatever [`Self::with_quota_polling`] says about the background refresh.
     pub async fn refresh_quotas_once(&mut self) -> DashboardState {
         self.quotas = poll_all_quotas(&self.registry).await;
         if !self.quotas.is_empty() {
@@ -220,7 +232,10 @@ impl DashboardEngine {
         self.tick_once().await;
 
         let (quota_tx, mut quota_rx) = mpsc::channel::<Vec<ProviderQuota>>(2);
-        let quota_task = spawn_quota_poller(self.registry.clone(), shutdown_rx.clone(), quota_tx);
+        // With polling off, `quota_tx` is dropped here and the `quota_rx` branch never fires.
+        let quota_task = self
+            .quota_polling
+            .then(|| spawn_quota_poller(self.registry.clone(), shutdown_rx.clone(), quota_tx));
 
         let mut ticker = tokio::time::interval(self.interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -261,7 +276,9 @@ impl DashboardEngine {
             }
         }
 
-        quota_task.abort();
+        if let Some(task) = quota_task {
+            task.abort();
+        }
         // Refuse further notifications first: a plugin waiting for room in the queue is
         // released, so it can still answer `agent.shutdown`.
         self.ingest_rx.close();
@@ -450,6 +467,8 @@ mod tests {
     use super::*;
     use crate::test_support::{FakeAdapter, endpoint, link, lock, session};
     use panoptes_dash_protocol::{LinkDirection, SessionStatus};
+    use rstest::rstest;
+    use std::sync::atomic::Ordering;
 
     fn engine_with(adapters: impl IntoIterator<Item = Arc<FakeAdapter>>) -> DashboardEngine {
         let mut registry = AdapterRegistry::new();
@@ -1032,5 +1051,34 @@ mod tests {
 
         shutdown_tx.send(true).unwrap();
         handle.await.unwrap();
+    }
+
+    #[rstest]
+    #[case::enabled(true, 3)]
+    #[case::disabled(false, 0)]
+    #[tokio::test(start_paused = true)]
+    async fn run_polls_quotas_at_start_and_every_interval_unless_disabled(
+        #[case] enabled: bool,
+        #[case] expected_polls: usize,
+    ) {
+        let adapter = Arc::new(FakeAdapter::new("ok").with_quotas(vec![ProviderQuota {
+            agent_id: "ok".into(),
+            label: "Ok".into(),
+            session: None,
+            weekly: None,
+        }]));
+        let engine = engine_with([adapter.clone()]).with_quota_polling(enabled);
+        let rx = engine.state_receiver();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let handle = tokio::spawn(engine.run(shutdown_rx));
+
+        tokio::time::sleep(QUOTA_POLL_INTERVAL * 2 + Duration::from_secs(5)).await;
+
+        assert_eq!(adapter.quota_polls.load(Ordering::SeqCst), expected_polls);
+        assert_eq!(!rx.borrow().quotas.is_empty(), enabled);
+
+        shutdown_tx.send(true).unwrap();
+        handle.await.unwrap();
+        assert!(adapter.was_shut_down());
     }
 }
