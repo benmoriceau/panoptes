@@ -26,7 +26,7 @@ mod title;
 
 pub use conversation::ConversationService;
 
-use crate::adapter::{AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, PollContext};
+use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, PollContext};
 use crate::clock::now_ms;
 use crate::display_text::clean_line_in_place;
 use crate::error::error_chain;
@@ -42,8 +42,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use store::{PolledAgent, SessionStore};
 use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, timeout_at};
 
-/// How long one adapter's poll may take before it is reported as timed out for this tick.
+/// How long one adapter's poll (its sessions, then their links) may take before what is
+/// missing is reported as timed out for this tick.
 const ADAPTER_POLL_TIMEOUT: Duration = Duration::from_millis(850);
 
 /// How often remaining provider quotas are refreshed in the background.
@@ -337,24 +339,35 @@ impl DashboardEngine {
 enum PollOutcome {
     Polled {
         sessions: Vec<SessionSnapshot>,
-        links: AdapterResult<Vec<SessionLink>>,
+        links: LinkOutcome,
     },
     Failed(AdapterError),
     TimedOut,
 }
 
+/// What asking an adapter for the links between its sessions produced.
+enum LinkOutcome {
+    Links(Vec<SessionLink>),
+    Failed(AdapterError),
+    TimedOut,
+}
+
+/// Polls the sessions of `adapter`, then the links between them, in at most
+/// [`ADAPTER_POLL_TIMEOUT`] together. Sessions that arrived are returned whatever becomes of
+/// the links.
 async fn poll_adapter(adapter: Arc<dyn AgentAdapter>, ctx: PollContext) -> PollOutcome {
-    let polled = tokio::time::timeout(ADAPTER_POLL_TIMEOUT, async {
-        let sessions = adapter.poll_sessions(&ctx).await?;
-        let links = adapter.poll_links(&ctx, &sessions).await;
-        Ok::<_, AdapterError>((sessions, links))
-    })
-    .await;
-    match polled {
-        Ok(Ok((sessions, links))) => PollOutcome::Polled { sessions, links },
-        Ok(Err(err)) => PollOutcome::Failed(err),
-        Err(_elapsed) => PollOutcome::TimedOut,
-    }
+    let deadline = Instant::now() + ADAPTER_POLL_TIMEOUT;
+    let sessions = match timeout_at(deadline, adapter.poll_sessions(&ctx)).await {
+        Ok(Ok(sessions)) => sessions,
+        Ok(Err(err)) => return PollOutcome::Failed(err),
+        Err(_elapsed) => return PollOutcome::TimedOut,
+    };
+    let links = match timeout_at(deadline, adapter.poll_links(&ctx, &sessions)).await {
+        Ok(Ok(links)) => LinkOutcome::Links(links),
+        Ok(Err(err)) => LinkOutcome::Failed(err),
+        Err(_elapsed) => LinkOutcome::TimedOut,
+    };
+    PollOutcome::Polled { sessions, links }
 }
 
 /// Polls every adapter concurrently. Returns the successful polls and one message per failure.
@@ -375,12 +388,16 @@ async fn poll_all(registry: &AdapterRegistry, ctx: PollContext) -> (Vec<PolledAg
         match task.await {
             Ok(PollOutcome::Polled { sessions, links }) => {
                 let links = match links {
-                    Ok(links) => Some(links),
-                    Err(err) => {
+                    LinkOutcome::Links(links) => Some(links),
+                    LinkOutcome::Failed(err) => {
                         errors.push(format!(
                             "{agent_id}: link poll failed: {}",
                             error_chain(&err)
                         ));
+                        None
+                    }
+                    LinkOutcome::TimedOut => {
+                        errors.push(format!("{agent_id}: link poll timed out"));
                         None
                     }
                 };
@@ -603,6 +620,35 @@ mod tests {
         let state = engine_with([adapter]).tick_once().await;
         assert_eq!(state.errors, vec!["ag: link poll failed: links offline"]);
         assert_eq!(ids(&state), vec!["s1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_links_do_not_hide_the_sessions_and_keep_the_previous_links() {
+        let adapter = Arc::new(
+            FakeAdapter::new("ag")
+                .with_sessions(vec![session("ag", "a").build(), session("ag", "b").build()])
+                .with_links(vec![
+                    link("ag", "a", "b", LinkDirection::Bidirectional).build(),
+                ]),
+        );
+        let mut engine = engine_with([adapter.clone()]);
+        assert_eq!(engine.tick_once().await.links.len(), 1);
+
+        *lock(&adapter.links_delay) = Some(Duration::from_secs(2));
+        adapter.set_links(Vec::new());
+        adapter.set_sessions(vec![
+            session("ag", "a").status(SessionStatus::Working).build(),
+            session("ag", "b").build(),
+            session("ag", "new").build(),
+        ]);
+        let started = Instant::now();
+        let state = engine.tick_once().await;
+
+        assert_eq!(state.counts.total, 3);
+        assert_eq!(state.counts.working, 1);
+        assert_eq!(state.links.len(), 1);
+        assert_eq!(state.errors, vec!["ag: link poll timed out"]);
+        assert_eq!(started.elapsed(), ADAPTER_POLL_TIMEOUT);
     }
 
     #[tokio::test]

@@ -48,7 +48,8 @@ pub(super) struct PolledAgent {
     pub(super) supports_poll: bool,
     /// Sessions returned by `poll_sessions`.
     pub(super) sessions: Vec<SessionSnapshot>,
-    /// Links returned by `poll_links`, or `None` when that call failed.
+    /// Links returned by `poll_links`, or `None` when that call failed or timed out: the
+    /// previous links are then kept.
     pub(super) links: Option<Vec<SessionLink>>,
 }
 
