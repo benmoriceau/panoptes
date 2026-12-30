@@ -7,6 +7,7 @@ use super::clustering::SessionMap;
 use super::display;
 use super::pushed_conversations::PushedConversations;
 use super::retention::{Retention, Unreported};
+use crate::conversation::Conversation;
 use panoptes_dash_protocol::{
     PluginNotification, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus,
 };
@@ -260,12 +261,13 @@ impl SessionStore {
                 display::clean_links(&mut links);
                 self.pushed_links.insert(agent_id, links);
             }
-            PluginNotification::ConversationSnapshot { mut conversation } => {
+            PluginNotification::ConversationSnapshot { conversation } => {
                 let key = SessionEndpoint {
                     agent_id: conversation.agent_id.clone(),
                     session_id: conversation.session_id.clone(),
                 };
                 if !self.dismissed.contains(&key) && accepts_push(&key) {
+                    let mut conversation = Conversation::from(conversation);
                     display::clean_conversation(&mut conversation);
                     self.conversations.insert(key, conversation);
                 }
@@ -411,7 +413,7 @@ impl SessionStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{conversation, endpoint, link, session};
+    use crate::test_support::{endpoint, link, session, wire_conversation};
     use panoptes_dash_protocol::{LinkDirection, SessionUsage};
     use rstest::rstest;
 
@@ -672,7 +674,7 @@ mod tests {
         store.apply_polls(vec![polled("ag", vec![session("ag", "s1").build()])], NOW);
         store.apply_notification(
             PluginNotification::ConversationSnapshot {
-                conversation: conversation("ag", "s1", "hello"),
+                conversation: wire_conversation("ag", "s1", "hello"),
             },
             NOW,
         );
@@ -705,7 +707,7 @@ mod tests {
         );
         store.apply_notification(
             PluginNotification::ConversationSnapshot {
-                conversation: conversation("ag", "p1", "ignored"),
+                conversation: wire_conversation("ag", "p1", "ignored"),
             },
             NOW,
         );
@@ -998,7 +1000,7 @@ mod tests {
         );
         store.apply_notification(
             PluginNotification::ConversationSnapshot {
-                conversation: conversation("ag", "p1\x07", "hello"),
+                conversation: wire_conversation("ag", "p1\x07", "hello"),
             },
             NOW,
         );
@@ -1036,7 +1038,8 @@ mod tests {
     #[test]
     fn pushed_conversations_are_stored_without_control_codes() {
         let mut store = store();
-        let mut hostile = conversation("ag", "p1", "\x1b[32mok\x1b[0m\n\tdone\x1b]0;OWNED\x07");
+        let mut hostile =
+            wire_conversation("ag", "p1", "\x1b[32mok\x1b[0m\n\tdone\x1b]0;OWNED\x07");
         hostile.messages[0].label = Some("Ba\x07sh".into());
         store.apply_notification(
             PluginNotification::ConversationSnapshot {
@@ -1077,7 +1080,7 @@ mod tests {
     fn push_conversation(store: &mut SessionStore, session_id: &str) {
         store.apply_notification(
             PluginNotification::ConversationSnapshot {
-                conversation: conversation("ag", session_id, "hello"),
+                conversation: wire_conversation("ag", session_id, "hello"),
             },
             NOW,
         );

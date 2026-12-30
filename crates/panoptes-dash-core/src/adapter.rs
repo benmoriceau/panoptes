@@ -1,5 +1,6 @@
 //! Adapter trait and registry for coding-agent session providers.
 
+use crate::conversation::Conversation;
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
     StartSessionError,
@@ -8,8 +9,8 @@ use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
 use panoptes_dash_protocol::{
     ModelOption, ProviderManifest, ProviderQuota, RestartSessionResult, ResumeSessionResult,
-    SendMessageResult, SessionConversation, SessionEndpoint, SessionLink, SessionSnapshot,
-    SetModelResult, SetTitleResult, StartSessionParams, StartSessionResult,
+    SendMessageResult, SessionEndpoint, SessionLink, SessionSnapshot, SetModelResult,
+    SetTitleResult, StartSessionParams, StartSessionResult,
 };
 
 pub use crate::error::{AdapterError, AdapterResult};
@@ -71,12 +72,11 @@ pub trait AgentAdapter: Send + Sync {
     }
 
     /// Fetches the full conversation transcript for a specific session.
-    async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
-        Ok(SessionConversation {
-            agent_id: self.manifest().agent_id,
-            session_id: session_id.to_string(),
-            messages: Vec::new(),
-        })
+    ///
+    /// Called again at every dashboard update while the transcript is on screen. An adapter that
+    /// keeps the parsed messages should return the ones it holds, not copies.
+    async fn get_conversation(&self, session_id: &str) -> AdapterResult<Conversation> {
+        Ok(Conversation::empty(self.manifest().agent_id, session_id))
     }
 
     /// Sends a user message or follow-up instruction to a live session.

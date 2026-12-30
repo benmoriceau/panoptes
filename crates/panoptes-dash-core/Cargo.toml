@@ -20,7 +20,8 @@ test-support = []
 panoptes-dash-protocol = { workspace = true }
 async-trait = { workspace = true }
 dirs = { workspace = true }
-serde = { workspace = true }
+# `rc`: `Conversation` serializes messages it shares.
+serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [

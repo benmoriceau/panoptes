@@ -11,6 +11,7 @@ use panoptes_dash_protocol::peer::{
 };
 use panoptes_dash_protocol::{ConversationMessage, MessageRole};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Maximum characters of a tool error shown in the conversation.
 const TOOL_ERROR_CHARS: usize = 160;
@@ -37,7 +38,8 @@ pub(super) struct ConversationState {
     last_assistant_msg_id: Option<String>,
     /// The panoptes peer deliveries already shown.
     seen_deliveries: SeenDeliveries,
-    pub messages: Vec<ConversationMessage>,
+    /// Shared with whoever shows the conversation.
+    pub messages: Vec<Arc<ConversationMessage>>,
 }
 
 impl LineSink for ConversationState {
@@ -92,12 +94,12 @@ impl ConversationState {
         ts_ms: Option<u64>,
         label: Option<String>,
     ) {
-        self.messages.push(ConversationMessage {
+        self.messages.push(Arc::new(ConversationMessage {
             role,
             content,
             timestamp_ms: ts_ms,
             label,
-        });
+        }));
     }
 
     /// Shows a panoptes peer delivery envelope in `raw`, the text of `line`, unless `line` is a
@@ -213,6 +215,7 @@ impl ConversationState {
             && let Some(last) = self.messages.last_mut()
             && last.role == MessageRole::Assistant
         {
+            let last = Arc::make_mut(last);
             last.content.push_str("\n\n");
             last.content.push_str(trimmed);
             if ts_ms.is_some() {
@@ -255,12 +258,14 @@ fn is_local_command_markup(text: &str) -> bool {
 
 /// Messages for a local slash command: the command line as typed, then its stdout and
 /// stderr when non-empty.
-fn local_command_messages(raw: &str, ts_ms: Option<u64>) -> Vec<ConversationMessage> {
-    let message = |role, content, label: Option<&str>| ConversationMessage {
-        role,
-        content,
-        timestamp_ms: ts_ms,
-        label: label.map(str::to_string),
+fn local_command_messages(raw: &str, ts_ms: Option<u64>) -> Vec<Arc<ConversationMessage>> {
+    let message = |role, content, label: Option<&str>| {
+        Arc::new(ConversationMessage {
+            role,
+            content,
+            timestamp_ms: ts_ms,
+            label: label.map(str::to_string),
+        })
     };
     let mut messages = Vec::new();
     if let Some(command) = extract_xml_tag(raw, "command-name") {
@@ -299,16 +304,35 @@ mod tests {
     use rstest::rstest;
     use serde_json::json;
 
-    fn conversation(lines: &[Value]) -> Vec<ConversationMessage> {
+    fn conversation(lines: &[Value]) -> Vec<Arc<ConversationMessage>> {
         apply_lines::<ConversationState>(lines).messages
     }
 
-    fn summary(message: &ConversationMessage) -> (MessageRole, &str, Option<&str>) {
+    fn summary(message: &Arc<ConversationMessage>) -> (MessageRole, &str, Option<&str>) {
         (
             message.role,
             message.content.as_str(),
             message.label.as_deref(),
         )
+    }
+
+    /// Loading a conversation again must not copy what was already loaded.
+    #[test]
+    fn a_reply_that_goes_on_replaces_only_its_own_entry() {
+        let reply = |text: &str| {
+            json!({ "type": "assistant", "message": {
+                "id": "m1", "role": "assistant", "content": [{ "type": "text", "text": text }],
+            }})
+        };
+        let user = json!({ "type": "user", "message": { "role": "user", "content": "Hi" } });
+        let mut state = apply_lines::<ConversationState>(&[user, reply("One")]);
+        let shown = state.messages.clone();
+
+        state.apply(TranscriptLine::parse(&reply("Two").to_string()).unwrap());
+
+        assert!(Arc::ptr_eq(&state.messages[0], &shown[0]));
+        assert_eq!(state.messages[1].content, "One\n\nTwo");
+        assert_eq!(shown[1].content, "One");
     }
 
     #[test]

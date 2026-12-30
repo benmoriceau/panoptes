@@ -10,6 +10,7 @@ use panoptes_dash_protocol::peer::{
     parse_panoptes_send_command, parse_peer_message, short_endpoint_label,
 };
 use panoptes_dash_protocol::{ConversationMessage, MessageRole};
+use std::sync::Arc;
 
 const TOOL_SUMMARY_CHARS: usize = 140;
 const ERROR_SUMMARY_CHARS: usize = 160;
@@ -31,7 +32,8 @@ const TOOL_SUMMARY_KEYS: &[&str] = &[
 /// Conversation messages folded incrementally from an Antigravity `transcript.jsonl`.
 #[derive(Debug, Default)]
 pub(super) struct ConversationState {
-    steps: StepEntries<ConversationMessage>,
+    /// Shared with whoever shows the conversation.
+    steps: StepEntries<Arc<ConversationMessage>>,
 }
 
 impl LineSink for ConversationState {
@@ -48,7 +50,7 @@ impl LineSink for ConversationState {
 
 impl ConversationState {
     /// Every message, in transcript order, with each rewritten step shown once.
-    pub fn messages(&self) -> Vec<ConversationMessage> {
+    pub fn messages(&self) -> Vec<Arc<ConversationMessage>> {
         self.steps.to_vec()
     }
 
@@ -61,7 +63,7 @@ impl ConversationState {
 
 /// The messages one transcript step contributes.
 #[derive(Default)]
-struct StepMessages(Vec<ConversationMessage>);
+struct StepMessages(Vec<Arc<ConversationMessage>>);
 
 impl StepMessages {
     fn push(
@@ -71,12 +73,12 @@ impl StepMessages {
         timestamp_ms: Option<u64>,
         label: Option<String>,
     ) {
-        self.0.push(ConversationMessage {
+        self.0.push(Arc::new(ConversationMessage {
             role,
             content,
             timestamp_ms,
             label,
-        });
+        }));
     }
 
     fn collect(&mut self, step: &TranscriptStep) {

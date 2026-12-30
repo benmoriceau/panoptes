@@ -75,6 +75,7 @@ pub use supervisor::OnExit;
 use crate::adapter::{
     AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, LaunchOptions, PollContext,
 };
+use crate::conversation::Conversation;
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
     StartSessionError, error_chain,
@@ -85,9 +86,9 @@ use panoptes_dash_protocol::{
     GetConversationParams, GetConversationResult, ListLinksResult, ListModelsResult,
     ListSessionsParams, ListSessionsResult, ModelOption, PluginNotification, ProviderManifest,
     RestartSessionParams, RestartSessionResult, ResumeSessionParams, ResumeSessionResult,
-    SendMessageParams, SendMessageResult, SessionConversation, SessionEndpoint, SessionLink,
-    SessionSnapshot, SetModelParams, SetModelResult, SetTitleParams, SetTitleResult,
-    StartSessionParams, StartSessionResult, methods,
+    SendMessageParams, SendMessageResult, SessionEndpoint, SessionLink, SessionSnapshot,
+    SetModelParams, SetModelResult, SetTitleParams, SetTitleResult, StartSessionParams,
+    StartSessionResult, methods,
 };
 use process::PluginProcess;
 use serde::Serialize;
@@ -245,12 +246,8 @@ impl StdioPluginAdapter {
         })
     }
 
-    fn empty_conversation(&self, session_id: &str) -> SessionConversation {
-        SessionConversation {
-            agent_id: self.manifest().agent_id,
-            session_id: session_id.to_string(),
-            messages: Vec::new(),
-        }
+    fn empty_conversation(&self, session_id: &str) -> Conversation {
+        Conversation::empty(self.manifest().agent_id, session_id)
     }
 
     fn unsupported(&self) -> AdapterError {
@@ -341,7 +338,7 @@ impl AgentAdapter for StdioPluginAdapter {
         }
     }
 
-    async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
+    async fn get_conversation(&self, session_id: &str) -> AdapterResult<Conversation> {
         if !self.manifest().supports_poll {
             return Ok(self.empty_conversation(session_id));
         }
@@ -361,7 +358,7 @@ impl AgentAdapter for StdioPluginAdapter {
         match reply {
             Ok(raw) => {
                 let result: GetConversationResult = self.decode(methods::GET_CONVERSATION, raw)?;
-                Ok(result.conversation)
+                Ok(result.conversation.into())
             }
             Err(err) if err.is_method_not_found() => Ok(self.empty_conversation(session_id)),
             Err(err) => Err(err.into()),

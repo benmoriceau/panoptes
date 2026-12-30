@@ -44,6 +44,7 @@ mod tests;
 
 use async_trait::async_trait;
 use panoptes_dash_core::adapter::{AdapterResult, AgentAdapter, LaunchOptions, PollContext};
+use panoptes_dash_core::conversation::Conversation;
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
 };
@@ -51,8 +52,8 @@ use panoptes_dash_core::provider_support::run_blocking;
 use panoptes_dash_core::terminal::SanitizedMessage;
 use panoptes_dash_protocol::{
     ModelOption, PROTOCOL_VERSION, ProviderManifest, ProviderQuota, RestartSessionResult,
-    ResumeSessionResult, SendMessageResult, SessionConversation, SessionEndpoint, SessionLink,
-    SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
+    ResumeSessionResult, SendMessageResult, SessionEndpoint, SessionLink, SessionSnapshot,
+    SetModelResult, StartSessionParams, StartSessionResult,
 };
 use state::{AntigravityEnv, AntigravityState};
 use std::path::PathBuf;
@@ -137,7 +138,7 @@ impl AgentAdapter for AntigravityAdapter {
         run_blocking(AGENT_DISPLAY_NAME, "quota poll", move || state.poll_quota()).await
     }
 
-    async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
+    async fn get_conversation(&self, session_id: &str) -> AdapterResult<Conversation> {
         let state = Arc::clone(&self.state);
         let session_id = session_id.to_string();
         run_blocking(AGENT_DISPLAY_NAME, "conversation read", move || {

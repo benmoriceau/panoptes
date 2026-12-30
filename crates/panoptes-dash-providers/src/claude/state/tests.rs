@@ -275,3 +275,17 @@ fn a_peer_name_lives_as_long_as_its_session_can_be_listed() {
     assert!(tick(&state).is_empty());
     assert!(state.lock_cache().known_peer_names.is_empty());
 }
+
+/// The conversation on screen is loaded again at every dashboard update.
+#[test]
+fn a_conversation_loaded_again_shares_its_messages() {
+    let home = ClaudeHome::new();
+    write_session(&home, "s1", "Fix the build");
+    let state = state(&home);
+    let first = state.conversation("s1").unwrap().messages;
+
+    let again = state.conversation("s1").unwrap().messages;
+
+    assert_eq!(first[0].content, "Fix the build");
+    assert!(Arc::ptr_eq(&first[0], &again[0]));
+}

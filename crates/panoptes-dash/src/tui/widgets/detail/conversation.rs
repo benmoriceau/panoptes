@@ -1,15 +1,19 @@
-//! The conversation transcript: wrapped rows (cached between frames) and the scrollable view.
+//! The conversation transcript: the wrapped rows on screen (kept between frames) and the scrollable
+//! view.
 
 use crate::format::{ClockZone, StatusKind};
 use crate::text::wrap_text_lines;
 use crate::tui::state::DetailState;
 use crate::tui::theme::{Theme, spinner};
-use panoptes_dash_protocol::{MessageRole, SessionConversation, SessionSnapshot};
+use panoptes_dash_core::conversation::Conversation;
+use panoptes_dash_protocol::{ConversationMessage, MessageRole, SessionSnapshot};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Widget};
+use std::ops::Range;
+use std::sync::Arc;
 
 /// Who wrote a framed transcript block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,165 +86,206 @@ fn push_block(
     rows.push(TranscriptRow::Blank);
 }
 
-/// Wraps a conversation into rows for a viewport `width` columns wide.
-pub fn build_rows(
-    conversation: &SessionConversation,
+/// Appends the rows of one message for a viewport `width` columns wide. A tool call has none
+/// unless `show_tools`.
+fn push_message(
+    rows: &mut Vec<TranscriptRow>,
+    msg: &ConversationMessage,
     agent_name: &str,
     show_tools: bool,
     width: usize,
-) -> Vec<TranscriptRow> {
-    if conversation.messages.is_empty() {
-        return vec![TranscriptRow::NoMessages];
-    }
+) {
     let block_width = width.saturating_sub(4).max(16);
     let line_width = width.saturating_sub(2).max(16);
-    let mut rows = Vec::new();
-    for msg in &conversation.messages {
-        let ts = msg.timestamp_ms;
-        match msg.role {
-            MessageRole::User => {
-                push_block(
-                    &mut rows,
-                    Speaker::User,
-                    "You".into(),
-                    ts,
-                    &msg.content,
-                    block_width,
-                );
-            }
-            MessageRole::Assistant => push_block(
-                &mut rows,
-                Speaker::Assistant,
-                agent_name.to_string(),
-                ts,
-                &msg.content,
-                block_width,
-            ),
-            MessageRole::Peer => {
-                let label = msg.label.as_deref().unwrap_or("peer");
-                push_block(
-                    &mut rows,
-                    Speaker::Peer,
-                    format!("⇄ Peer ({label})"),
-                    ts,
-                    &msg.content,
-                    block_width,
-                );
-            }
-            MessageRole::Tool if show_tools => {
-                let label = msg.label.as_deref().unwrap_or("Tool");
-                let body = format!("⚙ [{label}] {}", msg.content);
-                rows.extend(
-                    wrap_text_lines(&body, line_width)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(idx, text)| TranscriptRow::Tool {
-                            text,
-                            first: idx == 0,
-                            is_error: label == "error",
-                        }),
-                );
-            }
-            MessageRole::Tool => {}
-            // `System`, `Unknown`, and any role added to the protocol later.
-            _ => {
-                let label = msg.label.as_deref().unwrap_or("System");
-                let body = format!("• [{label}] {}", msg.content);
-                rows.extend(
-                    wrap_text_lines(&body, line_width)
-                        .into_iter()
-                        .map(|text| TranscriptRow::System { text }),
-                );
-            }
+    let mut block = |speaker, title| {
+        push_block(
+            rows,
+            speaker,
+            title,
+            msg.timestamp_ms,
+            &msg.content,
+            block_width,
+        );
+    };
+    match msg.role {
+        MessageRole::User => block(Speaker::User, "You".into()),
+        MessageRole::Assistant => block(Speaker::Assistant, agent_name.to_string()),
+        MessageRole::Peer => {
+            let label = msg.label.as_deref().unwrap_or("peer");
+            block(Speaker::Peer, format!("⇄ Peer ({label})"));
+        }
+        MessageRole::Tool if show_tools => {
+            let label = msg.label.as_deref().unwrap_or("Tool");
+            let body = format!("⚙ [{label}] {}", msg.content);
+            rows.extend(
+                wrap_text_lines(&body, line_width)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, text)| TranscriptRow::Tool {
+                        text,
+                        first: idx == 0,
+                        is_error: label == "error",
+                    }),
+            );
+        }
+        MessageRole::Tool => {}
+        // `System`, `Unknown`, and any role added to the protocol later.
+        _ => {
+            let label = msg.label.as_deref().unwrap_or("System");
+            let body = format!("• [{label}] {}", msg.content);
+            rows.extend(
+                wrap_text_lines(&body, line_width)
+                    .into_iter()
+                    .map(|text| TranscriptRow::System { text }),
+            );
         }
     }
-    rows
 }
 
-/// What the cached rows were built from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CacheKey {
-    agent_id: String,
-    session_id: String,
-    message_count: usize,
-    last_message_len: usize,
-    last_timestamp_ms: Option<u64>,
+/// What the wrapped rows depend on besides the messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct WrapSettings {
     agent_name: String,
     show_tools: bool,
     width: usize,
 }
 
-impl CacheKey {
-    fn new(conv: &SessionConversation, agent_name: &str, show_tools: bool, width: usize) -> Self {
-        let last = conv.messages.last();
-        Self {
-            agent_id: conv.agent_id.clone(),
-            session_id: conv.session_id.clone(),
-            message_count: conv.messages.len(),
-            last_message_len: last.map_or(0, |m| m.content.len()),
-            last_timestamp_ms: last.and_then(|m| m.timestamp_ms),
-            agent_name: agent_name.to_string(),
-            show_tools,
-            width,
-        }
-    }
+/// The wrapped rows of the messages on screen.
+#[derive(Debug, Clone, Default)]
+struct Window {
+    /// Which messages they are.
+    messages: Range<usize>,
+    /// Index of the first row in the transcript.
+    first_row: usize,
+    rows: Vec<TranscriptRow>,
 }
 
-/// Wrapped transcript rows, rebuilt only when the conversation (its length and last
-/// message), the tool toggle or the width change — not on every frame.
+/// The rows of the transcript on screen.
+///
+/// Wrapped rows take more memory than the text they show, so only those of the messages on screen
+/// are kept ([`Self::show`]). For the others, [`Self::line_count`] keeps where their rows end, and
+/// wraps a message again only when it, the tool toggle or the width changes, not on every frame.
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptCache {
-    key: Option<CacheKey>,
-    rows: Vec<TranscriptRow>,
-    builds: usize,
+    settings: WrapSettings,
+    /// The messages counted, shared with the conversation.
+    messages: Vec<Arc<ConversationMessage>>,
+    /// For each of `messages`, the number of rows up to its end.
+    ends: Vec<usize>,
+    window: Window,
+    /// How many messages were wrapped.
+    #[cfg(test)]
+    wrapped: usize,
 }
 
 impl TranscriptCache {
-    /// Rows for `conversation`, rebuilding them only if needed.
-    pub fn rows_for(
-        &mut self,
-        conversation: &SessionConversation,
-        agent_name: &str,
-        show_tools: bool,
-        width: usize,
-    ) -> &[TranscriptRow] {
-        let key = CacheKey::new(conversation, agent_name, show_tools, width);
-        if self.key.as_ref() != Some(&key) {
-            self.rows = build_rows(conversation, agent_name, show_tools, width);
-            self.key = Some(key);
-            self.builds += 1;
-        }
-        &self.rows
-    }
-
-    /// Rows of the last build.
-    pub fn rows(&self) -> &[TranscriptRow] {
-        &self.rows
-    }
-
-    /// How many times rows were (re)built.
-    #[cfg(test)]
-    pub fn builds(&self) -> usize {
-        self.builds
-    }
-
-    /// Number of lines the transcript view shows for this state, refreshing the cache.
+    /// Number of lines the transcript view shows for this state: the rows, then the status line.
     pub fn line_count(
         &mut self,
         session: &SessionSnapshot,
-        conversation: Option<&SessionConversation>,
+        conversation: Option<&Conversation>,
         error: Option<&str>,
         show_tools: bool,
         width: usize,
     ) -> usize {
         match (error, conversation) {
-            (None, Some(conv)) => {
-                self.rows_for(conv, &session.agent_display_name, show_tools, width)
-                    .len()
-                    + 1
+            (None, Some(conversation)) => {
+                self.count(
+                    conversation,
+                    WrapSettings {
+                        agent_name: session.agent_display_name.clone(),
+                        show_tools,
+                        width,
+                    },
+                );
+                self.row_count() + 1
             }
             _ => 1,
         }
+    }
+
+    /// Brings the row counts up to date, wrapping only the messages that are not counted yet.
+    fn count(&mut self, conversation: &Conversation, settings: WrapSettings) {
+        if self.settings != settings {
+            *self = Self {
+                settings,
+                #[cfg(test)]
+                wrapped: self.wrapped,
+                ..Self::default()
+            };
+        }
+        let mut unchanged = 0;
+        for (counted, message) in self.messages.iter_mut().zip(&conversation.messages) {
+            if !Arc::ptr_eq(counted, message) {
+                if counted != message {
+                    break;
+                }
+                // The same text, loaded again: let go of the previous copy.
+                *counted = Arc::clone(message);
+            }
+            unchanged += 1;
+        }
+        self.messages.truncate(unchanged);
+        self.ends.truncate(unchanged);
+        if self.window.messages.end > unchanged {
+            self.window = Window::default();
+        }
+        for message in &conversation.messages[unchanged..] {
+            let rows = self.wrap(message).len();
+            self.ends.push(self.ends.last().unwrap_or(&0) + rows);
+            self.messages.push(Arc::clone(message));
+        }
+    }
+
+    fn wrap(&mut self, message: &ConversationMessage) -> Vec<TranscriptRow> {
+        let WrapSettings {
+            agent_name,
+            show_tools,
+            width,
+        } = &self.settings;
+        let mut rows = Vec::new();
+        push_message(&mut rows, message, agent_name, *show_tools, *width);
+        #[cfg(test)]
+        {
+            self.wrapped += 1;
+        }
+        rows
+    }
+
+    /// Number of rows of the conversation last counted. An empty one has a placeholder.
+    fn row_count(&self) -> usize {
+        self.ends.last().copied().unwrap_or(1)
+    }
+
+    /// Wraps the messages that have one of the `height` rows from `scroll` on, unless they are
+    /// already. Follows [`Self::line_count`], in the layout step.
+    pub fn show(&mut self, scroll: usize, height: usize) {
+        let first = self.ends.partition_point(|end| *end <= scroll);
+        let bottom = scroll.saturating_add(height);
+        let last = self.ends.partition_point(|end| *end < bottom);
+        let messages = first..(last + 1).min(self.ends.len()).max(first);
+        if self.window.messages == messages {
+            return;
+        }
+        let first_row = first.checked_sub(1).map_or(0, |before| self.ends[before]);
+        let shown = self.messages[messages.clone()].to_vec();
+        self.window = Window {
+            messages,
+            first_row,
+            rows: shown
+                .iter()
+                .flat_map(|message| self.wrap(message))
+                .collect(),
+        };
+    }
+
+    /// The row at `index`, if [`Self::show`] prepared it.
+    fn row(&self, index: usize) -> Option<&TranscriptRow> {
+        if self.messages.is_empty() {
+            return (index == 0).then_some(&TranscriptRow::NoMessages);
+        }
+        let index = index.checked_sub(self.window.first_row)?;
+        self.window.rows.get(index)
     }
 }
 
@@ -252,7 +297,7 @@ pub enum Transcript<'a> {
     /// No conversation yet.
     Loading,
     /// Wrapped rows, followed by a live status line.
-    Rows(&'a [TranscriptRow]),
+    Rows(&'a TranscriptCache),
 }
 
 impl<'a> Transcript<'a> {
@@ -261,14 +306,14 @@ impl<'a> Transcript<'a> {
         match (&detail.error, &detail.conversation) {
             (Some(err), _) => Transcript::Failed(err),
             (None, None) => Transcript::Loading,
-            (None, Some(_)) => Transcript::Rows(detail.transcript.rows()),
+            (None, Some(_)) => Transcript::Rows(&detail.transcript),
         }
     }
 
     /// Number of lines, status line included.
     pub fn len(&self) -> usize {
         match self {
-            Transcript::Rows(rows) => rows.len() + 1,
+            Transcript::Rows(rows) => rows.row_count() + 1,
             _ => 1,
         }
     }
@@ -422,7 +467,7 @@ impl ConversationView<'_> {
                 t.fg(t.error),
             )),
             Transcript::Loading => Line::from(Span::styled("Loading conversation…", t.dim())),
-            Transcript::Rows(rows) => match rows.get(index) {
+            Transcript::Rows(rows) => match rows.row(index) {
                 Some(row) => self.row_line(row),
                 None => self.status_line(),
             },
@@ -449,10 +494,12 @@ mod tests {
         FIXED_NOW_MS, WAITING_ID, buffer_text, conversation, message, render_widget,
         sample_sessions,
     };
-    use panoptes_dash_protocol::ConversationMessage;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::Index;
     use rstest::rstest;
 
-    fn every_role() -> SessionConversation {
+    fn every_role() -> Conversation {
         conversation(
             WAITING_ID,
             vec![
@@ -496,16 +543,30 @@ mod tests {
         buffer_text(&render_widget(view, 60, h))
     }
 
+    /// The transcript as the layout step prepares it, with `height` rows from `scroll` on.
+    fn shown(
+        conversation: &Conversation,
+        show_tools: bool,
+        width: usize,
+        (scroll, height): (usize, usize),
+    ) -> TranscriptCache {
+        let mut cache = TranscriptCache::default();
+        let session = &sample_sessions()[0];
+        cache.line_count(session, Some(conversation), None, show_tools, width);
+        cache.show(scroll, height);
+        cache
+    }
+
     #[test]
     fn renders_every_role_and_the_live_status() {
         let session = &sample_sessions()[0];
-        let rows = build_rows(&every_role(), "Agent Alpha", true, 60);
+        let rows = shown(&every_role(), true, 60, (0, 16));
         insta::assert_snapshot!(render(Transcript::Rows(&rows), session, 0, 16));
     }
 
     #[test]
     fn hiding_tools_drops_tool_rows() {
-        let rows = build_rows(&every_role(), "Agent Alpha", false, 60);
+        let rows = shown(&every_role(), false, 60, (0, 100)).window.rows;
         assert!(!rows.iter().any(|r| matches!(r, TranscriptRow::Tool { .. })));
         assert!(
             rows.iter()
@@ -516,12 +577,7 @@ mod tests {
     #[test]
     fn empty_conversation_shows_placeholder() {
         let session = &sample_sessions()[2];
-        let rows = build_rows(
-            &conversation(WAITING_ID, Vec::new()),
-            "Agent Alpha",
-            true,
-            60,
-        );
+        let rows = shown(&conversation(WAITING_ID, Vec::new()), true, 60, (0, 3));
         insta::assert_snapshot!(render(Transcript::Rows(&rows), session, 0, 3));
     }
 
@@ -550,7 +606,8 @@ mod tests {
     #[case::closed(3)]
     fn status_line_per_status(#[case] index: usize) {
         let session = &sample_sessions()[index];
-        let rows = Vec::new();
+        let hidden = conversation(WAITING_ID, vec![message(MessageRole::Tool, "ls")]);
+        let rows = shown(&hidden, false, 60, (0, 1));
         let out = render(Transcript::Rows(&rows), session, 0, 1);
         insta::assert_snapshot!(format!("conversation_status_{:?}", session.status), out);
     }
@@ -561,7 +618,7 @@ mod tests {
         let msgs = (0..25)
             .map(|i| message(MessageRole::User, &format!("Message {i}")))
             .collect();
-        let rows = build_rows(&conversation(WAITING_ID, msgs), "Agent Alpha", true, 60);
+        let rows = shown(&conversation(WAITING_ID, msgs), true, 60, (3, 3));
         let out = render(Transcript::Rows(&rows), session, 3, 3);
         assert_eq!(out, "┌─ You\n│ Message 1\n\n");
     }
@@ -569,12 +626,8 @@ mod tests {
     #[test]
     fn long_messages_wrap_inside_the_block() {
         let long = "word ".repeat(30);
-        let rows = build_rows(
-            &conversation(WAITING_ID, vec![message(MessageRole::User, &long)]),
-            "Agent Alpha",
-            true,
-            40,
-        );
+        let long = conversation(WAITING_ID, vec![message(MessageRole::User, &long)]);
+        let rows = shown(&long, true, 40, (0, 100)).window.rows;
         let bodies = rows
             .iter()
             .filter(|r| matches!(r, TranscriptRow::Body { .. }))
@@ -583,21 +636,118 @@ mod tests {
     }
 
     #[test]
-    fn cache_rebuilds_only_when_conversation_or_width_changes() {
+    fn only_new_messages_are_wrapped_unless_the_view_changes() {
         let session = &sample_sessions()[0];
         let mut conv = every_role();
+        let messages = conv.messages.len();
         let mut cache = TranscriptCache::default();
         let first = cache.line_count(session, Some(&conv), None, true, 60);
         cache.line_count(session, Some(&conv), None, true, 60);
-        assert_eq!(cache.builds(), 1);
-        cache.line_count(session, Some(&conv), None, true, 40);
-        assert_eq!(cache.builds(), 2);
-        conv.messages.push(message(MessageRole::Assistant, "more"));
-        let grown = cache.line_count(session, Some(&conv), None, true, 40);
-        assert_eq!(cache.builds(), 3);
-        assert!(grown > first);
-        cache.line_count(session, Some(&conv), None, false, 40);
-        assert_eq!(cache.builds(), 4);
+        assert_eq!(cache.wrapped, messages);
+
+        conv.messages
+            .push(message(MessageRole::Assistant, "more").into());
+        let grown = cache.line_count(session, Some(&conv), None, true, 60);
+        assert_eq!(grown, first + 3);
+        assert_eq!(cache.wrapped, messages + 1);
+
+        for (show_tools, width) in [(true, 40), (false, 40)] {
+            cache.wrapped = 0;
+            cache.line_count(session, Some(&conv), None, show_tools, width);
+            assert_eq!(cache.wrapped, messages + 1);
+        }
+    }
+
+    /// Two assistant texts of the same message are merged: the last entry changes in place.
+    #[test]
+    fn a_message_that_changed_is_shown_again() {
+        let session = &sample_sessions()[0];
+        let mut conv = every_role();
+        let mut cache = shown(&conv, true, 60, (0, 100));
+        let last = conv.messages.len() - 1;
+        conv.messages[last] = message(MessageRole::System, "Compacted twice").into();
+
+        cache.line_count(session, Some(&conv), None, true, 60);
+        cache.show(0, 100);
+
+        assert!(cache.window.rows.contains(&TranscriptRow::System {
+            text: "• [System] Compacted twice".into()
+        }));
+    }
+
+    #[test]
+    fn the_messages_on_screen_are_wrapped_once() {
+        let msgs = (0..100).map(|i| message(MessageRole::User, &format!("Message {i}")));
+        let conv = conversation(WAITING_ID, msgs.collect());
+        let mut cache = shown(&conv, true, 60, (150, 6));
+        let counted = conv.messages.len();
+        assert_eq!(cache.wrapped, counted + 2);
+        assert_eq!(cache.window.rows.len(), 6);
+
+        cache.show(150, 6);
+        assert_eq!(cache.wrapped, counted + 2);
+    }
+
+    /// A plugin sends its transcript anew at every load.
+    #[test]
+    fn the_messages_of_the_previous_load_are_let_go() {
+        let session = &sample_sessions()[0];
+        let previous = every_role();
+        let mut cache = shown(&previous, true, 60, (0, 10));
+        let wrapped = cache.wrapped;
+
+        cache.line_count(session, Some(&every_role()), None, true, 60);
+
+        assert_eq!(cache.wrapped, wrapped);
+        for message in &previous.messages {
+            assert_eq!(Arc::strong_count(message), 1);
+        }
+    }
+
+    fn arb_message() -> impl Strategy<Value = ConversationMessage> {
+        let role = prop_oneof![
+            Just(MessageRole::User),
+            Just(MessageRole::Assistant),
+            Just(MessageRole::Tool),
+            Just(MessageRole::System),
+        ];
+        (role, "[a-c \n]{0,60}").prop_map(|(role, content)| message(role, &content))
+    }
+
+    proptest! {
+        /// Wherever the view is scrolled, it shows the same rows as if all of them were wrapped.
+        #[test]
+        fn the_rows_on_screen_are_those_of_the_whole_transcript(
+            before in vec(arb_message(), 0..8),
+            after in vec(arb_message(), 1..8),
+            kept in any::<Index>(),
+            show_tools in any::<bool>(),
+            scrolls in vec((0usize..60, 0usize..20), 1..4),
+        ) {
+            let session = &sample_sessions()[0];
+            let mut cache = TranscriptCache::default();
+            let before = conversation(WAITING_ID, before);
+            cache.line_count(session, Some(&before), None, show_tools, 24);
+            cache.show(scrolls[0].0, scrolls[0].1);
+
+            // The next load keeps some of the messages, and the others are new.
+            let mut now = before.clone();
+            now.messages.truncate(kept.index(before.messages.len() + 1));
+            now.messages.extend(after.into_iter().map(Arc::new));
+            let lines = cache.line_count(session, Some(&now), None, show_tools, 24);
+
+            let mut all = Vec::new();
+            for message in &now.messages {
+                push_message(&mut all, message, &session.agent_display_name, show_tools, 24);
+            }
+            prop_assert_eq!(lines, all.len() + 1);
+            for (scroll, height) in scrolls {
+                cache.show(scroll, height);
+                for index in scroll..scroll + height {
+                    prop_assert_eq!(cache.row(index), all.get(index), "row {}", index);
+                }
+            }
+        }
     }
 
     #[test]
@@ -609,6 +759,6 @@ mod tests {
             cache.line_count(session, Some(&every_role()), Some("x"), true, 60),
             1
         );
-        assert_eq!(cache.builds(), 0);
+        assert_eq!(cache.wrapped, 0);
     }
 }

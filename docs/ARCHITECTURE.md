@@ -216,12 +216,12 @@ sequenceDiagram
     Caller->>Svc: "get_conversation(agent_id, session_id)"
     alt Adapter exists and supports_poll == true
         Svc->>Ad: "adapter.get_conversation(session_id)"
-        Ad-->>Svc: "SessionConversation"
+        Ad-->>Svc: "Conversation"
         alt messages is non-empty
-            Svc-->>Caller: "SessionConversation (from adapter)"
+            Svc-->>Caller: "Conversation (from adapter)"
         else messages is empty
             Svc->>Cache: "get(endpoint)"
-            Cache-->>Svc: "Option<SessionConversation>"
+            Cache-->>Svc: "Option<Conversation>"
             Svc-->>Caller: "pushed transcript or empty"
         end
     else No polling adapter
@@ -379,7 +379,7 @@ Startup order in `Runtime::start`:
   - `SessionUpsert` with `updated_at_ms == 0` is stamped with the engine's current clock (`now_ms()`).
 - **Display Text (`display.rs`, on top of `display_text.rs`)**:
   - Every displayed string is stripped of terminal control codes once, as it enters the engine: polled and pushed sessions, link summaries (including `links.json`), pushed transcripts, quotas, poll errors, model names, and the receipts and failure reasons of actions. Whole escape sequences go, not only their `ESC` byte; an unterminated one loses only its introducer, so it cannot hide the text after it.
-  - Polled transcripts are cleaned in `get_conversation`, on the blocking pool. Text that is already clean is scanned but not copied.
+  - Polled transcripts are cleaned in `get_conversation`, on the blocking pool. Messages that are already clean are scanned but not copied: the provider, the engine and the dashboard share them (`conversation::Conversation`).
   - The same pass removes invisible characters that make text look like something else (`is_deceptive`): direction marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), and the zero-width U+200B, U+2060 and U+FEFF. U+200D (emoji sequences) and U+200C (spelling in Persian and several Indic scripts) are kept.
   - `agent_id` and `session_id` are never altered: a session, pushed transcript or quota whose id contains a control character or one of those invisible characters is ignored (reported in `DashboardState::errors` when polled, logged when pushed).
   - `cwd` is cleaned in `sessions` only. `verified` keeps it exactly as reported, because sessions are resumed and restarted in it.
@@ -413,7 +413,7 @@ Built-in providers live in `crates/panoptes-dash-providers/` and are registered 
 Each built-in provider follows the same architecture:
 - **Offload blocking work**: wraps its internal state behind an `Arc<Mutex<...>>` and dispatches all disk I/O, incremental JSONL reads (`panoptes_dash_core::provider_support::jsonl`), process inspection, and terminal commands onto Tokio's blocking pool (`provider_support::run_blocking`).
 - **Incremental transcript reading**: caches file offsets/lengths/mtimes so unchanged files are skipped in `O(1)` and appended transcripts read only new bytes.
-- **Bounded caches** (`transcript_cache.rs`): a successful poll drops the parsed transcripts of files that are gone, and of files no poll has needed for 60 polls (sessions that left the `--recent-hours` window). Anything still in use stays parsed, and a directory that cannot be listed for a moment does not flush its part of the cache. Full conversations are kept for the 4 sessions opened last.
+- **Bounded caches** (`transcript_cache.rs`): a successful poll drops the parsed transcripts of files that are gone, and of files no poll has needed for 60 polls (sessions that left the `--recent-hours` window). Anything still in use stays parsed, and a directory that cannot be listed for a moment does not flush its part of the cache. Full conversations are kept for the 4 sessions opened last, and share their messages with the detail view.
 - **Subagent accounting & pricing**: shared Claude pricing and Bedrock/Vertex model ID normalization live in `crates/panoptes-dash-providers/src/pricing.rs`.
   - **Claude Code**: folds `<session>/subagents/*.jsonl` transcripts into the parent session's cumulative tokens and `cost_usd` (each subagent turn priced at its own model, deduplicated against parent turns and gated against parent `cost-state` checkpoint timestamps) while keeping parent `context_tokens`, `context_limit_tokens`, and `model` strictly from the main chain. Exposes `subagent_count` (when > 0) and `subagent_cost_usd` (when > 0) in `metadata`, and bumps parent `updated_at_ms` with subagent activity.
   - **Antigravity**: keeps each subagent as its own session tile (never rolling child usage into the parent), treats active subagents of a live parent as live without giving them a sendable `pid`, refuses direct send/resume on subagents without their own live CLI lock, prices per-step Claude usage when every counted step uses a recognized Claude model, and exposes `subagent_count` on parent snapshots when children are present.
@@ -459,7 +459,7 @@ flowchart LR
 
 Key design invariants:
 - **Pure state transitions**: `App::handle_event` and `App::update` never perform I/O, `.await`, or terminal calls; slow operations (`LoadConversation`, `SendMessage`, `StartSession`, `ResumeSession`, `SwitchSession`, `SaveTabGroups`, `DismissSession`) are emitted as `Effect` variants and executed by `EffectRunner`.
-- **Layout-render separation**: `layout::update` is the sole place writing frame geometry (grid rects, selection index, scroll offsets, wrapped conversation cache) back to `App`. `view.rs` and `tui/widgets/` are read-only and source all colors/icons from `Theme`. The terminal can be dark or light, so text uses the terminal's own foreground, and de-emphasised text a grey with the same contrast on black and on white.
+- **Layout-render separation**: `layout::update` is the sole place writing frame geometry (grid rects, selection index, scroll offsets, wrapped conversation rows) back to `App`. Of a conversation, only the messages on screen are kept wrapped; for the others, `TranscriptCache` keeps how many rows they take, and counts them again only when they, the tool toggle or the width change. `view.rs` and `tui/widgets/` are read-only and source all colors/icons from `Theme`. The terminal can be dark or light, so text uses the terminal's own foreground, and de-emphasised text a grey with the same contrast on black and on white.
 - **Windowed tile grid**: a frame is laid out for every visible session, but `widgets/tile_grid.rs` draws only the tiles, cluster frames, and wires that the scroll window shows, onto a strip one tile taller than the window on each side, so partly visible tiles are cut off where the window ends. Grid coordinates are `GridRect`s (`layout/grid_rect.rs`), whose rows are `u32`: a grid can be taller than ratatui's `u16` rectangles reach.
 - **Single source of truth for keys**: `tui/keymap/` defines all bindings (one table per mode, in `dashboard.rs`, `detail.rs` and `dialogs.rs`) and derives footer/tab-bar/modal key hints automatically. `tui/help.rs` derives the help overlay (`?`) from the same tables; every command has to describe itself there.
 - **Single `Modal` enum, `+` tile & anchored selection**: overlays live in `state::modal::Modal` (`NewSession`, `NewTabGroup`, `AssignTabGroup`, `ConfirmHide`, `ConfirmDeleteTabGroup`, `RestartSession`, `SelectModel`, `Detail`, `Search`, `Help`, which lists the keys or the errors and holds the `Detail` it may cover; at most one active). When any registered provider declares `supports_start_session`, `scene::build_scene` appends a trailing `SceneCell::NewSession` (`widgets/new_session_tile.rs`) that participates in spatial navigation and scrolling; selection tracks `SelectionAnchor` (`Session(SessionEndpoint)` or `NewSession` in `state/selection.rs`) so background reorders never jump focus. Only the user anchors it to `NewSession`, by moving to the `+` tile. While `+` is the only tile, as on the frames before the first poll answers, nothing is anchored, and the first session is selected once there is one.

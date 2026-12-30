@@ -2,6 +2,7 @@
 
 use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, LaunchOptions, PollContext};
 use crate::clock::Clock;
+use crate::conversation::Conversation;
 use crate::error::{ResumeSessionError, SendError, StartSessionError};
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
@@ -179,7 +180,16 @@ impl LinkBuilder {
 }
 
 /// A one-message conversation.
-pub(crate) fn conversation(agent_id: &str, session_id: &str, content: &str) -> SessionConversation {
+pub(crate) fn conversation(agent_id: &str, session_id: &str, content: &str) -> Conversation {
+    wire_conversation(agent_id, session_id, content).into()
+}
+
+/// A one-message conversation, as a plugin sends it.
+pub(crate) fn wire_conversation(
+    agent_id: &str,
+    session_id: &str,
+    content: &str,
+) -> SessionConversation {
     SessionConversation {
         agent_id: agent_id.into(),
         session_id: session_id.into(),
@@ -290,7 +300,7 @@ pub(crate) struct FakeAdapter {
     pub(crate) quota_polls: Arc<CallGauge>,
     /// When set, the next `poll_quota` panics.
     pub(crate) quota_panics: AtomicBool,
-    pub(crate) conversations: Mutex<HashMap<String, SessionConversation>>,
+    pub(crate) conversations: Mutex<HashMap<String, Conversation>>,
     pub(crate) poll_error: Mutex<Option<String>>,
     pub(crate) links_error: Mutex<Option<String>>,
     pub(crate) conversation_error: Mutex<Option<String>>,
@@ -443,7 +453,7 @@ impl FakeAdapter {
         self
     }
 
-    pub(crate) fn with_conversation(self, conversation: SessionConversation) -> Self {
+    pub(crate) fn with_conversation(self, conversation: Conversation) -> Self {
         lock(&self.conversations).insert(conversation.session_id.clone(), conversation);
         self
     }
@@ -563,18 +573,14 @@ impl AgentAdapter for FakeAdapter {
         Ok(lock(&self.quotas).clone())
     }
 
-    async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
+    async fn get_conversation(&self, session_id: &str) -> AdapterResult<Conversation> {
         if let Some(err) = lock(&self.conversation_error).clone() {
             return Err(AdapterError::other(err));
         }
         Ok(lock(&self.conversations)
             .get(session_id)
             .cloned()
-            .unwrap_or_else(|| SessionConversation {
-                agent_id: self.agent_id.clone(),
-                session_id: session_id.into(),
-                messages: Vec::new(),
-            }))
+            .unwrap_or_else(|| Conversation::empty(&self.agent_id, session_id)))
     }
 
     async fn send_message(

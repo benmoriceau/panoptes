@@ -5,11 +5,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use panoptes_dash_core::adapter::{
     AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, PollContext,
 };
+use panoptes_dash_core::conversation::Conversation;
 use panoptes_dash_core::engine::{ConversationService, DashboardEngine};
 use panoptes_dash_protocol::{
     ConversationMessage, DashboardState, LinkDirection, MessageRole, ModelOption, PROTOCOL_VERSION,
-    ProviderManifest, SessionConversation, SessionEndpoint, SessionLink, SessionSnapshot,
-    SessionStatus, SessionUsage, StatusCounts,
+    ProviderManifest, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus, SessionUsage,
+    StatusCounts,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -271,11 +272,11 @@ pub fn message(role: MessageRole, content: &str) -> ConversationMessage {
 }
 
 /// A conversation of `session_id` made of `messages`.
-pub fn conversation(session_id: &str, messages: Vec<ConversationMessage>) -> SessionConversation {
-    SessionConversation {
+pub fn conversation(session_id: &str, messages: Vec<ConversationMessage>) -> Conversation {
+    Conversation {
         agent_id: AGENT_ID.into(),
         session_id: session_id.into(),
-        messages,
+        messages: messages.into_iter().map(Arc::new).collect(),
     }
 }
 
@@ -545,7 +546,7 @@ impl AgentAdapter for StubAdapter {
     fn get_conversation<'life0, 'life1, 'async_trait>(
         &'life0 self,
         session_id: &'life1 str,
-    ) -> Pin<Box<dyn Future<Output = AdapterResult<SessionConversation>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = AdapterResult<Conversation>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
@@ -557,15 +558,10 @@ impl AgentAdapter for StubAdapter {
             if fail {
                 return Err(AdapterError::other("stub conv err"));
             }
-            Ok(SessionConversation {
+            Ok(Conversation {
                 agent_id: "stub".into(),
                 session_id,
-                messages: vec![ConversationMessage {
-                    role: MessageRole::User,
-                    content: "loaded".into(),
-                    timestamp_ms: None,
-                    label: None,
-                }],
+                messages: vec![Arc::new(message(MessageRole::User, "loaded"))],
             })
         })
     }

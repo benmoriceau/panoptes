@@ -261,7 +261,7 @@ pub trait AgentAdapter: Send + Sync {
         -> AdapterResult<Vec<SessionLink>>;                                 // default: none
     async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>>;        // default: none
     async fn get_conversation(&self, session_id: &str)
-        -> AdapterResult<SessionConversation>;                              // default: empty
+        -> AdapterResult<Conversation>;                                     // default: empty
     async fn send_message(&self, session: &SessionSnapshot, message: &SanitizedMessage,
         from: Option<&SessionEndpoint>) -> AdapterResult<SendMessageResult>; // default: unsupported
     async fn start_session(&self, params: &StartSessionParams, options: &LaunchOptions)
@@ -280,12 +280,13 @@ pub trait AgentAdapter: Send + Sync {
 }
 ```
 
-It differs from `PluginHandler` in four ways. It is `async`. `poll_links` receives the
-sessions found by the same poll. The methods that act on a session receive the engine's own
-copy of it, as this adapter last reported it, instead of a bare id. Three things have no
-counterpart in the protocol: `poll_quota` (what is left of the account's usage limits),
-`LaunchOptions` (which terminal to open the session next to), and `not_running` (why a plugin
-that has stopped cannot answer).
+It differs from `PluginHandler` in five ways. It is `async`. `poll_links` receives the
+sessions found by the same poll. `get_conversation` returns a `Conversation`: a transcript
+whose messages are shared with the caller instead of copied. The methods that act on a session
+receive the engine's own copy of it, as this adapter last reported it, instead of a bare id.
+Three things have no counterpart in the protocol: `poll_quota` (what is left of the account's
+usage limits), `LaunchOptions` (which terminal to open the session next to), and `not_running`
+(why a plugin that has stopped cannot answer).
 
 ### One shape for both providers
 

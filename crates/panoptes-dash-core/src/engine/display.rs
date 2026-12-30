@@ -6,12 +6,17 @@
 //! ones that make it look like another, is refused ([`is_displayable`]) instead of altered:
 //! altering it could make it name something else.
 
-use crate::display_text::{clean_line_in_place, clean_text_in_place, has_unsafe_chars};
+use crate::conversation::Conversation;
+use crate::display_text::{
+    clean_line, clean_line_in_place, clean_text, clean_text_in_place, has_unsafe_chars,
+};
 use panoptes_dash_protocol::question::normalize_snapshot_question;
 use panoptes_dash_protocol::title::normalize_snapshot_title;
 use panoptes_dash_protocol::{
-    ModelOption, ProviderQuota, SessionConversation, SessionEndpoint, SessionLink, SessionSnapshot,
+    ConversationMessage, ModelOption, ProviderQuota, SessionEndpoint, SessionLink, SessionSnapshot,
 };
+use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Whether `endpoint` can be shown as it is, which every published session's must be.
 pub(super) fn is_displayable(endpoint: &SessionEndpoint) -> bool {
@@ -50,11 +55,21 @@ pub(super) fn clean_links(links: &mut [SessionLink]) {
     }
 }
 
-/// Cleans every message of a transcript.
-pub(super) fn clean_conversation(conversation: &mut SessionConversation) {
+/// Cleans every message of a transcript. Those already clean, which is nearly all of them, stay
+/// shared with the provider; each of the others is replaced by a clean copy.
+pub(super) fn clean_conversation(conversation: &mut Conversation) {
     for message in &mut conversation.messages {
-        clean_text_in_place(&mut message.content);
-        clean_note(&mut message.label);
+        let content = clean_text(&message.content);
+        let label = message.label.as_deref().map(clean_line);
+        if matches!(content, Cow::Borrowed(_)) && !matches!(label, Some(Cow::Owned(_))) {
+            continue;
+        }
+        *message = Arc::new(ConversationMessage {
+            role: message.role,
+            content: content.into_owned(),
+            timestamp_ms: message.timestamp_ms,
+            label: label.map(Cow::into_owned),
+        });
     }
 }
 

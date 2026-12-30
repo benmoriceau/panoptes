@@ -290,6 +290,7 @@ fn update_detail(app: &mut App, area: Rect) -> Option<DetailFrame> {
         detail.max_scroll = rows.saturating_sub(viewport);
         detail.scroll =
             scroll::clamp_detail_scroll(detail.scroll, detail.max_scroll, detail.follow_tail);
+        detail.transcript.show(detail.scroll, viewport);
     }
     Some(DetailFrame { session, layout })
 }

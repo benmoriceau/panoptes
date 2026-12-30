@@ -94,7 +94,7 @@ Regardless of track, verify every wire mapping against [`../PROTOCOL.md`](../PRO
   - Map native states to `WaitingForInput`, `Working`, `Idle`, or `Close`.
   - In [`crates/panoptes-dash-core/src/terminal/message.rs`](../../crates/panoptes-dash-core/src/terminal/message.rs), `ensure_sendable` blocks typing on `WaitingForInput` **only when `status_detail` is `Some(...)`**.
   - Therefore: if the target agent's state means *"blocked on an approval/permission dialog"*, map it to `SessionStatus::WaitingForInput` **and populate `status_detail`** (e.g. `Some("permission prompt".into())`). If it simply means *"idle and ready for your next prompt"*, map it to `SessionStatus::Idle` (or leave `status_detail: None`).
-- **`SessionConversation`**:
+- **`SessionConversation`** (a built-in adapter returns `panoptes_dash_core::conversation::Conversation`, whose messages are shared: keep the parsed ones as `Arc<ConversationMessage>` and return those, as the transcript on screen is loaded again at every update):
   - Return chronological `ConversationMessage` items using `MessageRole::{User, Assistant, Tool, Peer, System}` with optional `timestamp_ms` and short `label` (such as tool name or `"to <peer>"` / `"from <peer>"`).
 - **Stay well within poll timeouts**:
   - A dashboard refresh waits `ADAPTER_POLL_TIMEOUT = 850 ms` for `poll_sessions` + `poll_links` combined. A slower poll is left running and applied late, and the provider is shown as "still loading" until then. The one-shot subcommands wait up to 10 s. `StdioPluginAdapter` enforces `800 ms` per RPC call.
@@ -131,11 +131,12 @@ Template (`crates/panoptes-dash-providers/src/<agent>/mod.rs`):
 
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, AgentAdapter, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
+use panoptes_dash_core::conversation::Conversation;
 use panoptes_dash_core::error::SendError;
 use panoptes_dash_core::terminal::SanitizedMessage;
 use panoptes_dash_protocol::{
-    PROTOCOL_VERSION, ProviderManifest, SendMessageResult, SessionConversation, SessionEndpoint,
-    SessionLink, SessionSnapshot,
+    PROTOCOL_VERSION, ProviderManifest, SendMessageResult, SessionEndpoint, SessionLink,
+    SessionSnapshot,
 };
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -179,12 +180,8 @@ impl ProviderState {
         Ok(Vec::new())
     }
 
-    fn conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
-        Ok(SessionConversation {
-            agent_id: AGENT_ID.to_string(),
-            session_id: session_id.to_string(),
-            messages: Vec::new(),
-        })
+    fn conversation(&self, session_id: &str) -> AdapterResult<Conversation> {
+        Ok(Conversation::empty(AGENT_ID, session_id))
     }
 }
 
@@ -256,7 +253,7 @@ impl AgentAdapter for MyAgentAdapter {
         Ok(Vec::new())
     }
 
-    async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
+    async fn get_conversation(&self, session_id: &str) -> AdapterResult<Conversation> {
         let state = Arc::clone(&self.state);
         let session_id = session_id.to_string();
         run_blocking("conversation read", move || state.conversation(&session_id)).await

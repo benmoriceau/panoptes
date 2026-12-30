@@ -19,6 +19,7 @@ use super::transcript::TranscriptMetadata;
 use crate::transcript_cache::{ConversationCache, TranscriptCache, is_gone};
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
+use panoptes_dash_core::conversation::Conversation;
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
 };
@@ -33,8 +34,7 @@ use panoptes_dash_core::terminal::{
 };
 use panoptes_dash_protocol::{
     ModelOption, ProviderQuota, RestartSessionResult, ResumeSessionResult, SendMessageResult,
-    SessionConversation, SessionLink, SessionSnapshot, SetModelResult, StartSessionParams,
-    StartSessionResult,
+    SessionLink, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -248,18 +248,14 @@ impl ClaudeState {
     }
 
     /// The conversation of `session_id`; empty when its transcript cannot be found.
-    pub fn conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
-        let empty = || SessionConversation {
-            agent_id: AGENT_ID.to_string(),
-            session_id: session_id.to_string(),
-            messages: Vec::new(),
-        };
+    pub fn conversation(&self, session_id: &str) -> AdapterResult<Conversation> {
+        let empty = || Conversation::empty(AGENT_ID, session_id);
         let Some(path) = self.find_transcript(session_id)? else {
             return Ok(empty());
         };
 
         match self.lock_cache().conversations.refresh(&path) {
-            Ok(state) => Ok(SessionConversation {
+            Ok(state) => Ok(Conversation {
                 messages: state.messages.clone(),
                 ..empty()
             }),

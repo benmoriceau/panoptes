@@ -5,16 +5,15 @@ use crate::cli::ShowArgs;
 use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
 use crate::tui;
 use anyhow::Result;
-use panoptes_dash_protocol::{
-    ConversationMessage, MessageRole, SessionConversation, SessionSnapshot,
-};
+use panoptes_dash_core::conversation::Conversation;
+use panoptes_dash_protocol::{ConversationMessage, MessageRole, SessionSnapshot};
 use std::io::{self, Write};
 
 /// Width of the `=====` rule under the header.
 const RULE_WIDTH: usize = 96;
 
 /// Polls once, resolves the session argument and prints its transcript as text or, with
-/// `--json`, as `SessionConversation`.
+/// `--json`, as a `SessionConversation`.
 ///
 /// # Errors
 /// The session argument is unknown or ambiguous, the transcript cannot be read, or writing to
@@ -43,7 +42,7 @@ pub async fn run(mut runtime: Runtime, args: &ShowArgs) -> Result<()> {
 pub fn write_conversation<W: Write>(
     w: &mut W,
     session: &SessionSnapshot,
-    conversation: &SessionConversation,
+    conversation: &Conversation,
 ) -> io::Result<()> {
     write_header(w, session)?;
     if conversation.messages.is_empty() {
@@ -102,6 +101,7 @@ mod tests {
     use crate::test_support::session;
     use panoptes_dash_protocol::SessionUsage;
     use rstest::rstest;
+    use std::sync::Arc;
 
     fn message(role: MessageRole, content: &str, label: Option<&str>) -> ConversationMessage {
         ConversationMessage {
@@ -112,15 +112,15 @@ mod tests {
         }
     }
 
-    fn conversation(messages: Vec<ConversationMessage>) -> SessionConversation {
-        SessionConversation {
+    fn conversation(messages: Vec<ConversationMessage>) -> Conversation {
+        Conversation {
             agent_id: "agent-alpha".into(),
             session_id: "s1".into(),
-            messages,
+            messages: messages.into_iter().map(Arc::new).collect(),
         }
     }
 
-    fn render(session: &SessionSnapshot, conversation: &SessionConversation) -> String {
+    fn render(session: &SessionSnapshot, conversation: &Conversation) -> String {
         let mut buf = Vec::new();
         write_conversation(&mut buf, session, conversation).unwrap();
         String::from_utf8(buf).unwrap()

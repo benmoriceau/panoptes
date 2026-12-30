@@ -6,9 +6,10 @@ use crate::tui::action::Effect;
 use crate::tui::state::{
     ComposerState, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, failures, find_session,
 };
+use panoptes_dash_core::conversation::Conversation;
 use panoptes_dash_protocol::{
-    DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
-    SessionEndpoint, SetModelResult, StartSessionResult,
+    DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionEndpoint,
+    SetModelResult, StartSessionResult,
 };
 use std::time::Duration;
 
@@ -177,7 +178,7 @@ impl App {
         &mut self,
         target: &SessionEndpoint,
         ticket: LoadTicket,
-        result: Result<SessionConversation, String>,
+        result: Result<Conversation, String>,
     ) -> Vec<Effect> {
         let Some(detail) = self.modal.detail_mut() else {
             return Vec::new();

@@ -1,7 +1,8 @@
 //! The transcripts that plugins pushed, up to a limit for each agent.
 
 use super::retention::MAX_UNREPORTED_PER_AGENT;
-use panoptes_dash_protocol::{ConversationMessage, SessionConversation, SessionEndpoint};
+use crate::conversation::Conversation;
+use panoptes_dash_protocol::{ConversationMessage, SessionEndpoint};
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -29,14 +30,14 @@ struct AgentConversations {
 }
 
 struct Entry {
-    conversation: SessionConversation,
+    conversation: Conversation,
     bytes: usize,
     /// Which push of the agent it came with.
     push: u64,
 }
 
 impl PushedConversations {
-    pub(super) fn get(&self, endpoint: &SessionEndpoint) -> Option<SessionConversation> {
+    pub(super) fn get(&self, endpoint: &SessionEndpoint) -> Option<Conversation> {
         // A poisoned lock only means a writer panicked mid-insert; the map is still usable.
         let agents = self.0.read().unwrap_or_else(PoisonError::into_inner);
         let entry = agents
@@ -46,7 +47,7 @@ impl PushedConversations {
         Some(entry.conversation.clone())
     }
 
-    pub(super) fn insert(&self, endpoint: SessionEndpoint, conversation: SessionConversation) {
+    pub(super) fn insert(&self, endpoint: SessionEndpoint, conversation: Conversation) {
         self.0
             .write()
             .unwrap_or_else(PoisonError::into_inner)
@@ -64,7 +65,7 @@ impl PushedConversations {
 }
 
 impl AgentConversations {
-    fn insert(&mut self, session_id: String, conversation: SessionConversation) {
+    fn insert(&mut self, session_id: String, conversation: Conversation) {
         self.remove(&session_id);
         let bytes = size_of_conversation(&conversation);
         self.pushes += 1;
@@ -94,13 +95,14 @@ impl AgentConversations {
 }
 
 /// Roughly the memory `conversation` takes.
-fn size_of_conversation(conversation: &SessionConversation) -> usize {
+fn size_of_conversation(conversation: &Conversation) -> usize {
     let texts: usize = conversation
         .messages
         .iter()
         .map(|message| message.content.len() + message.label.as_ref().map_or(0, String::len))
         .sum();
-    texts + conversation.messages.len() * size_of::<ConversationMessage>()
+    let each = size_of::<ConversationMessage>() + size_of::<Arc<ConversationMessage>>();
+    texts + conversation.messages.len() * each
 }
 
 #[cfg(test)]

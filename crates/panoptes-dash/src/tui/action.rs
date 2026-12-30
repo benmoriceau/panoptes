@@ -13,9 +13,10 @@ use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use crossterm::event::{Event, KeyEvent, KeyEventKind};
+use panoptes_dash_core::conversation::Conversation;
 use panoptes_dash_protocol::{
-    DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
-    SessionEndpoint, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
+    DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionEndpoint,
+    SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -251,7 +252,7 @@ pub enum AppEvent {
         /// The ticket of the request.
         ticket: LoadTicket,
         /// The conversation, or the error.
-        result: Result<SessionConversation, String>,
+        result: Result<Conversation, String>,
     },
     /// [`Effect::SendMessage`] finished.
     MessageSent {

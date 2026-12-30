@@ -4,8 +4,9 @@
 use super::TextArea;
 use crate::tui::widgets::detail::composer::{ComposerRows, composer_rows};
 use crate::tui::widgets::detail::conversation::TranscriptCache;
+use panoptes_dash_core::conversation::Conversation;
 use panoptes_dash_core::terminal::MAX_MESSAGE_CHARS;
-use panoptes_dash_protocol::{SessionConversation, SessionEndpoint, SessionSnapshot};
+use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 
 /// Identifies one conversation load. Tickets increase over the dashboard's lifetime, so an
 /// answer can be matched to the detail view that asked for it and ordered against the others.
@@ -163,7 +164,7 @@ pub struct DetailState {
     /// That session as last seen in the dashboard state (shown if it disappears from it).
     pub last_seen: SessionSnapshot,
     /// Last loaded conversation.
-    pub conversation: Option<SessionConversation>,
+    pub conversation: Option<Conversation>,
     /// Last load error.
     pub error: Option<String>,
     /// First visible transcript row.
@@ -180,7 +181,7 @@ pub struct DetailState {
     pub unsent: Option<String>,
     /// Conversation loads in flight.
     pub loads: ConversationLoads,
-    /// Wrapped transcript rows, rebuilt only when the conversation or width changes.
+    /// Wrapped transcript rows on screen (prepared by the layout step).
     pub transcript: TranscriptCache,
 }
 
@@ -231,7 +232,7 @@ impl DetailState {
     }
 
     /// Stores a freshly loaded conversation.
-    pub fn set_conversation(&mut self, conversation: SessionConversation) {
+    pub fn set_conversation(&mut self, conversation: Conversation) {
         self.conversation = Some(conversation);
         self.error = None;
     }
@@ -305,7 +306,7 @@ mod tests {
     #[test]
     fn set_error_keeps_previous_conversation() {
         let mut d = scrolled(0, 0);
-        d.set_conversation(SessionConversation::default());
+        d.set_conversation(Conversation::default());
         d.set_error("boom".into());
         assert!(d.conversation.is_some());
         assert_eq!(d.error.as_deref(), Some("boom"));

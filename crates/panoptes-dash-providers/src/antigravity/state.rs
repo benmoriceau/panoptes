@@ -18,6 +18,7 @@ use super::summary_db::{
 };
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
+use panoptes_dash_core::conversation::Conversation;
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
 };
@@ -32,8 +33,8 @@ use panoptes_dash_core::terminal::{
 };
 use panoptes_dash_protocol::{
     ModelOption, ProviderQuota, RestartSessionResult, ResumeSessionResult, SendMessageResult,
-    SessionConversation, SessionLink, SessionSnapshot, SessionStatus, SetModelResult,
-    StartSessionParams, StartSessionResult,
+    SessionLink, SessionSnapshot, SessionStatus, SetModelResult, StartSessionParams,
+    StartSessionResult,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -428,12 +429,8 @@ impl AntigravityState {
         build_links(&guard.link_activities, sessions)
     }
 
-    pub fn conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
-        let empty = || SessionConversation {
-            agent_id: AGENT_ID.to_string(),
-            session_id: session_id.to_string(),
-            messages: Vec::new(),
-        };
+    pub fn conversation(&self, session_id: &str) -> AdapterResult<Conversation> {
+        let empty = || Conversation::empty(AGENT_ID, session_id);
         if !is_valid_session_id(session_id) {
             return Ok(empty());
         }
@@ -442,7 +439,7 @@ impl AntigravityState {
         };
 
         match self.lock_cache().conversations.refresh(&path) {
-            Ok(state) => Ok(SessionConversation {
+            Ok(state) => Ok(Conversation {
                 messages: state.messages(),
                 ..empty()
             }),

@@ -6,6 +6,7 @@ use super::send::{self, CommandPolicy, SendTargets};
 use super::{display, model, restart, resume, start, title};
 use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions};
 use crate::clock::now_ms;
+use crate::conversation::Conversation;
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
     StartSessionError,
@@ -14,9 +15,8 @@ use crate::peer_links::PeerLinkStore;
 use crate::provider_support::run_blocking;
 use panoptes_dash_protocol::peer::peer_message_summary;
 use panoptes_dash_protocol::{
-    ModelOption, RestartSessionResult, ResumeSessionResult, SendMessageResult, SessionConversation,
-    SessionEndpoint, SessionSnapshot, SetModelResult, SetTitleResult, StartSessionParams,
-    StartSessionResult,
+    ModelOption, RestartSessionResult, ResumeSessionResult, SendMessageResult, SessionEndpoint,
+    SessionSnapshot, SetModelResult, SetTitleResult, StartSessionParams, StartSessionResult,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,7 +60,7 @@ impl ConversationService {
         &self,
         agent_id: &str,
         session_id: &str,
-    ) -> Result<SessionConversation, AdapterError> {
+    ) -> Result<Conversation, AdapterError> {
         if let Some(adapter) = self.registry.find(agent_id)
             && adapter.manifest().supports_poll
         {
@@ -82,11 +82,7 @@ impl ConversationService {
         Ok(self
             .pushed
             .get(&endpoint)
-            .unwrap_or_else(|| SessionConversation {
-                agent_id: agent_id.to_string(),
-                session_id: session_id.to_string(),
-                messages: Vec::new(),
-            }))
+            .unwrap_or_else(|| Conversation::empty(agent_id, session_id)))
     }
 
     /// Sends `message` to the session identified by `session`'s agent and session ids.
@@ -310,7 +306,7 @@ pub(super) fn resolve_launch_options(
 mod tests {
     use crate::adapter::{AdapterRegistry, PollContext};
     use crate::engine::DashboardEngine;
-    use crate::test_support::{FakeAdapter, conversation, lock};
+    use crate::test_support::{FakeAdapter, conversation, lock, wire_conversation};
     use panoptes_dash_protocol::PluginNotification;
     use std::sync::Arc;
     use std::time::Duration;
@@ -327,7 +323,7 @@ mod tests {
         engine
             .ingest_sender()
             .try_send(PluginNotification::ConversationSnapshot {
-                conversation: conversation(agent_id, session_id, text),
+                conversation: wire_conversation(agent_id, session_id, text),
             })
             .unwrap();
         engine.tick_once().await;
@@ -410,13 +406,13 @@ mod tests {
 
     #[tokio::test]
     async fn provider_transcripts_are_returned_without_control_codes() {
-        let mut hostile = conversation(
+        let mut hostile = wire_conversation(
             "poller",
             "s1",
             "\x1b[32mok\x1b[0m\r\n\tdone\x1b]52;c;ZXZpbA==\x07",
         );
         hostile.messages[0].label = Some("Read\u{9b}2J\nfile".into());
-        let adapter = Arc::new(FakeAdapter::new("poller").with_conversation(hostile));
+        let adapter = Arc::new(FakeAdapter::new("poller").with_conversation(hostile.into()));
         let conv = engine_with(vec![adapter])
             .await
             .conversation_service()
@@ -425,5 +421,21 @@ mod tests {
             .unwrap();
         assert_eq!(conv.messages[0].content, "ok\n\tdone");
         assert_eq!(conv.messages[0].label.as_deref(), Some("Read file"));
+    }
+
+    /// A transcript can take tens of megabytes, and is loaded again at every update.
+    #[tokio::test]
+    async fn clean_messages_are_shared_with_the_provider() {
+        let mut held = conversation("poller", "s1", "clean\n\ttext");
+        let hostile = conversation("poller", "s1", "\x1b[32mhostile");
+        held.messages.extend(hostile.messages);
+        let adapter = Arc::new(FakeAdapter::new("poller").with_conversation(held.clone()));
+        let service = engine_with(vec![adapter]).await.conversation_service();
+
+        let loaded = service.get_conversation("poller", "s1").await.unwrap();
+
+        assert!(Arc::ptr_eq(&loaded.messages[0], &held.messages[0]));
+        assert_eq!(loaded.messages[1].content, "hostile");
+        assert_eq!(held.messages[1].content, "\x1b[32mhostile");
     }
 }

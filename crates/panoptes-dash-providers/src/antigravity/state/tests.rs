@@ -197,3 +197,17 @@ fn a_failed_poll_keeps_the_cache() {
     rewrite_unnoticed(&path, "Old", "New");
     assert_eq!(title_of(&tick(&state), "s1"), "Old title");
 }
+
+/// The conversation on screen is loaded again at every dashboard update.
+#[test]
+fn a_conversation_loaded_again_shares_its_messages() {
+    let home = AntigravityHome::new();
+    write_session(&home, "s1", "Fix the build");
+    let state = state(&home, FakeRunner::new());
+    let first = state.conversation("s1").unwrap().messages;
+
+    let again = state.conversation("s1").unwrap().messages;
+
+    assert_eq!(first[0].content, "Fix the build");
+    assert!(Arc::ptr_eq(&first[0], &again[0]));
+}

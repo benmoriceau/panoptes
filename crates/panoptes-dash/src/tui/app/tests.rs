@@ -14,9 +14,8 @@ use crate::tui::test_support::{
     press, render_screen, sample_dashboard, sample_sessions, select, selected_id, type_text,
 };
 use crossterm::event::KeyCode;
-use panoptes_dash_protocol::{
-    DashboardState, MessageRole, SessionConversation, SessionEndpoint, SessionStatus,
-};
+use panoptes_dash_core::conversation::Conversation;
+use panoptes_dash_protocol::{DashboardState, MessageRole, SessionEndpoint, SessionStatus};
 use std::time::Duration;
 
 fn handle(app: &mut App, event: AppEvent) -> Vec<Effect> {
@@ -69,7 +68,7 @@ fn shown_messages(app: &App) -> Vec<String> {
     app.modal
         .detail()
         .and_then(|d| d.conversation.as_ref())
-        .map(|c: &SessionConversation| c.messages.iter().map(|m| m.content.clone()).collect())
+        .map(|c: &Conversation| c.messages.iter().map(|m| m.content.clone()).collect())
         .unwrap_or_default()
 }
 
