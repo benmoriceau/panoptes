@@ -35,6 +35,22 @@ pub fn write_executable(path: &std::path::Path, contents: &str) {
     );
 }
 
+/// Writes a stdio plugin with [`write_executable`] and runs it once without input, which ends it.
+///
+/// macOS checks a new executable on its first launch. With many tests writing scripts at once,
+/// that can take longer than the few seconds a plugin has to answer the handshake.
+#[cfg(unix)]
+pub fn write_plugin(path: &std::path::Path, contents: &str) {
+    use std::process::{Command, Stdio};
+    write_executable(path, contents);
+    let status = Command::new(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{} failed: {status}", path.display());
+}
+
 /// Agent ID used by every builder in this module.
 pub const AGENT_ID: &str = "agent-alpha";
 

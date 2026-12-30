@@ -197,7 +197,7 @@ mod tests {
     use super::*;
     use crate::cli::Cli;
     #[cfg(unix)]
-    use crate::test_support::write_executable;
+    use crate::test_support::{write_executable, write_plugin};
     use clap::Parser;
     use panoptes_dash_core::adapter::AdapterResult;
     use panoptes_dash_protocol::{
@@ -299,7 +299,7 @@ done
 "#
         .replace("AGENT_ID", agent_id);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        write_executable(path, &script);
+        write_plugin(path, &script);
     }
 
     #[cfg(unix)]
