@@ -19,7 +19,7 @@ For internal system architecture and how components communicate inside `panoptes
 
 ## 2. Canonical Data Model
 
-Every type below is defined in [`crates/panoptes-dash-protocol/src/lib.rs`](../crates/panoptes-dash-protocol/src/lib.rs).
+Every type below is defined in [`crates/panoptes-dash-protocol/src/`](../crates/panoptes-dash-protocol/src/); its [`lib.rs`](../crates/panoptes-dash-protocol/src/lib.rs) lists them by file.
 
 Displayed strings may contain anything, but the core removes terminal escape sequences, control characters and deceptive invisible characters from them. Those are direction marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and the zero-width U+200B, U+2060 and U+FEFF. Newlines and tabs are kept in `ConversationMessage::content` and become spaces in one-line fields such as `title`. Identifiers are never altered, so they must not contain control characters or those invisible ones: a plugin whose `agent_id` does is refused at the handshake, and sessions and transcripts whose `agent_id` or `session_id` does are ignored.
 

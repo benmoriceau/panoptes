@@ -81,7 +81,7 @@ the top of every module, which says what that module owns.
 
 | To change… | Go to |
 |---|---|
-| Wire types (sessions, usage, links, conversations, JSON-RPC) | `crates/panoptes-dash-protocol/src/lib.rs` |
+| Wire types (sessions, usage, links, conversations, JSON-RPC) | `crates/panoptes-dash-protocol/src/{session,provider,link,conversation,dashboard,action,notification,json_rpc,methods,error_codes}.rs`, all exported from `lib.rs` |
 | The plugin SDK loop | `crates/panoptes-dash-protocol/src/sdk.rs`, plus `examples/mock_custom_agent.rs` |
 | Polling, merging, closing and dismissing sessions | `crates/panoptes-dash-core/src/engine/{mod,poll,store}.rs` |
 | How long closed sessions stay, and how many sessions and transcripts a plugin can push | `crates/panoptes-dash-core/src/engine/{retention,pushed_conversations}.rs` |

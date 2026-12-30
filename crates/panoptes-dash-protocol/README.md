@@ -224,7 +224,7 @@ The recipe has a complete Python template ([Phase 4B.2][recipe]).
 
 ## The data model at a glance
 
-All types are in [`src/lib.rs`][lib]. Field-by-field tables are in
+All types are listed by file in [`src/lib.rs`][lib]. Field-by-field tables are in
 [`docs/PROTOCOL.md`][protocol].
 
 | Type | What it carries |

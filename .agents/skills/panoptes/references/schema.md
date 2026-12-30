@@ -1,6 +1,6 @@
 # `panoptes` JSON Schema Reference
 
-Reference schemas matching `crates/panoptes-dash-protocol/src/lib.rs` printed by `panoptes list --json`, `panoptes show <id> --json`, `panoptes send --json`, `panoptes start --json`, and `panoptes resume --json`.
+Reference schemas matching the types in `crates/panoptes-dash-protocol/src/` printed by `panoptes list --json`, `panoptes show <id> --json`, `panoptes send --json`, `panoptes start --json`, and `panoptes resume --json`.
 
 Text fields carry no terminal escape sequences, control characters (except newlines and tabs in message `content`) or invisible characters that disguise text, such as right-to-left overrides and zero-width spaces. `metadata` is passed through as the provider reported it.
 
