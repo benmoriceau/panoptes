@@ -2,6 +2,7 @@
 //! during the dashboard lifetime, and publishes live state updates.
 //!
 //! - `poll`: the session and link polls, at most one of each running per adapter.
+//! - `quotas`: the account-quota checks, and the figures as of each provider's last good one.
 //! - `store`: the merged session view, closing, dismissal, provider-verified copies.
 //! - `links` and `clustering`: link merging, communication clusters, published order.
 //! - `conversation`: [`ConversationService`], transcripts, sending, starting and resuming
@@ -19,6 +20,7 @@ mod display;
 mod links;
 mod model;
 mod poll;
+mod quotas;
 mod restart;
 mod resume;
 mod send;
@@ -27,17 +29,18 @@ mod store;
 mod title;
 
 pub use conversation::ConversationService;
+pub use quotas::QUOTA_STALE_AFTER;
 
 use crate::adapter::{AdapterRegistry, PollContext};
 use crate::clock::now_ms;
 use crate::display_text::clean_line_in_place;
-use crate::error::error_chain;
 use crate::peer_links::{FileStamp, reload_if_changed};
 use conversation::PushedConversations;
 use panoptes_dash_protocol::{
-    DashboardState, PluginNotification, ProviderQuota, SessionEndpoint, SessionLink, StatusCounts,
+    DashboardState, PluginNotification, SessionEndpoint, SessionLink, StatusCounts,
 };
 use poll::AdapterPolls;
+use quotas::{QuotaBoard, QuotaCheck};
 use send::SendTargets;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,12 +56,6 @@ const ADAPTER_POLL_TIMEOUT: Duration = Duration::from_millis(850);
 /// single answer, where a missing session looks like one that does not exist, and the first
 /// poll of a large history can take seconds.
 const ONE_SHOT_POLL_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How often remaining provider quotas are refreshed in the background.
-const QUOTA_POLL_INTERVAL: Duration = Duration::from_secs(30);
-
-/// How long one adapter's quota lookup may take before it is skipped for this cycle.
-const QUOTA_POLL_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// How many push notifications from stdio plugins may wait for the engine. When the queue is
 /// full, plugins wait for room (their notifications are never dropped).
@@ -78,8 +75,7 @@ pub struct DashboardEngine {
     store: SessionStore,
     pushed_conversations: PushedConversations,
     quota_polling: bool,
-    quotas: Vec<ProviderQuota>,
-    quotas_updated_at_ms: Option<u64>,
+    quotas: QuotaBoard,
     link_store_path: Option<PathBuf>,
     persisted_links: Vec<SessionLink>,
     link_store_stamp: Option<FileStamp>,
@@ -107,6 +103,7 @@ impl DashboardEngine {
 
         Self {
             polls: AdapterPolls::new(&registry, poll_ctx),
+            quotas: QuotaBoard::new(registry.adapters().len()),
             registry,
             interval,
             state_tx,
@@ -118,8 +115,6 @@ impl DashboardEngine {
             store: SessionStore::new(pushed_conversations.clone()),
             pushed_conversations,
             quota_polling: true,
-            quotas: Vec::new(),
-            quotas_updated_at_ms: None,
             link_store_path: None,
             persisted_links: Vec::new(),
             link_store_stamp: None,
@@ -232,11 +227,16 @@ impl DashboardEngine {
     /// Polls every adapter for remaining account quotas once and publishes the updated state,
     /// whatever [`Self::with_quota_polling`] says about the background refresh.
     pub async fn refresh_quotas_once(&mut self) -> DashboardState {
-        self.quotas = poll_all_quotas(&self.registry).await;
-        if !self.quotas.is_empty() {
-            self.quotas_updated_at_ms = Some(now_ms());
-        }
+        let checks = quotas::check_all(&self.registry).await;
+        self.record_quotas(checks);
         self.publish()
+    }
+
+    fn record_quotas(&mut self, checks: Vec<QuotaCheck>) {
+        let now = now_ms();
+        for check in checks {
+            self.quotas.record(check, now);
+        }
     }
 
     /// Runs the engine loop until `shutdown_rx` turns `true` or closes, then shuts every
@@ -245,11 +245,11 @@ impl DashboardEngine {
     /// Everything that arrives (poll results, pushes, dismissals, quotas) is an event of its
     /// own here, so nothing waits for a slow adapter.
     pub async fn run(mut self, mut shutdown_rx: watch::Receiver<bool>) {
-        let (quota_tx, mut quota_rx) = mpsc::channel::<Vec<ProviderQuota>>(2);
+        let (quota_tx, mut quota_rx) = mpsc::channel::<Vec<QuotaCheck>>(2);
         // With polling off, `quota_tx` is dropped here and the `quota_rx` branch never fires.
         let quota_task = self
             .quota_polling
-            .then(|| spawn_quota_poller(self.registry.clone(), shutdown_rx.clone(), quota_tx));
+            .then(|| quotas::spawn_poller(self.registry.clone(), shutdown_rx.clone(), quota_tx));
 
         // The first tick is immediate.
         let mut ticker = tokio::time::interval(self.interval);
@@ -265,16 +265,9 @@ impl DashboardEngine {
                     self.apply_polled(polled).await;
                     self.publish();
                 }
-                Some(quotas) = quota_rx.recv() => {
-                    let changed = self.quotas != quotas;
-                    self.quotas = quotas;
-                    if !self.quotas.is_empty() {
-                        self.quotas_updated_at_ms = Some(now_ms());
-                        self.publish();
-                    } else if changed {
-                        self.quotas_updated_at_ms = None;
-                        self.publish();
-                    }
+                Some(checks) = quota_rx.recv() => {
+                    self.record_quotas(checks);
+                    self.publish();
                 }
                 Some(notification) = self.ingest_rx.recv() => {
                     self.store.apply_notification(notification, now_ms());
@@ -340,6 +333,7 @@ impl DashboardEngine {
         let sessions = clustering::order_sessions(sessions, &groups, arrival_seq);
         let mut errors: Vec<String> = self.polls.problems().chain(self.store.refused()).collect();
         errors.iter_mut().for_each(clean_line_in_place);
+        let quotas = self.quotas.current(now);
         DashboardState {
             generated_at_ms: now,
             counts: StatusCounts::from_sessions(&sessions),
@@ -347,72 +341,11 @@ impl DashboardEngine {
             providers: self.registry.manifests(),
             links,
             groups,
-            quotas: self.quotas.clone(),
-            quotas_updated_at_ms: self.quotas_updated_at_ms,
+            quotas_updated_at_ms: quotas.iter().filter_map(|quota| quota.updated_at_ms).max(),
+            quotas,
             errors,
         }
     }
-}
-
-/// Polls every adapter for remaining quotas concurrently. Failures and timeouts are logged at
-/// debug level and omitted so missing tools never surface as dashboard errors.
-async fn poll_all_quotas(registry: &AdapterRegistry) -> Vec<ProviderQuota> {
-    let tasks: Vec<(String, _)> = registry
-        .adapters()
-        .iter()
-        .map(|adapter| {
-            let agent_id = adapter.manifest().agent_id;
-            let adapter = Arc::clone(adapter);
-            let task = tokio::spawn(async move {
-                tokio::time::timeout(QUOTA_POLL_TIMEOUT, adapter.poll_quota()).await
-            });
-            (agent_id, task)
-        })
-        .collect();
-
-    let mut quotas = Vec::new();
-    for (agent_id, task) in tasks {
-        match task.await {
-            Ok(Ok(Ok(entries))) => quotas.extend(display::clean_quotas(entries)),
-            Ok(Ok(Err(err))) => {
-                tracing::debug!(agent_id, error = %error_chain(&err), "quota poll failed");
-            }
-            Ok(Err(_elapsed)) => {
-                tracing::debug!(agent_id, "quota poll timed out");
-            }
-            Err(err) => {
-                tracing::debug!(agent_id, error = %err, "quota poll task panicked");
-            }
-        }
-    }
-    quotas
-}
-
-/// Periodically refreshes provider quotas in the background without slowing session polls.
-fn spawn_quota_poller(
-    registry: AdapterRegistry,
-    mut shutdown_rx: watch::Receiver<bool>,
-    quota_tx: mpsc::Sender<Vec<ProviderQuota>>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(QUOTA_POLL_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                _ = ticker.tick() => {
-                    let quotas = poll_all_quotas(&registry).await;
-                    if quota_tx.send(quotas).await.is_err() {
-                        break;
-                    }
-                }
-                res = shutdown_rx.changed() => {
-                    if res.is_err() || *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
-            }
-        }
-    })
 }
 
 #[cfg(test)]
@@ -420,8 +353,6 @@ mod tests {
     use super::*;
     use crate::test_support::{FakeAdapter, endpoint, link, lock, session};
     use panoptes_dash_protocol::{LinkDirection, SessionStatus};
-    use rstest::rstest;
-    use std::sync::atomic::Ordering;
 
     fn engine_with(adapters: impl IntoIterator<Item = Arc<FakeAdapter>>) -> DashboardEngine {
         let mut registry = AdapterRegistry::new();
@@ -919,104 +850,5 @@ mod tests {
         ]);
         let after = engine.tick_once().await;
         assert_eq!(ids(&after), vec!["brand-new", "third", "second", "first"]);
-    }
-
-    #[tokio::test]
-    async fn quota_refresh_collects_available_quotas_and_ignores_failing_providers() {
-        use panoptes_dash_protocol::QuotaWindow;
-
-        let ok_adapter = Arc::new(FakeAdapter::new("ok").with_quotas(vec![ProviderQuota {
-            agent_id: "ok".into(),
-            label: "Ok".into(),
-            session: Some(QuotaWindow {
-                remaining_percent: 88.0,
-                resets_at_ms: None,
-            }),
-            weekly: Some(QuotaWindow {
-                remaining_percent: 71.0,
-                resets_at_ms: None,
-            }),
-        }]));
-        let failing_adapter = Arc::new(FakeAdapter::new("missing"));
-        *lock(&failing_adapter.quota_error) = Some("tool not installed".into());
-
-        let mut engine = engine_with([ok_adapter, failing_adapter]);
-        let state = engine.refresh_quotas_once().await;
-        assert!(state.errors.is_empty());
-        assert_eq!(state.quotas.len(), 1);
-        assert_eq!(state.quotas[0].label, "Ok");
-        assert_eq!(
-            state.quotas[0].session.as_ref().unwrap().remaining_percent,
-            88.0
-        );
-        assert_eq!(
-            state.quotas[0].weekly.as_ref().unwrap().remaining_percent,
-            71.0
-        );
-    }
-
-    #[tokio::test]
-    async fn run_publishes_quotas_from_background_poller() {
-        use panoptes_dash_protocol::QuotaWindow;
-
-        let adapter = Arc::new(FakeAdapter::new("ok").with_quotas(vec![ProviderQuota {
-            agent_id: "ok".into(),
-            label: "Ok".into(),
-            session: Some(QuotaWindow {
-                remaining_percent: 95.0,
-                resets_at_ms: None,
-            }),
-            weekly: Some(QuotaWindow {
-                remaining_percent: 80.0,
-                resets_at_ms: None,
-            }),
-        }]));
-        let engine = engine_with([adapter]);
-        let mut rx = engine.state_receiver();
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let handle = tokio::spawn(engine.run(shutdown_rx));
-
-        let mut found = false;
-        for _ in 0..5 {
-            let state = next_state(&mut rx).await;
-            if !state.quotas.is_empty() {
-                assert_eq!(state.quotas[0].label, "Ok");
-                found = true;
-                break;
-            }
-        }
-        assert!(found, "background quota poller did not publish quotas");
-
-        shutdown_tx.send(true).unwrap();
-        handle.await.unwrap();
-    }
-
-    #[rstest]
-    #[case::enabled(true, 3)]
-    #[case::disabled(false, 0)]
-    #[tokio::test(start_paused = true)]
-    async fn run_polls_quotas_at_start_and_every_interval_unless_disabled(
-        #[case] enabled: bool,
-        #[case] expected_polls: usize,
-    ) {
-        let adapter = Arc::new(FakeAdapter::new("ok").with_quotas(vec![ProviderQuota {
-            agent_id: "ok".into(),
-            label: "Ok".into(),
-            session: None,
-            weekly: None,
-        }]));
-        let engine = engine_with([adapter.clone()]).with_quota_polling(enabled);
-        let rx = engine.state_receiver();
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let handle = tokio::spawn(engine.run(shutdown_rx));
-
-        tokio::time::sleep(QUOTA_POLL_INTERVAL * 2 + Duration::from_secs(5)).await;
-
-        assert_eq!(adapter.quota_polls.load(Ordering::SeqCst), expected_polls);
-        assert_eq!(!rx.borrow().quotas.is_empty(), enabled);
-
-        shutdown_tx.send(true).unwrap();
-        handle.await.unwrap();
-        assert!(adapter.was_shut_down());
     }
 }

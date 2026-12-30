@@ -158,6 +158,7 @@ Full snapshot printed by `panoptes list --json` and shown by the TUI.
 ```
 
 - `links` and `groups` default to `[]` if omitted on older payloads.
+- `quotas` and `quotas_updated_at_ms` are set only while the dashboard runs, so `list --json` omits them. `ProviderQuota` is `{ "agent_id": string, "label": string, "session"?: QuotaWindow, "weekly"?: QuotaWindow, "updated_at_ms"?: u64 }` and `QuotaWindow` is `{ "remaining_percent": f64, "resets_at_ms"?: u64 }`. `updated_at_ms` is when that provider's figures were read; `quotas_updated_at_ms` is the latest of them.
 - `errors` (`string[]`) is omitted when empty; when present, contains one entry per failing provider/poll error or startup warning. `"<agent_id>: still loading sessions"` means that the provider has not answered yet, so its sessions may be missing or out of date.
 - `counts.total` counts all sessions including `"unknown"` statuses (which have no dedicated counter field).
 

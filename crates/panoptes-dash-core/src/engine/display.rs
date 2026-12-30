@@ -146,13 +146,15 @@ mod tests {
             label: label.into(),
             session: None,
             weekly: None,
+            updated_at_ms: None,
         };
         let adapter = Arc::new(FakeAdapter::new("ag").with_quotas(vec![
             quota("ag", "\x1b]0;OWNED\x07Claude\x1b[0m"),
             quota("ag\x07", "refused"),
         ]));
         let state = engine_with(&adapter).refresh_quotas_once().await;
-        assert_eq!(state.quotas, vec![quota("ag", "Claude")]);
+        let labels: Vec<_> = state.quotas.iter().map(|quota| &quota.label).collect();
+        assert_eq!(labels, ["Claude"]);
     }
 
     #[tokio::test]

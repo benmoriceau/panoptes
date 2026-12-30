@@ -1,15 +1,19 @@
 //! Account quota discovery for Antigravity via `agy usage --json`.
 //!
-//! Runs `agy usage --json` through [`CommandRunner`]. If the `agy` binary is not installed,
-//! exits non-zero, times out, or returns unparseable output, this module logs at debug level
-//! and returns an empty list so missing tools never surface as dashboard errors.
+//! Runs `agy usage --json` through [`CommandRunner`]. Without the `agy` binary there are no
+//! quotas (an empty list). When it exits non-zero, times out, or prints something unexpected,
+//! the check failed, which is a [`QuotaError`].
 
 use super::AGENT_ID;
-use panoptes_dash_core::terminal::{CommandRunner, CommandSpec};
+use panoptes_dash_core::error::QuotaError;
+use panoptes_dash_core::terminal::{CommandRunner, CommandSpec, RunError};
 use panoptes_dash_protocol::{ProviderQuota, QuotaWindow};
 use serde::Deserialize;
+use std::io;
 use std::time::Duration;
 
+/// Names the command in errors.
+const USAGE_COMMAND: &str = "agy usage";
 const QUOTA_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize)]
@@ -43,33 +47,33 @@ struct UsageBucket {
 }
 
 /// Fetches remaining session (5h) and weekly quotas from `agy usage --json`.
-pub(super) fn poll_quota(runner: &dyn CommandRunner) -> Vec<ProviderQuota> {
+pub(super) fn poll_quota(runner: &dyn CommandRunner) -> Result<Vec<ProviderQuota>, QuotaError> {
     let spec = CommandSpec::new("agy")
         .args(["usage", "--json"])
         .timeout(QUOTA_COMMAND_TIMEOUT);
     let output = match runner.run(&spec) {
-        Ok(out) => out,
-        Err(err) => {
-            tracing::debug!(error = %err, "agy usage unavailable");
-            return Vec::new();
+        Ok(output) => output,
+        Err(RunError::Spawn { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
         }
+        Err(err) => return Err(err.into()),
     };
     if !output.success {
-        tracing::debug!(stderr = %output.stderr_text(), "agy usage exited non-zero");
-        return Vec::new();
+        return Err(QuotaError::CommandFailed {
+            command: USAGE_COMMAND,
+            reason: output.stderr_text(),
+        });
     }
     parse_usage_json(&output.stdout_text())
 }
 
 /// Parses the JSON emitted by `agy usage --json` into normalized [`ProviderQuota`] entries.
-pub(super) fn parse_usage_json(raw: &str) -> Vec<ProviderQuota> {
-    let parsed: UsageOutput = match serde_json::from_str(raw) {
-        Ok(v) => v,
-        Err(err) => {
-            tracing::debug!(error = %err, "failed to parse agy usage JSON");
-            return Vec::new();
-        }
-    };
+fn parse_usage_json(raw: &str) -> Result<Vec<ProviderQuota>, QuotaError> {
+    let parsed: UsageOutput =
+        serde_json::from_str(raw).map_err(|source| QuotaError::InvalidAnswer {
+            command: USAGE_COMMAND,
+            source,
+        })?;
     let groups = parsed
         .command
         .and_then(|c| c.data)
@@ -103,15 +107,16 @@ pub(super) fn parse_usage_json(raw: &str) -> Vec<ProviderQuota> {
     }
 
     let multiple = entries.len() > 1;
-    entries
+    Ok(entries
         .into_iter()
         .map(|(name, session, weekly)| ProviderQuota {
             agent_id: AGENT_ID.to_string(),
             label: format_group_label(&name, multiple),
             session,
             weekly,
+            updated_at_ms: None,
         })
-        .collect()
+        .collect())
 }
 
 fn format_group_label(name: &str, multiple: bool) -> String {
@@ -184,7 +189,7 @@ mod tests {
     #[test]
     fn parses_multiple_groups_with_session_and_weekly_windows() {
         let runner = FakeRunner::new().on_program("agy", CommandOutput::ok(SAMPLE_AGY_JSON));
-        let quotas = poll_quota(&runner);
+        let quotas = poll_quota(&runner).unwrap();
 
         let runs = runner.runs();
         assert_eq!(runs.len(), 1);
@@ -221,7 +226,7 @@ mod tests {
                 }
             }
         }"#;
-        let quotas = parse_usage_json(raw);
+        let quotas = parse_usage_json(raw).unwrap();
         assert_eq!(quotas.len(), 1);
         assert_eq!(quotas[0].label, "Antigravity");
         assert_eq!(quotas[0].session.as_ref().unwrap().remaining_percent, 50.0);
@@ -229,17 +234,23 @@ mod tests {
     }
 
     #[test]
-    fn missing_binary_returns_empty() {
+    fn missing_binary_leaves_no_quotas_and_is_not_an_error() {
         let runner = FakeRunner::new().on_program_err("agy", FakeRunner::not_installed);
-        assert!(poll_quota(&runner).is_empty());
+        assert_eq!(poll_quota(&runner).unwrap(), []);
     }
 
     #[test]
-    fn nonzero_exit_and_invalid_json_return_empty() {
-        let failed = FakeRunner::new().on_program("agy", CommandOutput::failed("not logged in"));
-        assert!(poll_quota(&failed).is_empty());
+    fn nonzero_exit_timeout_and_invalid_json_are_errors() {
+        let failed = FakeRunner::new().on_program("agy", CommandOutput::failed("no network"));
+        let err = poll_quota(&failed).unwrap_err();
+        assert_eq!(err.to_string(), "agy usage failed: no network");
+
+        let stuck = FakeRunner::new().on_program_err("agy", FakeRunner::timeout);
+        let err = poll_quota(&stuck).unwrap_err();
+        assert!(matches!(err, QuotaError::Command(_)), "{err:?}");
 
         let bad_json = FakeRunner::new().on_program("agy", CommandOutput::ok("not json"));
-        assert!(poll_quota(&bad_json).is_empty());
+        let err = poll_quota(&bad_json).unwrap_err();
+        assert!(matches!(err, QuotaError::InvalidAnswer { .. }), "{err:?}");
     }
 }

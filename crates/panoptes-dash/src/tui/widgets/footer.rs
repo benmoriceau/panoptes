@@ -1,5 +1,5 @@
 //! Bottom bar: optional remaining-quota rows (horizontal bars for session & weekly windows per
-//! available provider, plus the last refresh time) above key hints and the current notice (or the
+//! available provider, how old they are when they are stale, plus the last refresh time) above key hints and the current notice (or the
 //! first error / startup warning).
 
 use super::key_hints::KeyHints;
@@ -8,12 +8,14 @@ use crate::text::{display_width, truncate_end};
 use crate::tui::keymap::HintEntry;
 use crate::tui::state::Notice;
 use crate::tui::theme::Theme;
+use panoptes_dash_core::engine::QUOTA_STALE_AFTER;
 use panoptes_dash_protocol::{ProviderQuota, QuotaWindow};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
+use std::time::Duration;
 
 /// Maximum width of a notice in the footer.
 const NOTICE_WIDTH: usize = 48;
@@ -39,7 +41,7 @@ pub struct Footer<'a> {
     pub hints: &'a [HintEntry],
     /// Remaining account quotas reported by available providers.
     pub quotas: &'a [ProviderQuota],
-    /// When `quotas` were last refreshed, in milliseconds since the Unix epoch.
+    /// When the most recent of `quotas` was read, in milliseconds since the Unix epoch.
     pub quotas_updated_at_ms: Option<u64>,
     /// Time zone of the quota refresh timestamp.
     pub clock: ClockZone,
@@ -49,7 +51,7 @@ pub struct Footer<'a> {
     pub errors: &'a [String],
     /// Warnings collected at startup.
     pub startup_warnings: &'a [String],
-    /// Current time, for notice expiry.
+    /// Current time, for notice expiry and the age of the quotas.
     pub now_ms: u64,
     /// Colours.
     pub theme: &'a Theme,
@@ -60,6 +62,7 @@ pub fn quota_row_count(
     quotas: &[ProviderQuota],
     quotas_updated_at_ms: Option<u64>,
     clock: ClockZone,
+    now_ms: u64,
     width: u16,
 ) -> usize {
     if quotas.is_empty() || width == 0 {
@@ -70,6 +73,7 @@ pub fn quota_row_count(
         quotas,
         quotas_updated_at_ms,
         clock,
+        now_ms,
         usize::from(width),
         &theme,
     )
@@ -130,6 +134,7 @@ fn build_quota_lines(
     quotas: &[ProviderQuota],
     quotas_updated_at_ms: Option<u64>,
     clock: ClockZone,
+    now_ms: u64,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -149,10 +154,11 @@ fn build_quota_lines(
 
     // Prefer full labels + bars when every provider entry fits on a row; otherwise fall back to
     // compact labels + bars so entries stay readable on narrower terminals.
-    let fmt = if quotas
-        .iter()
-        .all(|q| prefix_w + spans_width(&format_quota_entry(q, QuotaFormat::Full, theme)) <= width)
-    {
+    let fits_in_full = |quota: &ProviderQuota| {
+        let entry = format_quota_entry(quota, QuotaFormat::Full, now_ms, theme);
+        prefix_w + spans_width(&entry) <= width
+    };
+    let fmt = if quotas.iter().all(fits_in_full) {
         QuotaFormat::Full
     } else {
         QuotaFormat::Compact
@@ -183,7 +189,7 @@ fn build_quota_lines(
     let mut row_has_entry = false;
 
     for quota in quotas {
-        let entry = format_quota_entry(quota, fmt, theme);
+        let entry = format_quota_entry(quota, fmt, now_ms, theme);
         let entry_w = spans_width(&entry);
         let needed = if row_has_entry {
             sep_w + entry_w
@@ -240,6 +246,7 @@ fn build_quota_lines(
 fn format_quota_entry(
     quota: &ProviderQuota,
     fmt: QuotaFormat,
+    now_ms: u64,
     theme: &Theme,
 ) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
@@ -280,7 +287,20 @@ fn format_quota_entry(
         };
         push_window(&mut spans, label, weekly, theme);
     }
+    if let Some(age) = stale_age(quota, now_ms) {
+        let minutes = age.as_secs() / 60;
+        spans.push(Span::styled(
+            format!(" ({minutes}m old)"),
+            theme.fg(theme.warning),
+        ));
+    }
     spans
+}
+
+/// How old the figures of `quota` are, if recent checks could not refresh them.
+fn stale_age(quota: &ProviderQuota, now_ms: u64) -> Option<Duration> {
+    let age = Duration::from_millis(now_ms.saturating_sub(quota.updated_at_ms?));
+    (age >= QUOTA_STALE_AFTER).then_some(age)
 }
 
 fn push_window(
@@ -343,6 +363,7 @@ impl Widget for Footer<'_> {
                 self.quotas,
                 self.quotas_updated_at_ms,
                 self.clock,
+                self.now_ms,
                 width,
                 self.theme,
             );
@@ -399,6 +420,11 @@ mod tests {
         buffer_text(&render_widget(footer, width, height))
     }
 
+    fn row_count(quotas: &[ProviderQuota], width: u16) -> usize {
+        let updated = quotas.iter().filter_map(|quota| quota.updated_at_ms).max();
+        quota_row_count(quotas, updated, ClockZone::Utc, FIXED_NOW_MS, width)
+    }
+
     fn sample_quotas() -> Vec<ProviderQuota> {
         vec![
             ProviderQuota {
@@ -412,6 +438,7 @@ mod tests {
                     remaining_percent: 42.0,
                     resets_at_ms: None,
                 }),
+                updated_at_ms: Some(FIXED_NOW_MS),
             },
             ProviderQuota {
                 agent_id: "antigravity".into(),
@@ -424,6 +451,7 @@ mod tests {
                     remaining_percent: 12.0,
                     resets_at_ms: None,
                 }),
+                updated_at_ms: Some(FIXED_NOW_MS),
             },
         ]
     }
@@ -461,7 +489,7 @@ mod tests {
     #[test]
     fn renders_horizontal_bars_and_refresh_time_above_key_hints() {
         let quotas = sample_quotas();
-        let rows = quota_row_count(&quotas, Some(FIXED_NOW_MS), ClockZone::Utc, 160);
+        let rows = row_count(&quotas, 160);
         assert_eq!(rows, 1);
         let out = render_with_quotas(&quotas, Some(FIXED_NOW_MS), None, &[], &[], 160, 2);
         let lines: Vec<&str> = out.lines().collect();
@@ -474,8 +502,28 @@ mod tests {
     }
 
     #[test]
+    fn quotas_that_could_not_be_refreshed_show_their_age() {
+        let mut quotas = sample_quotas();
+        quotas[0].updated_at_ms = Some(FIXED_NOW_MS - 74_999);
+        let out = render_with_quotas(&quotas, Some(FIXED_NOW_MS), None, &[], &[], 160, 2);
+        assert!(!out.contains("old"), "{out}");
+
+        quotas[0].updated_at_ms = Some(FIXED_NOW_MS - 190_000);
+        for (width, claude) in [
+            (160, "Claude: Session ████░ 86% · Weekly ██░░░ 42% (3m old)"),
+            (64, "Claude S:████░ 86% W:██░░░ 42% (3m old)"),
+        ] {
+            let height = u16::try_from(row_count(&quotas, width)).unwrap() + 1;
+            let out =
+                render_with_quotas(&quotas, Some(FIXED_NOW_MS), None, &[], &[], width, height);
+            assert!(out.contains(claude), "{out}");
+            assert_eq!(out.matches("old").count(), 1, "{out}");
+        }
+    }
+
+    #[test]
     fn without_quotas_the_footer_is_one_row_of_key_hints() {
-        assert_eq!(quota_row_count(&[], None, ClockZone::Utc, 160), 0);
+        assert_eq!(row_count(&[], 160), 0);
         let out = render_with_quotas(&[], None, None, &[], &[], 160, 1);
         assert!(out.contains("q: Quit"));
         assert!(!out.contains("Quota") && !out.contains("Updated"));
@@ -484,7 +532,7 @@ mod tests {
     #[test]
     fn wraps_multiple_providers_onto_a_second_row_when_narrower() {
         let quotas = sample_quotas();
-        let rows = quota_row_count(&quotas, Some(FIXED_NOW_MS), ClockZone::Utc, 100);
+        let rows = row_count(&quotas, 100);
         assert_eq!(rows, 2);
         let out = render_with_quotas(&quotas, Some(FIXED_NOW_MS), None, &[], &[], 100, 3);
         let lines: Vec<&str> = out.lines().collect();

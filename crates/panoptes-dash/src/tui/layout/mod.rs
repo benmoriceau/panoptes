@@ -120,6 +120,7 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
         &app.state.quotas,
         app.state.quotas_updated_at_ms,
         ClockZone::Local,
+        app.now_ms,
         area.width,
     );
     let screen = ScreenAreas::split(area, active_summary_lines(app), quota_lines);

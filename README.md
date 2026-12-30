@@ -344,6 +344,12 @@ To show your remaining quotas in the footer, the dashboard does this when it ope
   it is never logged or saved. Without a token, or with an expired one, no request is made.
 - **Antigravity**: it runs `agy usage --json`, which may contact Antigravity's own service.
 
+When a check fails (for example while you are offline), the footer keeps the last figures and
+shows their age once they are more than a minute old: `(3m old)`. After 15 minutes without a
+successful check it drops them. It also drops a figure whose session or week has ended since it
+was read. Logging out of Claude Code, or uninstalling either tool, removes its figures at the
+next check.
+
 Nothing about your sessions is sent, and Panoptes makes no other network request itself. The
 agent CLIs it runs for you (to start or resume a session, or to list models with `agy models`)
 and the plugins you install do their own networking.

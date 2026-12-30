@@ -243,8 +243,10 @@ pub(crate) struct FakeAdapter {
     pub(crate) links: Mutex<Vec<SessionLink>>,
     pub(crate) quotas: Mutex<Vec<ProviderQuota>>,
     pub(crate) quota_error: Mutex<Option<String>>,
-    /// How many times `poll_quota` was called.
-    pub(crate) quota_polls: AtomicUsize,
+    /// How long `poll_quota` takes.
+    pub(crate) quota_delay: Mutex<Option<Duration>>,
+    /// Calls of `poll_quota`.
+    pub(crate) quota_polls: Arc<CallGauge>,
     pub(crate) conversations: Mutex<HashMap<String, SessionConversation>>,
     pub(crate) poll_error: Mutex<Option<String>>,
     pub(crate) links_error: Mutex<Option<String>>,
@@ -295,7 +297,8 @@ impl FakeAdapter {
             links: Mutex::new(Vec::new()),
             quotas: Mutex::new(Vec::new()),
             quota_error: Mutex::new(None),
-            quota_polls: AtomicUsize::new(0),
+            quota_delay: Mutex::new(None),
+            quota_polls: Arc::default(),
             conversations: Mutex::new(HashMap::new()),
             poll_error: Mutex::new(None),
             links_error: Mutex::new(None),
@@ -369,6 +372,10 @@ impl FakeAdapter {
     pub(crate) fn with_models(self, models: Vec<panoptes_dash_protocol::ModelOption>) -> Self {
         *lock(&self.models) = models;
         self
+    }
+
+    pub(crate) fn set_quotas(&self, quotas: Vec<ProviderQuota>) {
+        *lock(&self.quotas) = quotas;
     }
 
     pub(crate) fn with_quotas(self, quotas: Vec<ProviderQuota>) -> Self {
@@ -494,7 +501,8 @@ impl AgentAdapter for FakeAdapter {
     }
 
     async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
-        self.quota_polls.fetch_add(1, Ordering::SeqCst);
+        let delay = *lock(&self.quota_delay);
+        self.quota_polls.call(delay).await;
         if let Some(err) = lock(&self.quota_error).clone() {
             return Err(AdapterError::other(err));
         }

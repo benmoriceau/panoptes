@@ -60,8 +60,12 @@ pub trait AgentAdapter: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Collects remaining account quotas (session and weekly) for this provider, if its local
-    /// CLI/tooling is available. Returns an empty list when quotas are unavailable.
+    /// Collects remaining account quotas (session and weekly) for this provider.
+    ///
+    /// An empty list means that there are none to show, for example because the provider's CLI
+    /// is not installed or not logged in; quotas shown so far are then cleared. A check that
+    /// failed returns an error (such as [`AdapterError::Quota`]) instead, and the quotas shown
+    /// so far are kept for a while. Errors are logged, so they must not hold credentials.
     async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
         Ok(Vec::new())
     }

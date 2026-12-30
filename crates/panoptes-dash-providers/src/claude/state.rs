@@ -145,13 +145,13 @@ impl ClaudeState {
 
     /// Fetches remaining session and weekly quotas when `claude` is installed and credentials
     /// are available.
-    pub fn poll_quota(&self) -> Vec<ProviderQuota> {
-        super::quota::poll_quota(
+    pub fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
+        Ok(super::quota::poll_quota(
             &self.claude_dir,
             self.env.runner.as_ref(),
             self.now_ms(),
             super::quota::claude_binary_available(),
-        )
+        )?)
     }
 
     pub fn sessions_dir(&self) -> PathBuf {
