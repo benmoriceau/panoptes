@@ -235,12 +235,24 @@ pub struct RestartArgs {
     #[arg(long)]
     pub all: bool,
 
+    // `requires` alone does not refuse `restart <SESSION_ID> --agent …`: clap drops the
+    // requirement when the required argument conflicts with one that is present.
     /// With --all, only restart sessions belonging to this provider agent_id
-    #[arg(long, value_name = "AGENT_ID", requires = "all")]
+    #[arg(
+        long,
+        value_name = "AGENT_ID",
+        requires = "all",
+        conflicts_with = "session_id"
+    )]
     pub agent: Option<String>,
 
     /// With --all, only restart sessions in this tab group (matched ignoring ASCII case)
-    #[arg(long, value_name = "GROUP", requires = "all")]
+    #[arg(
+        long,
+        value_name = "GROUP",
+        requires = "all",
+        conflicts_with = "session_id"
+    )]
     pub group: Option<String>,
 
     /// Optional model identifier or alias to pass when reopening
@@ -269,12 +281,23 @@ pub struct ModelArgs {
     #[arg(long, conflicts_with = "list")]
     pub all: bool,
 
+    // The conflicts are needed next to `requires`, as in `RestartArgs`.
     /// With --all, only update sessions belonging to this provider agent_id
-    #[arg(long, value_name = "AGENT_ID", requires = "all")]
+    #[arg(
+        long,
+        value_name = "AGENT_ID",
+        requires = "all",
+        conflicts_with_all = ["session_id", "list"]
+    )]
     pub agent: Option<String>,
 
     /// With --all, only update sessions in this tab group (matched ignoring ASCII case)
-    #[arg(long, value_name = "GROUP", requires = "all")]
+    #[arg(
+        long,
+        value_name = "GROUP",
+        requires = "all",
+        conflicts_with_all = ["session_id", "list"]
+    )]
     pub group: Option<String>,
 
     /// Restart each target session with `--model=<MODEL>` instead of live-switching via `/model`
@@ -658,6 +681,10 @@ mod tests {
     #[case::send_without_anything(&["send"])]
     #[case::start_without_agent(&["start"])]
     #[case::resume_without_id(&["resume"])]
+    #[case::restart_one_of_an_agent(&["restart", "abc123", "--agent", "claude-code"])]
+    #[case::restart_one_of_a_group(&["restart", "abc123", "--group", "Backend"])]
+    #[case::model_of_one_of_a_group(&["model", "abc123", "--set", "opus", "--group", "Backend"])]
+    #[case::model_list_of_a_group(&["model", "--list", "claude-code", "--group", "Backend"])]
     #[case::unknown_subcommand(&["frobnicate"])]
     #[case::removed_serve_subcommand(&["serve"])]
     #[case::removed_port_option(&["--port", "4747"])]
