@@ -6,36 +6,36 @@ expression: "render_screen(&mut app, 100, 40)"
  Provide║Conversation window                                                               ║every 1s
   1:╔ Ag║  i/m           Write a message                                                   ║═══╗
 ────║⠋ w║  jk/↓↑         Scroll                                                            ║   ║────
-╭ Su║Tit║  s             Switch to the session's terminal, or resume it if it is closed    ║   ║───╮
-│ Th║Usa║  ud/PgUp/PgDn  Scroll half a page                                                ║   ║   │
-╰───║───║  g/Home        Go to the first message                                           ║───║───╯
-╭ Ag║Loa║  G/End         Go to the end and follow new messages                             ║   ║━━━┓
-│◆ w║   ║  t             Show or hide tool calls                                           ║   ║   ┃
-│Bui║   ║  R             Restart the session                                               ║   ║   ┃
-│   ║   ║  M             Change the model                                                  ║   ║   ┃
-│ID:║   ║  e             Show the errors since the dashboard started, in full              ║   ║   ┃
-│Ctx║   ║  ?             Show this help                                                    ║   ║   ┃
-│/tm║   ║  Esc/Enter/q   Back to the dashboard                                             ║   ║   ┃
-│   ║   ║                                                                                  ║   ║   ┃
-╰───║   ║Message composer                                                                  ║   ║━━━┛
-╭ Ag║   ║  Enter         Send the message (after a \ at the end: insert a newline)         ║   ║───╮
-│● i║   ║  Ctrl+J/Shift+Enter/Alt+Enter                                                    ║   ║   │
-│Aud║   ║                Insert a newline                                                  ║   ║   │
-│   ║   ║  Esc           Discard the message                                               ║   ║   │
-│ID:║   ║  Tab           Insert four spaces                                                ║   ║   │
-│Ctx║   ║                                                                                  ║   ║   │
-│/tm║   ║Dashboard                                                                         ║   ║   │
-│   ║   ║  S-Tab/[       Previous tab (S-Tab is Shift+Tab)                                 ║   ║   │
-╰───║   ║  Tab/]         Next tab                                                          ║   ║───╯
-╭ Ne║   ║  1-9           Jump to the tab with this number                                  ║   ║
+╭ Ag║Tit║  s             Switch to the session's terminal, or resume it if it is closed    ║   ║━━━┓
+│◆ w║Usa║  ud/PgUp/PgDn  Scroll half a page                                                ║   ║   ┃
+│Bui║───║  g/Home        Go to the first message                                           ║───║   ┃
+│   ║Loa║  G/End         Go to the end and follow new messages                             ║   ║   ┃
+│ID:║   ║  t             Show or hide tool calls                                           ║   ║   ┃
+│Ctx║   ║  R             Restart the session                                               ║   ║   ┃
+│/tm║   ║  M             Change the model                                                  ║   ║   ┃
+│   ║   ║  e             Show the errors since the dashboard started, in full              ║   ║   ┃
+╰───║   ║  ?             Show this help                                                    ║   ║━━━┛
+╭ Ag║   ║  Esc/Enter/q   Back to the dashboard                                             ║   ║───╮
+│● i║   ║                                                                                  ║   ║   │
+│Aud║   ║Message composer                                                                  ║   ║   │
+│   ║   ║  Enter         Send the message (after a \ at the end: insert a newline)         ║   ║   │
+│ID:║   ║  Ctrl+J/Shift+Enter/Alt+Enter                                                    ║   ║   │
+│Ctx║   ║                Insert a newline                                                  ║   ║   │
+│/tm║   ║  Esc           Discard the message                                               ║   ║   │
+│   ║   ║  Tab           Insert four spaces                                                ║   ║   │
+╰───║   ║                                                                                  ║   ║───╯
+╭ Ne║   ║Dashboard                                                                         ║   ║
+│   ║   ║  S-Tab/[       Previous tab (S-Tab is Shift+Tab)                                 ║   ║
+│   ║   ║  Tab/]         Next tab                                                          ║   ║
+│   ║   ║  1-9           Jump to the tab with this number                                  ║   ║
 │   ║   ║  Enter/Space   Open the conversation, or start a session on the + tile           ║   ║
 │   ║   ║  m/i           Write a message to the session                                    ║   ║
 │   ║   ║  s             Switch to the session's terminal, or resume a closed session      ║   ║
 │   ║   ║  n/+           Start a new session                                               ║   ║
-│   ║   ║  /             Search by title, folder, id, peer name or agent                   ║   ║
-│   ║   ║  Esc           Clear the search                                                  ║   ║
-│   ║   ║  hjkl/←↓↑→     Move between tiles                                                ║   ║
-╰───║   ║  Home          Go to the first tile                                              ║   ║
+╰───║   ║  /             Search by title, folder, id, peer name or agent                   ║   ║
+    ║   ║  Esc           Clear the search                                                  ║   ║
+    ║   ║  hjkl/←↓↑→     Move between tiles                                                ║   ║
+    ║   ║  Home          Go to the first tile                                              ║   ║
     ║   ║  End           Go to the last tile                                               ║   ║
     ║   ║  PgUp/PgDn     Move one screen up or down                                        ║   ║
     ║ i/║  x             Hide the session until the dashboard ends (asks first)            ║   ║

@@ -717,6 +717,23 @@ mod tests {
     }
 
     #[test]
+    fn without_a_control_plane_the_tiles_start_right_below_the_tabs() {
+        let mut groups = TabGroupStore::new_in_memory();
+        groups.create_group("Solo").unwrap();
+        let mut app = app_with_groups(groups);
+        for tab in [ActiveTab::All, ActiveTab::TabGroup("Solo".into())] {
+            app.set_active_tab(tab);
+            let rendered = render_screen(&mut app, 120, 32);
+            assert!(!rendered.contains("Summary"), "{rendered}");
+            assert_eq!(
+                app.grid.height,
+                32 - 4 - 1,
+                "all but header, tabs and footer"
+            );
+        }
+    }
+
+    #[test]
     fn summary_header_lists_ongoing_actions_and_live_idle_worker_on_separate_lines() {
         use crate::group_summaries::GroupSummaryStore;
         use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus};

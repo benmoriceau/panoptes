@@ -6,20 +6,17 @@ expression: rendered
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
   1: ╔ Agent Alpha · Conversation ════════════════════════════════════════════════════════════════════════════════╗
 ─────║◆ waiting for input (permission prompt)  │  Group: none  │  ID: b9df1f32-01ad-4527-a43c-b00097219f1e  │  PID║─────
-╭ Sum║Title: Build minesweeper CLI game  │  /tmp/minesweeper  │  3 msgs · [LIVE]                                  ║────╮
-│ Thi║Usage: Ctx: 175.8k/1M (18%) · Tok: 3.96M · $4.34  ·  demo-model-pro                                         ║    │
-╰────║────────────────────────────────────────────────────────────────────────────────────────────────────────────║────╯
-┏ ▶ A║┌─ You (22:13:20)                                                                                           ║────╮
-┃◆ wa║│ Create a minesweeper CLI game                                                                             ║    │
-┃Buil║                                                                                                            ║    │
-┃    ║  ⚙ [Write] minesweeper.py                                                                                  ║    │
-┃ID: ║┌─ Agent Alpha (22:13:22)                                                                                   ║    │
-┃Ctx:║│ I built minesweeper.py and verified the tests.                                                            ║    │
-┃/tmp║                                                                                                            ║    │
-┃    ║◆ Agent Alpha is waiting for your input (permission prompt)                                                 ║    │
-┗━━━━║                                                                                                            ║────╯
+┏ ▶ A║Title: Build minesweeper CLI game  │  /tmp/minesweeper  │  3 msgs · [LIVE]                                  ║────╮
+┃◆ wa║Usage: Ctx: 175.8k/1M (18%) · Tok: 3.96M · $4.34  ·  demo-model-pro                                         ║    │
+┃Buil║────────────────────────────────────────────────────────────────────────────────────────────────────────────║    │
+┃    ║┌─ You (22:13:20)                                                                                           ║    │
+┃ID: ║│ Create a minesweeper CLI game                                                                             ║    │
+┃Ctx:║                                                                                                            ║    │
+┃/tmp║  ⚙ [Write] minesweeper.py                                                                                  ║    │
+┃    ║┌─ Agent Alpha (22:13:22)                                                                                   ║    │
+┗━━━━║│ I built minesweeper.py and verified the tests.                                                            ║────╯
 ╭ Age║                                                                                                            ║────╮
-│● id║                                                                                                            ║    │
+│● id║◆ Agent Alpha is waiting for your input (permission prompt)                                                 ║    │
 │Audi║                                                                                                            ║    │
 │    ║                                                                                                            ║    │
 │ID: ║                                                                                                            ║    │
@@ -34,7 +31,10 @@ expression: rendered
 │    ║                                                                                                            ║
 │    ║                                                                                                            ║
 │    ║                                                                                                            ║
-│    ║ i/m: Message • jk: Scroll • s: Switch • ud: Page • gG: Top/Live-End • t: Tools(on) • ?: Help • Esc: Close  ║
-╰────╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+│    ║                                                                                                            ║
+╰────║                                                                                                            ║
+     ║                                                                                                            ║
+     ║ i/m: Message • jk: Scroll • s: Switch • ud: Page • gG: Top/Live-End • t: Tools(on) • ?: Help • Esc: Close  ║
+     ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
 
  Enter: Open • m: Msg • s: Switch • n: New • /: Search • hjkl: Move • x: Hide • f: Filter • o: Sort • q: Quit • ?: Help

@@ -6,9 +6,6 @@ expression: rendered
  Providers: Agent Alpha, Agent Beta  │
 ‹  3: Frontend (1)   4: Backend (0)  ›
 ──────────────────────────────────────
-╭ Summary ───────────────────────────╮
-│ This feature is not available beca…│
-╰────────────────────────────────────╯
 ┏ ▶ Agent Alpha (minesweeper-b0) ━━━━┓
 ┃◆ waiting for input · [Frontend] · p┃
 ┃Build minesweeper CLI game          ┃
@@ -25,4 +22,7 @@ expression: rendered
 │         + Start new session        │
 │      Agent Alpha · Agent Beta      │
 │          Press Enter or n          │
+│                                    │
+╰────────────────────────────────────╯
+
  Enter: Open • q: Quit • ?: Help

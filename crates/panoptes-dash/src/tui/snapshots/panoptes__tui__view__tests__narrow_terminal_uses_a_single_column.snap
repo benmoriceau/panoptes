@@ -6,9 +6,6 @@ expression: rendered
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable
   1: All (4)   2: Ungrouped (4)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump
 ──────────────────────────────────────────────────────────────────────
-╭ Summary ───────────────────────────────────────────────────────────╮
-│ This feature is not available because no orchestrator is present.  │
-╰────────────────────────────────────────────────────────────────────╯
 ┏ ▶ Agent Alpha (minesweeper-b0) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃◆ waiting for input · permission prompt                             ┃
 ┃Build minesweeper CLI game                                          ┃
@@ -37,4 +34,7 @@ expression: rendered
 │                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Agent Alpha ───────────────────────────────────────────────────────╮
+│○ close                                                             │
+│Multiplayer army attacks                                            │
+│                                                                    │
  Enter: Open • m: Msg • s: Switch • n: New • q: Quit • ?: Help

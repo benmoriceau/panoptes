@@ -6,13 +6,13 @@ expression: rendered
  Providers: none  │  Filter: all  │  Sort: stable  │  Updated 00:00:00 · every 500ms
   1: All (0)   2: Ungrouped (0)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • N: New grp • D: Del grp
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-╭ Summary ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ This feature is not available because no orchestrator is present.                                                                                            │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Sessions · All ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │No matching agent sessions right now (filter: all, hide_closed: false).                                                                                       │
 │                                                                                                                                                              │
 │Press n to start a session here, start one in another terminal tab, or attach a 3rd-party plugin via --plugin.                                                │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │
 │                                                                                                                                                              │

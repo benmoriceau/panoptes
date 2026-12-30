@@ -2,8 +2,8 @@
 //!
 //! [`update`] is the only place that writes layout results back into the [`App`]: the
 //! selection's index (derived from its anchored session), the tile rectangles, the grid scroll,
-//! the scroll ranges of the detail view and the help overlay, and the cached wraps. Widgets then render from the returned
-//! [`FrameLayout`] and the app without mutating anything.
+//! the scroll ranges of the detail view and the help overlay, and the cached wraps. Widgets then
+//! render from the returned [`FrameLayout`] and the app without mutating anything.
 
 pub mod centered;
 pub mod detail;
@@ -17,7 +17,7 @@ pub mod scroll;
 use super::app::App;
 use super::help::{error_lines, lines, sections};
 use super::keymap::{DASHBOARD, Placement, hints};
-use super::state::{HelpPage, Modal, find_session};
+use super::state::{ActiveTab, HelpPage, Modal, find_session};
 use super::theme::Theme;
 use super::widgets::detail::detail_hints;
 use super::widgets::footer::{footer_message, quota_row_count};
@@ -41,7 +41,7 @@ pub struct ScreenAreas {
     pub header: Rect,
     /// Group tabs.
     pub tabs: Rect,
-    /// Control-plane summary header for the active group.
+    /// Control-plane summary header for the active group (empty without a control plane).
     pub summary: Rect,
     /// The search, while there is one.
     pub search: Rect,
@@ -52,7 +52,8 @@ pub struct ScreenAreas {
 }
 
 impl ScreenAreas {
-    /// Splits the terminal area, sizing the summary bar to fit `summary_lines` bullet lines,
+    /// Splits the terminal area, sizing the summary bar to fit `summary_lines` bullet lines (no
+    /// rows for none),
     /// giving the search a line when `searching`, and giving the footer `hint_rows` for the key
     /// hints and the current message, and extra rows for remaining quotas when available.
     pub fn split(
@@ -73,10 +74,10 @@ impl ScreenAreas {
             hint_rows
         };
         let footer_height = hint_rows.saturating_add(quota_rows);
-        let summary_height = if area.height < 10 {
+        let summary_height = if area.height < 10 || summary_lines == 0 {
             0
         } else {
-            let lines = u16::try_from(summary_lines.clamp(1, MAX_SUMMARY_LINES)).unwrap_or(1);
+            let lines = u16::try_from(summary_lines.min(MAX_SUMMARY_LINES)).unwrap_or(1);
             let desired = lines.saturating_add(2);
             let max_allowed = area.height.saturating_sub(13 + footer_height).max(3);
             desired.min(max_allowed)
@@ -103,8 +104,15 @@ impl ScreenAreas {
     }
 }
 
-/// Number of content lines needed by the summary bar for the active tab.
+/// Number of content lines needed by the summary bar for the active tab: none without a control
+/// plane, which is who writes the summary.
 fn active_summary_lines(app: &App) -> usize {
+    let ActiveTab::TabGroup(group) = &app.active_tab else {
+        return 0;
+    };
+    if app.tab_groups.control_plane_for(group).is_none() {
+        return 0;
+    }
     resolved_summary_lines(
         &app.active_tab,
         &app.tab_groups,

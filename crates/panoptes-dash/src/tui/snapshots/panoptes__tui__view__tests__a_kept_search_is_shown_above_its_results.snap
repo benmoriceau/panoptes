@@ -6,9 +6,6 @@ expression: "render_screen(&mut app, 80, 24)"
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated
   1: All (2)   2: Ungrouped (2)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp
 ────────────────────────────────────────────────────────────────────────────────
-╭ Summary ─────────────────────────────────────────────────────────────────────╮
-│ This feature is not available because no orchestrator is present.            │
-╰──────────────────────────────────────────────────────────────────────────────╯
  Search: game  2 of 4 sessions  │  Esc: Clear search
 ┏ ▶ Agent Alpha (minesweeper-b0) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃◆ waiting for input · permission prompt                                       ┃
@@ -25,4 +22,7 @@ expression: "render_screen(&mut app, 80, 24)"
 │                                                                              │
 │ID: e440dcda-14c0-41ef-8f02-e2a601b17da6                                      │
 │Ctx: 159.4k/1M (16%) • Tok: 5.08M • $5.46                                     │
+│/tmp/snake • pid:75177 • just now                                             │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
  Enter: Open • m: Msg • s: Switch • n: New • /: Search • q: Quit • ?: Help

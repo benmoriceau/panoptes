@@ -1,10 +1,9 @@
 //! Control-plane summary header rendered below the tab bar and directly above the tile grid.
 //!
 //! Displays the persisted bullet-point status maintained by the active tab group's control plane
-//! (one line per ongoing action, followed by one idle-sessions line at the end), or explains that
-//! the feature is unavailable when no orchestrator is present.
+//! (one line per ongoing action, followed by one idle-sessions line at the end). A tab without a
+//! control plane has no summary, and the layout step gives the header no rows.
 
-use crate::commands::summary::NO_ORCHESTRATOR_MESSAGE;
 use crate::format::format_relative_age;
 use crate::group_summaries::GroupSummaryStore;
 use crate::tab_groups::TabGroupStore;
@@ -221,31 +220,25 @@ impl Widget for SummaryBar<'_> {
         if area.width < 4 || area.height < 3 {
             return;
         }
-        let t = self.theme;
-        let active_cp = self.active_control_plane();
-
-        let (title_text, title_style, border_style) = match active_cp {
-            Some((group, _)) => {
-                let color = self
-                    .tab_groups
-                    .group_index(group)
-                    .map_or(t.accent, |idx| t.tab_group_color(idx));
-                let max_title = usize::from(area.width).saturating_sub(4);
-                let raw = format!(" Summary · ★ {group} ");
-                (truncate_end(&raw, max_title), t.bold(color), t.fg(color))
-            }
-            None => (" Summary ".to_string(), t.bold(t.text_dim), t.muted()),
+        let Some((group, cp)) = self.active_control_plane() else {
+            return;
         };
+        let t = self.theme;
+        let color = self
+            .tab_groups
+            .group_index(group)
+            .map_or(t.accent, |idx| t.tab_group_color(idx));
+        let title_style = t.bold(color);
+        let max_title = usize::from(area.width).saturating_sub(4);
+        let title_text = truncate_end(&format!(" Summary · ★ {group} "), max_title);
 
         let mut block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(border_style)
+            .border_style(t.fg(color))
             .title(Span::styled(title_text.clone(), title_style));
 
-        if let Some((group, cp)) = active_cp
-            && let Some(entry) = self.summaries.get(group)
-        {
+        if let Some(entry) = self.summaries.get(group) {
             let closed = if self.is_closed(cp) { " · closed" } else { "" };
             let age = format_relative_age(self.now_ms, entry.updated_at_ms);
             let meta = format!(" updated {age}{closed} ");
@@ -271,8 +264,8 @@ impl Widget for SummaryBar<'_> {
 
         let avail = usize::from(inner.width).saturating_sub(1);
         let max_rows = usize::from(inner.height);
-        let rendered_lines: Vec<Line<'static>> = match (active_cp, bullet_lines) {
-            (Some(_), Some(lines)) if !lines.is_empty() => {
+        let rendered_lines: Vec<Line<'static>> = match bullet_lines {
+            Some(lines) if !lines.is_empty() => {
                 if lines.len() <= max_rows {
                     lines
                         .iter()
@@ -299,13 +292,9 @@ impl Widget for SummaryBar<'_> {
                     out
                 }
             }
-            (Some(_), _) => vec![Line::from(vec![
+            _ => vec![Line::from(vec![
                 Span::raw(" "),
                 Span::styled(truncate_end(AWAITING_SUMMARY, avail), t.dim()),
-            ])],
-            (None, _) => vec![Line::from(vec![
-                Span::raw(" "),
-                Span::styled(truncate_end(NO_ORCHESTRATOR_MESSAGE, avail), t.muted()),
             ])],
         };
 
@@ -346,31 +335,17 @@ mod tests {
     }
 
     #[test]
-    fn without_orchestrator_shows_unavailable_message() {
+    fn without_orchestrator_nothing_is_drawn() {
         let mut groups = TabGroupStore::new_in_memory();
         groups.create_group("Solo").unwrap();
         let summaries = GroupSummaryStore::new_in_memory();
-
-        let rendered = render(
-            &ActiveTab::TabGroup("Solo".into()),
-            &groups,
-            &summaries,
-            100,
-            3,
-        );
-        insta::assert_snapshot!(rendered);
-        assert!(rendered.contains("Summary"));
-        assert!(rendered.contains(NO_ORCHESTRATOR_MESSAGE));
-    }
-
-    #[test]
-    fn all_tab_shows_unavailable_message() {
-        let groups = TabGroupStore::new_in_memory();
-        let summaries = GroupSummaryStore::new_in_memory();
-
-        let rendered = render(&ActiveTab::All, &groups, &summaries, 100, 3);
-        assert!(rendered.contains("Summary"));
-        assert!(rendered.contains(NO_ORCHESTRATOR_MESSAGE));
+        for tab in [
+            ActiveTab::All,
+            ActiveTab::Ungrouped,
+            ActiveTab::TabGroup("Solo".into()),
+        ] {
+            assert_eq!(render(&tab, &groups, &summaries, 100, 3).trim(), "");
+        }
     }
 
     #[test]
