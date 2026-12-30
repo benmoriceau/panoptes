@@ -1,5 +1,6 @@
 //! Running external commands with a hard timeout, behind a trait tests can fake.
 
+use crate::display_text::clean_text;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -112,9 +113,12 @@ impl CommandOutput {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
 
-    /// stderr as (lossily decoded) text, trimmed.
+    /// stderr as (lossily decoded) text, trimmed and without terminal control codes: it is
+    /// quoted in errors and logs.
     pub fn stderr_text(&self) -> String {
-        String::from_utf8_lossy(&self.stderr).trim().to_string()
+        clean_text(&String::from_utf8_lossy(&self.stderr))
+            .trim()
+            .to_string()
     }
 }
 
@@ -327,6 +331,12 @@ mod tests {
         assert!(!out.success);
         assert_eq!(out.stdout_text(), "out");
         assert_eq!(out.stderr_text(), "err");
+    }
+
+    #[test]
+    fn stderr_text_loses_its_control_codes() {
+        let out = CommandOutput::failed("\x1b[31merror:\x1b[0m bad\r\nusage\x07\n");
+        assert_eq!(out.stderr_text(), "error: bad\nusage");
     }
 
     #[test]

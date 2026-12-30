@@ -270,4 +270,23 @@ mod tests {
         assert!(store.clear(&target));
         assert!(store.get(&target.agent_id, &target.session_id).is_none());
     }
+
+    #[test]
+    fn stored_titles_with_control_codes_are_not_loaded() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("titles.json");
+        let mut store = SessionTitleStore::load_from_path(path.clone()).0;
+        store.set(&ep("claude-code", "s-1"), "OWNED").unwrap();
+        store.set(&ep("claude-code", "s-2"), "Fix bug").unwrap();
+        store.save().unwrap();
+        let edited = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("OWNED", "\\u001b]0;OWNED\\u0007");
+        std::fs::write(&path, edited).unwrap();
+
+        let (reloaded, warning) = SessionTitleStore::load_from_path(path);
+        assert!(warning.is_none());
+        assert_eq!(reloaded.get("claude-code", "s-1"), None);
+        assert_eq!(reloaded.get("claude-code", "s-2"), Some("Fix bug"));
+    }
 }

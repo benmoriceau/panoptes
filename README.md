@@ -307,6 +307,9 @@ it does:
   dashboard never types into a terminal on a plugin's behalf. Likewise, closed plugin sessions
   are resumed only through the plugin's `agent.resume_session` method, when its handshake sets
   `supports_resume_session`.
+- Transcripts and plugin output are untrusted text. Terminal escape sequences and other control
+  characters are removed before anything is displayed, so content that an agent read cannot
+  write your clipboard, rename your window or redraw your screen.
 
 The full set of rules is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#7-security-boundaries-runtime-files--logging).

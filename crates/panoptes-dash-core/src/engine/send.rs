@@ -13,6 +13,7 @@
 //! [`SanitizedMessage`](crate::terminal::SanitizedMessage) and do not validate it again.
 
 use super::clustering::SessionMap;
+use super::display;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
 use crate::error::{SendError, error_chain};
 use crate::terminal;
@@ -44,10 +45,11 @@ pub(super) async fn deliver(
     let adapter = send_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(SendError::NotFound)?;
     terminal::ensure_sendable(target)?;
-    let result = adapter
+    let mut result = adapter
         .send_message(target, &delivered, from)
         .await
         .map_err(into_send_error)?;
+    display::clean_note(&mut result.delivery);
     if !result.ok {
         let reason = result
             .delivery

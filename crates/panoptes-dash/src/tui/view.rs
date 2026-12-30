@@ -5,6 +5,7 @@ use super::keymap::{DASHBOARD, DashboardCommand, Placement, hints};
 use super::layout::FrameLayout;
 use super::state::{Modal, resumes_on_switch};
 use super::theme::Theme;
+use super::widgets::control_guard::ControlGuard;
 use super::widgets::detail::DetailModal;
 use super::widgets::empty_state::EmptyState;
 use super::widgets::footer::Footer;
@@ -187,6 +188,8 @@ impl Widget for DashboardScreen<'_> {
             }
             .render(area, buf),
         }
+
+        ControlGuard.render(area, buf);
     }
 }
 
@@ -897,5 +900,40 @@ mod tests {
                 "hjkl: Move",
             ],
         );
+    }
+
+    /// Text as it would be if it reached the app without being cleaned by the engine.
+    const HOSTILE: &str = "a\x1b]52;c;ZXZpbA==\x07b\u{9b}2Jc\x7fd";
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let mut state = sample_dashboard();
+        let session = &mut state.sessions[0];
+        session.title = HOSTILE.into();
+        session.agent_display_name = HOSTILE.into();
+        session.status_detail = Some(HOSTILE.into());
+        session.peer_name = Some(HOSTILE.into());
+        session.cwd = Some(HOSTILE.into());
+        let id = session.session_id.clone();
+        state.errors = vec![HOSTILE.into()];
+        let mut app = app_with(state, TabGroupStore::new_in_memory());
+
+        let grid = render_screen(&mut app, 160, 48);
+        assert!(
+            !grid.chars().any(|c| c.is_control() && c != '\n'),
+            "{grid:?}"
+        );
+
+        open_detail(&mut app, &id);
+        app.notice = Some(Notice::info(HOSTILE, FIXED_NOW_MS, NOTICE_MS));
+        let messages = vec![message(MessageRole::Assistant, HOSTILE)];
+        let detail = app.modal.detail_mut().unwrap();
+        detail.set_conversation(conversation(&id, messages));
+        let detail = render_screen(&mut app, 160, 48);
+        assert!(
+            !detail.chars().any(|c| c.is_control() && c != '\n'),
+            "{detail:?}"
+        );
+        assert!(detail.contains("ZXZpbA=="), "{detail}");
     }
 }

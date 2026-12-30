@@ -17,10 +17,11 @@ mod resolve;
 pub use resolve::resolve_session;
 
 use anyhow::{Context, Result};
+use panoptes_dash_core::display_text::clean_text;
 use serde::Serialize;
-use std::io::{self, BufWriter, StdoutLock, Write};
+use std::io::{self, Write};
 
-/// Runs `render` against a buffered, locked stdout and flushes it.
+/// Writes what `render` produces to stdout, without terminal control codes.
 ///
 /// A closed pipe (`panoptes list | head -1`) is not an error: the reader simply stopped
 /// listening.
@@ -29,29 +30,67 @@ use std::io::{self, BufWriter, StdoutLock, Write};
 /// Any other write failure.
 pub fn write_stdout<F>(render: F) -> Result<()>
 where
-    F: FnOnce(&mut BufWriter<StdoutLock<'static>>) -> io::Result<()>,
+    F: FnOnce(&mut Vec<u8>) -> io::Result<()>,
 {
-    let mut out = BufWriter::new(io::stdout().lock());
-    match render(&mut out).and_then(|()| out.flush()) {
+    match write_clean(&mut io::stdout().lock(), render) {
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result.context("failed to write to stdout"),
     }
 }
 
+/// Writes what `render` produces to `out`, without terminal control codes. The engine already
+/// cleans the text it publishes; this covers every other string a command may print.
+fn write_clean<W: Write>(
+    out: &mut W,
+    render: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut text = Vec::new();
+    render(&mut text)?;
+    out.write_all(clean_text(&String::from_utf8_lossy(&text)).as_bytes())?;
+    out.flush()
+}
+
 /// Writes `value` as pretty-printed JSON followed by a newline.
+///
+/// DEL and the C1 controls, which JSON allows raw and a terminal may act on, are escaped like
+/// the C0 controls, so nothing in the value is lost.
 ///
 /// # Errors
 /// Serialization or write failure.
 pub fn write_json<W: Write, T: Serialize>(w: &mut W, value: &T) -> io::Result<()> {
-    serde_json::to_writer_pretty(&mut *w, value)?;
-    writeln!(w)
+    let json = serde_json::to_string_pretty(value)?;
+    let mut rest = json.as_str();
+    while let Some(at) = rest.find(|c| matches!(c, '\u{7f}'..='\u{9f}')) {
+        let (clean, tail) = rest.split_at(at);
+        let mut chars = tail.chars();
+        let code = chars.next().map_or(0, u32::from);
+        write!(w, "{clean}\\u{code:04x}")?;
+        rest = chars.as_str();
+    }
+    writeln!(w, "{rest}")
 }
 
 /// Prints each startup warning to stderr as `warning: <text>`.
 pub fn print_warnings(warnings: &[String]) {
+    // Nothing to do when stderr is closed.
+    let _ = write_warnings(&mut io::stderr().lock(), warnings);
+}
+
+fn write_warnings<W: Write>(w: &mut W, warnings: &[String]) -> io::Result<()> {
     for warning in warnings {
-        eprintln!("warning: {warning}");
+        writeln!(w, "warning: {}", clean_text(warning))?;
     }
+    Ok(())
+}
+
+/// Prints the error that ends the process to stderr as `Error: <text>`, with its causes.
+pub fn print_error(err: &anyhow::Error) {
+    // Nothing to do when stderr is closed.
+    let _ = write_error(&mut io::stderr().lock(), err);
+}
+
+fn write_error<W: Write>(w: &mut W, err: &anyhow::Error) -> io::Result<()> {
+    writeln!(w, "Error: {}", clean_text(&format!("{err:?}")))
 }
 
 #[cfg(test)]
@@ -63,5 +102,43 @@ mod tests {
         let mut buf = Vec::new();
         write_json(&mut buf, &serde_json::json!({ "ok": true })).unwrap();
         assert_eq!(String::from_utf8(buf).unwrap(), "{\n  \"ok\": true\n}\n");
+    }
+
+    #[test]
+    fn write_json_escapes_the_control_characters_serde_json_leaves_raw() {
+        let value = serde_json::json!({ "cwd\u{9b}": "/a\x1b\x7f\u{80}\u{9f}\u{a0}é" });
+        let mut buf = Vec::new();
+        write_json(&mut buf, &value).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert_eq!(
+            out,
+            "{\n  \"cwd\\u009b\": \"/a\\u001b\\u007f\\u0080\\u009f\u{a0}é\"\n}\n"
+        );
+        // Nothing is lost: it decodes to the original.
+        let decoded: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(decoded, value);
+    }
+
+    #[test]
+    fn warnings_are_written_without_control_codes() {
+        let mut buf = Vec::new();
+        let warnings = ["plugin `x`: bad\x1b]0;OWNED\x07 id\u{9b}".to_string()];
+        write_warnings(&mut buf, &warnings).unwrap();
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "warning: plugin `x`: bad id\n"
+        );
+    }
+
+    #[test]
+    fn errors_are_written_with_their_causes_and_without_control_codes() {
+        let err = anyhow::anyhow!("spawn\x1b[2J failed\x07").context("cannot start `x`");
+        let mut buf = Vec::new();
+        write_error(&mut buf, &err).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(
+            out.starts_with("Error: cannot start `x`\n\nCaused by:\n    spawn failed\n"),
+            "{out:?}"
+        );
     }
 }

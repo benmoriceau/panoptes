@@ -12,6 +12,7 @@
 //! The provider re-checks the session on disk before launching anything.
 
 use super::clustering::SessionMap;
+use super::display;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions};
 use crate::error::{ResumeSessionError, error_chain};
 use crate::provider_support::process::validate_model_name;
@@ -35,10 +36,11 @@ pub(super) async fn resume(
     if target.status.is_open() {
         return Err(ResumeSessionError::StillOpen);
     }
-    let result = adapter
+    let mut result = adapter
         .resume_session(target, model.as_deref(), options)
         .await
         .map_err(into_resume_error)?;
+    display::clean_note(&mut result.launch);
     if !result.ok {
         let reason = result
             .launch

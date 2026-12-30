@@ -4,8 +4,9 @@
 
 mod common;
 
+use common::claude::{self, CLAUDE_SESSION, HOSTILE_REPLY, HOSTILE_TITLE};
 use common::plugin::FIXTURE_AGENT;
-use common::{ALPHA, BETA, Fixture, json_stdout};
+use common::{ALPHA, BETA, Fixture, assert_no_control_chars, json_stdout};
 use predicates::prelude::*;
 use rstest::rstest;
 
@@ -106,4 +107,23 @@ fn startup_warnings_go_to_stderr() {
         .success()
         .stdout(predicate::str::contains("Alpha parser refactor"))
         .stderr(predicate::str::starts_with("warning: plugin `"));
+}
+
+#[rstest]
+#[case::text(&["show", CLAUDE_SESSION])]
+#[case::json(&["show", CLAUDE_SESSION, "--json"])]
+fn transcript_control_codes_never_reach_the_output(#[case] args: &[&str]) {
+    let fixture = Fixture::empty();
+    claude::write_hostile_transcript(&fixture, &fixture.home());
+    let assert = fixture.cmd().args(args).assert().success();
+    let out = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert_no_control_chars(&out);
+    if args.contains(&"--json") {
+        let conversation: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(conversation["messages"][1]["content"], HOSTILE_REPLY);
+    } else {
+        assert!(out.contains(&format!("Title: {HOSTILE_TITLE}\n")), "{out}");
+        assert!(out.contains(&format!("]\n{HOSTILE_REPLY}\n")), "{out}");
+    }
 }

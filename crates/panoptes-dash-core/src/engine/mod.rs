@@ -10,9 +10,11 @@
 //! - `resume`: resume routing and trust policy.
 //! - `restart`: restart routing and trust policy.
 //! - `model`: model discovery and live model-selection routing and trust policy.
+//! - `display`: cleaning displayed text as it enters the engine.
 
 mod clustering;
 mod conversation;
+mod display;
 mod links;
 mod model;
 mod restart;
@@ -26,6 +28,7 @@ pub use conversation::ConversationService;
 
 use crate::adapter::{AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, PollContext};
 use crate::clock::now_ms;
+use crate::display_text::clean_line_in_place;
 use crate::error::error_chain;
 use crate::peer_links::{FileStamp, reload_if_changed};
 use conversation::PushedConversations;
@@ -158,6 +161,7 @@ impl DashboardEngine {
         let (polls, mut errors) = self.poll_while_ingesting().await;
         errors.extend(self.store.apply_polls(polls, now_ms()));
         self.refresh_persisted_links().await;
+        errors.iter_mut().for_each(clean_line_in_place);
         self.last_errors = errors;
         self.publish()
     }
@@ -174,7 +178,8 @@ impl DashboardEngine {
         .await;
         if let Ok((new_stamp, links)) = reloaded {
             self.link_store_stamp = new_stamp;
-            if let Some(links) = links {
+            if let Some(mut links) = links {
+                display::clean_links(&mut links);
                 self.persisted_links = links;
             }
         }
@@ -398,7 +403,7 @@ async fn poll_all_quotas(registry: &AdapterRegistry) -> Vec<ProviderQuota> {
     let mut quotas = Vec::new();
     for (agent_id, task) in tasks {
         match task.await {
-            Ok(Ok(Ok(entries))) => quotas.extend(entries),
+            Ok(Ok(Ok(entries))) => quotas.extend(display::clean_quotas(entries)),
             Ok(Ok(Err(err))) => {
                 tracing::debug!(agent_id, error = %error_chain(&err), "quota poll failed");
             }

@@ -5,7 +5,9 @@
 //! characters, and non-empty initial prompts are sanitized once with
 //! [`terminal::sanitize_message`] before reaching the provider.
 
+use super::display;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions};
+use crate::display_text::has_control_chars;
 use crate::error::{SendError, StartSessionError, error_chain};
 use crate::provider_support::process::validate_model_name;
 use crate::terminal;
@@ -21,10 +23,13 @@ pub(super) async fn launch(
 ) -> Result<StartSessionResult, StartSessionError> {
     let normalized = validate_params(params)?;
     let adapter = start_capable_adapter(registry, agent_id)?;
-    let result = adapter
+    let mut result = adapter
         .start_session(&normalized, options)
         .await
         .map_err(into_start_error)?;
+    display::clean_note(&mut result.launch);
+    // Such a session would never be published, so its id is of no use to the caller.
+    result.session_id = result.session_id.filter(|id| !has_control_chars(id));
     if !result.ok {
         let reason = result
             .launch

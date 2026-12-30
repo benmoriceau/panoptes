@@ -98,6 +98,7 @@ fn write_message<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::write_clean;
     use crate::test_support::session;
     use panoptes_dash_protocol::SessionUsage;
     use rstest::rstest;
@@ -180,5 +181,34 @@ mod tests {
         #[case] expected: &str,
     ) {
         assert_eq!(render_message(message(role, "body", label)), expected);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_output() {
+        let s = session("s1").title("Fix\x1b]0;OWNED\x07 the bug").build();
+        let messages = vec![
+            message(MessageRole::User, "\x1b[1mrun\x1b[0m it\n\ttwice", None),
+            message(
+                MessageRole::Tool,
+                "ok\x1b]52;c;ZXZpbA==\x07",
+                Some("Ba\u{9b}2Jsh"),
+            ),
+        ];
+        let mut buf = Vec::new();
+        write_clean(&mut buf, |w| {
+            write_conversation(w, &s, &conversation(messages))
+        })
+        .unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(
+            !out.chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t'),
+            "{out:?}"
+        );
+        assert!(out.contains("Title: Fix the bug\n"), "{out}");
+        assert!(
+            out.ends_with("[You]\nrun it\n\ttwice\n  * [Bash] ok\n\n"),
+            "{out}"
+        );
     }
 }

@@ -1,10 +1,10 @@
 //! The engine's session store: merges polled and pushed sessions, retains closed sessions,
 //! applies dismissals, and keeps the provider-verified copies that messages are routed to.
+//! Everything is cleaned for display on its way in (see [`display`]).
 
 use super::clustering::SessionMap;
 use super::conversation::PushedConversations;
-use panoptes_dash_protocol::question::normalize_snapshot_question;
-use panoptes_dash_protocol::title::normalize_snapshot_title;
+use super::display;
 use panoptes_dash_protocol::{
     PluginNotification, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus,
 };
@@ -16,6 +16,16 @@ pub(super) fn endpoint_of(session: &SessionSnapshot) -> SessionEndpoint {
         agent_id: session.agent_id.clone(),
         session_id: session.session_id.clone(),
     }
+}
+
+/// Whether a push about `key` can be shown; logs the refusal when it cannot.
+fn accepts_push(key: &SessionEndpoint) -> bool {
+    let accepted = display::is_displayable(key);
+    if !accepted {
+        // `Debug` escapes the control characters.
+        tracing::warn!(?key, "ignoring a push with control characters in its id");
+    }
+    accepted
 }
 
 /// Marks `session` closed at `now`; a closed session has no live process.
@@ -47,9 +57,10 @@ pub(super) struct PolledAgent {
 pub(super) struct SessionStore {
     /// Merged view of every known session, polled or pushed: what gets published.
     sessions: SessionMap,
-    /// Sessions exactly as last reported by the poll of their own provider. Push notifications
-    /// never write here, so a pushed session can never redirect a message (for example by
-    /// claiming another process's pid). Only these sessions can receive messages.
+    /// Sessions as last reported by the poll of their own provider, with displayed text cleaned
+    /// but the ids, pid and `cwd` exactly as reported. Push notifications never write here, so
+    /// a pushed session can never redirect a message (for example by claiming another process's
+    /// pid). Only these sessions can receive messages.
     verified: SessionMap,
     /// Sessions last written by a push and not seen in a poll since; polls do not close them.
     pushed: HashSet<SessionEndpoint>,
@@ -100,7 +111,7 @@ impl SessionStore {
 
     /// Applies the successful polls of one tick, then closes the sessions of each polled
     /// agent that disappeared. Returns a message for every poll that reported sessions under
-    /// another agent's id (those sessions are ignored).
+    /// another agent's id, or with an id that cannot be shown (those sessions are ignored).
     pub(super) fn apply_polls(&mut self, polls: Vec<PolledAgent>, now: u64) -> Vec<String> {
         let mut polled_agents = HashSet::new();
         let mut seen = HashSet::new();
@@ -110,11 +121,13 @@ impl SessionStore {
         for poll in polls {
             if poll.supports_poll {
                 polled_agents.insert(poll.agent_id.clone());
-                if let Some(links) = poll.links {
+                if let Some(mut links) = poll.links {
+                    display::clean_links(&mut links);
                     self.polled_links.insert(poll.agent_id.clone(), links);
                 }
             }
             let mut foreign = 0usize;
+            let mut undisplayable = 0usize;
             for mut session in poll.sessions {
                 if session.agent_id.is_empty() {
                     session.agent_id.clone_from(&poll.agent_id);
@@ -124,11 +137,14 @@ impl SessionStore {
                     continue;
                 }
                 let key = endpoint_of(&session);
+                if !display::is_displayable(&key) {
+                    undisplayable += 1;
+                    continue;
+                }
                 if self.dismissed.contains(&key) {
                     continue;
                 }
-                session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
-                normalize_snapshot_question(&mut session);
+                display::clean_session(&mut session);
                 if !self.arrival_seq.contains_key(&key) {
                     new_arrivals.push(key.clone());
                 }
@@ -137,11 +153,18 @@ impl SessionStore {
                 if poll.supports_poll {
                     self.verified.insert(key.clone(), session.clone());
                 }
+                display::clean_cwd(&mut session);
                 self.sessions.insert(key, session);
             }
             if foreign > 0 {
                 errors.push(format!(
                     "{}: ignored {foreign} session(s) reported under another agent id",
+                    poll.agent_id
+                ));
+            }
+            if undisplayable > 0 {
+                errors.push(format!(
+                    "{}: ignored {undisplayable} session(s) with control characters in their id",
                     poll.agent_id
                 ));
             }
@@ -194,15 +217,20 @@ impl SessionStore {
             PluginNotification::SessionsSnapshot { agent_id, sessions } => {
                 self.replace_pushed_sessions(&agent_id, sessions, now);
             }
-            PluginNotification::LinksSnapshot { agent_id, links } => {
+            PluginNotification::LinksSnapshot {
+                agent_id,
+                mut links,
+            } => {
+                display::clean_links(&mut links);
                 self.pushed_links.insert(agent_id, links);
             }
-            PluginNotification::ConversationSnapshot { conversation } => {
+            PluginNotification::ConversationSnapshot { mut conversation } => {
                 let key = SessionEndpoint {
                     agent_id: conversation.agent_id.clone(),
                     session_id: conversation.session_id.clone(),
                 };
-                if !self.dismissed.contains(&key) {
+                if !self.dismissed.contains(&key) && accepts_push(&key) {
+                    display::clean_conversation(&mut conversation);
                     self.conversations.insert(key, conversation);
                 }
             }
@@ -215,14 +243,14 @@ impl SessionStore {
 
     fn upsert_pushed(&mut self, mut session: SessionSnapshot, now: u64) {
         let key = endpoint_of(&session);
-        if self.dismissed.contains(&key) {
+        if self.dismissed.contains(&key) || !accepts_push(&key) {
             return;
         }
         if session.updated_at_ms == 0 {
             session.updated_at_ms = now;
         }
-        session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
-        normalize_snapshot_question(&mut session);
+        display::clean_session(&mut session);
+        display::clean_cwd(&mut session);
         let is_new = !self.arrival_seq.contains_key(&key);
         self.pushed.insert(key.clone());
         self.sessions.insert(key.clone(), session);
@@ -246,11 +274,11 @@ impl SessionStore {
                 session.agent_id = agent_id.to_string();
             }
             let key = endpoint_of(&session);
-            if self.dismissed.contains(&key) {
+            if self.dismissed.contains(&key) || !accepts_push(&key) {
                 continue;
             }
-            session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
-            normalize_snapshot_question(&mut session);
+            display::clean_session(&mut session);
+            display::clean_cwd(&mut session);
             if !self.arrival_seq.contains_key(&key) {
                 new_arrivals.push(key.clone());
             }
@@ -305,7 +333,7 @@ impl SessionStore {
 mod tests {
     use super::*;
     use crate::test_support::{conversation, endpoint, link, session};
-    use panoptes_dash_protocol::LinkDirection;
+    use panoptes_dash_protocol::{LinkDirection, SessionUsage};
 
     const NOW: u64 = 5_000;
 
@@ -732,5 +760,169 @@ mod tests {
         let closed = &store.sessions()[&endpoint("ag", "s1")];
         assert_eq!(closed.status, SessionStatus::Close);
         assert_eq!(closed.pending_question, None);
+    }
+
+    /// A session whose every displayed string carries terminal control codes.
+    fn hostile_session(session_id: &str) -> SessionSnapshot {
+        let mut session = session("ag", session_id)
+            .status(SessionStatus::WaitingForInput)
+            .title("Fix\x1b]0;OWNED\x07 the\nbug")
+            .detail("\x1b]52;c;ZXZpbA==\x07")
+            .pending_question("\x1b[31mWhich\x1b[0m database?")
+            .build();
+        session.agent_display_name = "A\u{9b}1mgent".into();
+        session.cwd = Some("/work/\x1b[2Jrepo".into());
+        session.peer_name = Some("peer\r\x07".into());
+        session.usage = Some(SessionUsage {
+            model: Some("opus\x7f\x1b(B".into()),
+            ..SessionUsage::default()
+        });
+        session
+    }
+
+    /// Checks that every displayed string of `session` (built by [`hostile_session`]) is clean.
+    fn assert_displayed_text_is_clean(session: &SessionSnapshot) {
+        assert_eq!(session.agent_display_name, "Agent");
+        assert_eq!(session.title, "Fix the bug");
+        // Still present, though nothing printable is left: `ensure_sendable` refuses to type
+        // into a waiting session because it has a detail.
+        assert_eq!(session.status_detail.as_deref(), Some(""));
+        assert_eq!(session.pending_question.as_deref(), Some("Which database?"));
+        assert_eq!(session.peer_name.as_deref(), Some("peer "));
+        let model = session.usage.as_ref().and_then(|u| u.model.as_deref());
+        assert_eq!(model, Some("opus"));
+    }
+
+    #[test]
+    fn polled_sessions_are_published_without_control_codes() {
+        let mut store = store();
+        store.apply_polls(vec![polled("ag", vec![hostile_session("s1")])], NOW);
+        let published = &store.sessions()[&endpoint("ag", "s1")];
+        assert_displayed_text_is_clean(published);
+        assert_eq!(published.cwd.as_deref(), Some("/work/repo"));
+    }
+
+    #[test]
+    fn verified_copy_keeps_the_exact_cwd_and_clean_text() {
+        let mut store = store();
+        store.apply_polls(vec![polled("ag", vec![hostile_session("s1")])], NOW);
+        let verified = &store.verified()[&endpoint("ag", "s1")];
+        // Resuming launches in this directory; a cleaned path could name another one.
+        assert_eq!(verified.cwd.as_deref(), Some("/work/\x1b[2Jrepo"));
+        // Its status detail is quoted in "waiting for input" errors.
+        assert_displayed_text_is_clean(verified);
+    }
+
+    #[test]
+    fn pushed_sessions_are_published_without_control_codes() {
+        let mut store = store();
+        store.apply_notification(upsert(hostile_session("upserted")), NOW);
+        store.apply_notification(
+            PluginNotification::SessionsSnapshot {
+                agent_id: "ag".into(),
+                sessions: vec![hostile_session("snapshot")],
+            },
+            NOW,
+        );
+        // The snapshot closed the upserted session, which clears its question.
+        let upserted = &store.sessions()[&endpoint("ag", "upserted")];
+        assert_eq!(upserted.title, "Fix the bug");
+        assert_eq!(upserted.cwd.as_deref(), Some("/work/repo"));
+        let snapshot = &store.sessions()[&endpoint("ag", "snapshot")];
+        assert_displayed_text_is_clean(snapshot);
+        assert_eq!(snapshot.cwd.as_deref(), Some("/work/repo"));
+    }
+
+    #[test]
+    fn cleaning_a_title_leaves_worker_registration_handling_alone() {
+        let mut store = store();
+        let mut leaked = session("ag", "s1")
+            .title("[Group Control Plane]\nYou are a worker session")
+            .build();
+        leaked.cwd = Some("/work/\x1b[1mbilling".into());
+        store.apply_polls(vec![polled("ag", vec![leaked])], NOW);
+        assert_eq!(store.sessions()[&endpoint("ag", "s1")].title, "billing");
+    }
+
+    #[test]
+    fn polled_sessions_with_control_characters_in_their_id_are_refused_and_reported() {
+        let mut store = store();
+        let hostile = session("ag", "s1\x1b]0;OWNED\x07").build();
+        let errors = store.apply_polls(
+            vec![polled("ag", vec![hostile, session("ag", "s1").build()])],
+            NOW,
+        );
+        assert_eq!(
+            errors,
+            vec!["ag: ignored 1 session(s) with control characters in their id"]
+        );
+        let ids: Vec<_> = store.sessions().keys().map(|k| &k.session_id).collect();
+        assert_eq!(ids, vec!["s1"]);
+        assert_eq!(store.verified().len(), 1);
+    }
+
+    #[test]
+    fn pushes_with_control_characters_in_an_id_are_refused() {
+        let mut store = store();
+        store.apply_notification(upsert(session("ag", "p1\x07").build()), NOW);
+        store.apply_notification(upsert(session("ag\u{9b}", "p1").build()), NOW);
+        store.apply_notification(
+            PluginNotification::SessionsSnapshot {
+                agent_id: "ag\x1b".into(),
+                sessions: vec![session("", "p1").build()],
+            },
+            NOW,
+        );
+        store.apply_notification(
+            PluginNotification::ConversationSnapshot {
+                conversation: conversation("ag", "p1\x07", "hello"),
+            },
+            NOW,
+        );
+        assert!(store.sessions().is_empty());
+        assert!(store.arrival_seq().is_empty());
+        let key = endpoint("ag", "p1\x07");
+        assert!(store.conversations.get(&key).is_none());
+    }
+
+    #[test]
+    fn link_summaries_are_stored_without_control_codes() {
+        let mut store = store();
+        let hostile = |source: &str| {
+            link("ag", source, "s2", LinkDirection::SourceToTarget)
+                .summary("see\x1b]52;c;ZXZpbA==\x07\nthis")
+                .build()
+        };
+        let mut poll = polled("ag", vec![]);
+        poll.links = Some(vec![hostile("polled")]);
+        store.apply_polls(vec![poll], NOW);
+        store.apply_notification(
+            PluginNotification::LinksSnapshot {
+                agent_id: "ag".into(),
+                links: vec![hostile("pushed")],
+            },
+            NOW,
+        );
+        let summaries: Vec<_> = store
+            .raw_links()
+            .map(|link| link.last_message_summary)
+            .collect();
+        assert_eq!(summaries, vec![Some("see this".to_string()); 2]);
+    }
+
+    #[test]
+    fn pushed_conversations_are_stored_without_control_codes() {
+        let mut store = store();
+        let mut hostile = conversation("ag", "p1", "\x1b[32mok\x1b[0m\n\tdone\x1b]0;OWNED\x07");
+        hostile.messages[0].label = Some("Ba\x07sh".into());
+        store.apply_notification(
+            PluginNotification::ConversationSnapshot {
+                conversation: hostile,
+            },
+            NOW,
+        );
+        let stored = store.conversations.get(&endpoint("ag", "p1")).unwrap();
+        assert_eq!(stored.messages[0].content, "ok\n\tdone");
+        assert_eq!(stored.messages[0].label.as_deref(), Some("Bash"));
     }
 }

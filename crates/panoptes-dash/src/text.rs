@@ -140,18 +140,21 @@ pub fn wrap_two_lines(text: &str, width: usize) -> (String, String) {
 /// Minimum width [`wrap_text_lines`] wraps to.
 pub const MIN_WRAP_WIDTH: usize = 8;
 
+/// What [`wrap_text_lines`] shows for a tab.
+const TAB: &str = "    ";
+
 /// Word-wraps every `\n`-separated line of `text` to `width` columns (at least
-/// [`MIN_WRAP_WIDTH`]). Words wider than a line are split; empty lines are preserved.
+/// [`MIN_WRAP_WIDTH`]). Words wider than a line are split; empty lines are preserved. Tabs
+/// become [`TAB`]: sent raw, one would move the cursor away from the cell the layout expects.
 pub fn wrap_text_lines(text: &str, width: usize) -> Vec<String> {
     let width = width.max(MIN_WRAP_WIDTH);
     let mut out = Vec::new();
     for raw_line in text.split('\n') {
-        if raw_line.is_empty() {
-            out.push(String::new());
-        } else if display_width(raw_line) <= width {
-            out.push(raw_line.to_string());
+        let line = raw_line.replace('\t', TAB);
+        if display_width(&line) <= width {
+            out.push(line);
         } else {
-            wrap_words(raw_line, width, &mut out);
+            wrap_words(&line, width, &mut out);
         }
     }
     if out.is_empty() {
@@ -267,6 +270,7 @@ mod tests {
     #[rstest]
     #[case::empty("", 20, &[""])]
     #[case::keeps_blank_lines("a\n\nb", 20, &["a", "", "b"])]
+    #[case::tabs_keep_the_indentation("if x\n\treturn", 20, &["if x", "    return"])]
     #[case::clamps_to_min_width("abcdefghijklmno", 4, &["abcdefgh", "ijklmno"])]
     #[case::word_wrap("the quick brown fox jumps", 10, &["the quick", "brown fox", "jumps"])]
     #[case::splits_long_word_then_continues("ab abcdefghijkl cd", 8, &["ab", "abcdefgh", "ijkl cd"])]

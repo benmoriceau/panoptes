@@ -47,6 +47,7 @@ pub use process::PluginCommand;
 pub use rpc::{CallError, RpcError, TransportError};
 
 use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, LaunchOptions, PollContext};
+use crate::display_text::{clean_line_in_place, has_control_chars};
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
     StartSessionError, error_chain,
@@ -152,11 +153,16 @@ impl StdioPluginAdapter {
                 plugin: label.clone(),
                 source,
             })?;
-        let manifest =
+        let mut manifest: ProviderManifest =
             serde_json::from_value(raw).map_err(|source| PluginHostError::InvalidManifest {
                 plugin: label.clone(),
                 source,
             })?;
+        if has_control_chars(&manifest.agent_id) {
+            return Err(PluginHostError::InvalidAgentId { plugin: label });
+        }
+        clean_line_in_place(&mut manifest.display_name);
+        clean_line_in_place(&mut manifest.protocol_version);
         Ok(Self {
             manifest,
             rpc,

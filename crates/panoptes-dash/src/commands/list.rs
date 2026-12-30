@@ -266,6 +266,7 @@ fn display_name(state: &DashboardState, endpoint: &SessionEndpoint) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::write_clean;
     use crate::test_support::{endpoint, link, session};
     use panoptes_dash_protocol::SessionUsage;
     use rstest::rstest;
@@ -506,5 +507,25 @@ mod tests {
         assert_eq!(ids, ["s1", "s2", "s3"]);
         assert_eq!(state.counts.total, 3);
         assert_eq!(state.counts.close, 0);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_output() {
+        let state = state_with(
+            vec![
+                session("s1")
+                    .title("Fix\x1b]0;OWNED\x07 the bug")
+                    .detail("\u{9b}31mapproval\x7f")
+                    .peer("co\x08ord")
+                    .build(),
+            ],
+            vec![],
+        );
+        let mut buf = Vec::new();
+        write_clean(&mut buf, |w| write_list_table(w, &state)).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+        assert!(out.contains("(approval)]"), "{out}");
+        assert!(out.contains("(coord)  |  Fix the bug\n"), "{out}");
     }
 }

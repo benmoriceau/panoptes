@@ -228,6 +228,8 @@ pub(crate) struct FakeAdapter {
     pub(crate) models: Mutex<Vec<panoptes_dash_protocol::ModelOption>>,
     pub(crate) set_models: Mutex<Vec<(SessionSnapshot, String)>>,
     pub(crate) set_titles: Mutex<Vec<(SessionSnapshot, String)>>,
+    /// When set, the note of every successful action, in place of the default one.
+    pub(crate) receipt: Mutex<Option<String>>,
     pub(crate) shutdown_called: Arc<AtomicBool>,
 }
 
@@ -266,6 +268,7 @@ impl FakeAdapter {
             models: Mutex::new(Vec::new()),
             set_models: Mutex::new(Vec::new()),
             set_titles: Mutex::new(Vec::new()),
+            receipt: Mutex::new(None),
             shutdown_called: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -382,6 +385,10 @@ impl FakeAdapter {
         lock(&self.set_titles).clone()
     }
 
+    fn receipt(&self, default: String) -> Option<String> {
+        Some(lock(&self.receipt).clone().unwrap_or(default))
+    }
+
     pub(crate) fn was_shut_down(&self) -> bool {
         self.shutdown_called.load(Ordering::SeqCst)
     }
@@ -472,7 +479,7 @@ impl AgentAdapter for FakeAdapter {
             }),
             None => Ok(SendMessageResult {
                 ok: true,
-                delivery: Some(format!("fake:{}:{message}", session.session_id)),
+                delivery: self.receipt(format!("fake:{}:{message}", session.session_id)),
             }),
         }
     }
@@ -498,7 +505,7 @@ impl AgentAdapter for FakeAdapter {
             None => Ok(StartSessionResult {
                 ok: true,
                 session_id: Some(format!("started-{index}")),
-                launch: Some(format!("fake:{}", self.agent_id)),
+                launch: self.receipt(format!("fake:{}", self.agent_id)),
             }),
         }
     }
@@ -520,7 +527,7 @@ impl AgentAdapter for FakeAdapter {
             }),
             None => Ok(ResumeSessionResult {
                 ok: true,
-                launch: Some(format!("fake:resumed:{}", session.session_id)),
+                launch: self.receipt(format!("fake:resumed:{}", session.session_id)),
             }),
         }
     }
@@ -535,7 +542,7 @@ impl AgentAdapter for FakeAdapter {
         lock(&self.restarted_options).push(*options);
         Ok(panoptes_dash_protocol::RestartSessionResult {
             ok: true,
-            launch: Some(format!("fake:restarted:{}", session.session_id)),
+            launch: self.receipt(format!("fake:restarted:{}", session.session_id)),
         })
     }
 
@@ -551,7 +558,7 @@ impl AgentAdapter for FakeAdapter {
         lock(&self.set_models).push((session.clone(), model.to_string()));
         Ok(panoptes_dash_protocol::SetModelResult {
             ok: true,
-            detail: Some(format!("fake:model:{}:{model}", session.session_id)),
+            detail: self.receipt(format!("fake:model:{}:{model}", session.session_id)),
         })
     }
 
@@ -563,7 +570,7 @@ impl AgentAdapter for FakeAdapter {
         lock(&self.set_titles).push((session.clone(), title.to_string()));
         Ok(panoptes_dash_protocol::SetTitleResult {
             ok: true,
-            detail: Some(format!("fake:title:{}:{title}", session.session_id)),
+            detail: self.receipt(format!("fake:title:{}:{title}", session.session_id)),
         })
     }
 

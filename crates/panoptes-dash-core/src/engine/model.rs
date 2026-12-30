@@ -9,6 +9,7 @@
 //! - validates the model name once with [`validate_model_name`].
 
 use super::clustering::SessionMap;
+use super::display;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
 use crate::error::{SetModelError, error_chain};
 use crate::provider_support::process::validate_model_name;
@@ -25,7 +26,7 @@ pub(super) async fn list_models(
     let Some(adapter) = registry.find(agent_id) else {
         return Ok(Vec::new());
     };
-    adapter.list_models().await
+    adapter.list_models().await.map(display::clean_models)
 }
 
 /// Resolves `endpoint` among the provider-verified `targets` and asks its provider to switch
@@ -50,10 +51,11 @@ pub(super) async fn set_model(
                 .unwrap_or_else(|| "interactive confirmation".to_string()),
         });
     }
-    let result = adapter
+    let mut result = adapter
         .set_model(target, &model)
         .await
         .map_err(into_set_model_error)?;
+    display::clean_note(&mut result.detail);
     if !result.ok {
         let reason = result
             .detail

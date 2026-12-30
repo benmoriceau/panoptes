@@ -9,6 +9,7 @@
 //! behind the notification wait too, until the engine (which keeps consuming the channel while
 //! it waits on adapters) makes room or stops.
 
+use crate::display_text::{clean_line, clean_text};
 use panoptes_dash_protocol::{
     JsonRpcError, JsonRpcNotificationEnvelope, JsonRpcRequest, JsonRpcResponse, PluginNotification,
     error_codes,
@@ -30,7 +31,7 @@ use tracing::{debug, warn};
 pub struct RpcError {
     /// JSON-RPC error code; see [`panoptes_dash_protocol::error_codes`].
     pub code: i64,
-    /// Description supplied by the plugin.
+    /// Description supplied by the plugin, without terminal control codes.
     pub message: String,
     /// Structured detail supplied by the plugin.
     pub data: Option<Value>,
@@ -47,7 +48,7 @@ impl From<JsonRpcError> for RpcError {
     fn from(error: JsonRpcError) -> Self {
         Self {
             code: error.code,
-            message: error.message,
+            message: clean_text(&error.message).into_owned(),
             data: error.data,
         }
     }
@@ -349,18 +350,23 @@ pub(super) fn parse_inbound(raw: &[u8]) -> Result<Option<Inbound>, MalformedLine
         return Ok(None);
     }
     let value: Value =
-        serde_json::from_str(line).map_err(|err| MalformedLine::NotJson(err.to_string()))?;
+        serde_json::from_str(line).map_err(|err| MalformedLine::NotJson(describe(&err)))?;
     if value.get("id").is_some() {
         let response = serde_json::from_value(value)
-            .map_err(|err| MalformedLine::BadResponse(err.to_string()))?;
+            .map_err(|err| MalformedLine::BadResponse(describe(&err)))?;
         Ok(Some(Inbound::Response(response)))
     } else if value.get("method").is_some() {
         let envelope: JsonRpcNotificationEnvelope = serde_json::from_value(value)
-            .map_err(|err| MalformedLine::BadNotification(err.to_string()))?;
+            .map_err(|err| MalformedLine::BadNotification(describe(&err)))?;
         Ok(Some(Inbound::Notification(Box::new(envelope.notification))))
     } else {
         Err(MalformedLine::Unrecognized)
     }
+}
+
+/// `err` without control codes: it can quote the plugin's line, and it is logged.
+fn describe(err: &serde_json::Error) -> String {
+    clean_line(&err.to_string()).into_owned()
 }
 
 #[cfg(test)]
@@ -709,5 +715,13 @@ mod tests {
             std::mem::discriminant(&expected),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_malformed_line_is_described_without_its_control_codes() {
+        let line = br#"{"jsonrpc":"2.0","method":"agent.fly\u001b]0;OWNED\u0007","params":{}}"#;
+        let reason = parse_inbound(line).unwrap_err().to_string();
+        assert!(reason.contains("`agent.fly`"), "{reason:?}");
+        assert!(!reason.chars().any(char::is_control), "{reason:?}");
     }
 }
