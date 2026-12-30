@@ -92,7 +92,7 @@ use tracing::debug;
 #[derive(Debug, Clone, Copy)]
 struct Timeouts {
     handshake: Duration,
-    /// `agent.list_sessions` and `agent.list_links`; must fit in the engine's poll budget.
+    /// `agent.list_sessions` and `agent.list_links`, each.
     poll: Duration,
     conversation: Duration,
     send: Duration,
