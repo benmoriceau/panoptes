@@ -4,6 +4,12 @@
 //! background task reads the plugin's stdout: replies go to their callers, notifications go to
 //! the event channel, and anything else is logged and skipped (see [`parse_inbound`]).
 //!
+//! Another background task owns the plugin's stdin (see [`write_loop`]). Calls hand it complete
+//! lines over a bounded queue, and a call's timeout covers queueing, writing and waiting for the
+//! reply, so a plugin that stops reading can delay a call but never block it. A line that has
+//! been started is always finished, whatever happens to its caller; a line whose caller has
+//! stopped waiting before its first byte was written is never sent.
+//!
 //! The event channel is bounded. When it is full the reader waits for room before reading
 //! the next line, which pushes back on the plugin through its stdout pipe; replies queued
 //! behind the notification wait too, until the engine (which keeps consuming the channel while
@@ -12,7 +18,7 @@
 use crate::display_text::{clean_line, clean_text};
 use panoptes_dash_protocol::{
     JsonRpcError, JsonRpcNotificationEnvelope, JsonRpcRequest, JsonRpcResponse, PluginNotification,
-    error_codes,
+    error_codes, methods,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -22,8 +28,13 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::task::AbortHandle;
 use tracing::{debug, warn};
+
+/// How many request lines can wait for the plugin to read the ones before them. Further calls
+/// wait for room, within their own timeout.
+const OUTBOX_CAPACITY: usize = 16;
 
 /// A JSON-RPC error object returned by a plugin.
 #[derive(Debug, Clone, PartialEq, Error)]
@@ -159,11 +170,24 @@ impl Pending {
     }
 }
 
-/// JSON-RPC 2.0 client for one plugin process.
+/// A request line on its way to the plugin's stdin.
+struct Outgoing {
+    id: u64,
+    line: Vec<u8>,
+    /// Receives the outcome of the write, and is dropped unused if the line is never written.
+    /// It closes when the caller stops waiting.
+    outcome: oneshot::Sender<io::Result<()>>,
+}
+
+/// JSON-RPC 2.0 client for one plugin process. Dropping it ends its background tasks.
 pub(super) struct RpcClient {
-    writer: tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
+    outbox: mpsc::Sender<Outgoing>,
+    /// Tells the writer to close the plugin's stdin.
+    close_stdin: Arc<Notify>,
     pending: Arc<Pending>,
     next_id: AtomicU64,
+    writer: AbortHandle,
+    reader: AbortHandle,
 }
 
 impl RpcClient {
@@ -180,15 +204,25 @@ impl RpcClient {
         R: AsyncRead + Send + Unpin + 'static,
     {
         let pending = Arc::new(Pending::open());
-        tokio::spawn(read_loop(reader, Arc::clone(&pending), events, label));
+        let close_stdin = Arc::new(Notify::new());
+        let (outbox, requests) = mpsc::channel(OUTBOX_CAPACITY);
+        let writer = write_loop(writer, requests, Arc::clone(&close_stdin), label.clone());
+        let reader = read_loop(reader, Arc::clone(&pending), events, label);
         Self {
-            writer: tokio::sync::Mutex::new(Box::new(writer)),
+            outbox,
+            close_stdin,
             pending,
             next_id: AtomicU64::new(1),
+            writer: tokio::spawn(writer).abort_handle(),
+            reader: tokio::spawn(reader).abort_handle(),
         }
     }
 
-    /// Calls `method` and waits up to `timeout` for its result.
+    /// Calls `method` and waits up to `timeout` for its result, including the time it takes the
+    /// plugin to read the request.
+    ///
+    /// Once this returns or is cancelled, the request is not sent if the plugin had not started
+    /// to receive it.
     ///
     /// Fails with an [`RpcError`] when the plugin answers with an error, and with a
     /// [`TransportError`] when no usable reply arrives.
@@ -212,34 +246,74 @@ impl RpcClient {
             method: method.to_string(),
         };
         let reply = self.pending.register(id).ok_or_else(closed)?;
-        if let Err(source) = self.write_line(&line).await {
-            self.pending.forget(id);
-            return Err(TransportError::Write {
-                method: method.to_string(),
-                source,
-            }
-            .into());
-        }
-
-        let response = match tokio::time::timeout(timeout, reply).await {
-            Ok(Ok(response)) => response,
-            Ok(Err(_)) => return Err(closed().into()),
-            Err(_) => {
-                self.pending.forget(id);
-                return Err(TransportError::TimedOut {
+        let exchange = async {
+            tokio::select! {
+                biased;
+                response = reply => response.map_err(|_| closed()),
+                source = self.write_failure(id, line) => Err(TransportError::Write {
                     method: method.to_string(),
-                    timeout,
-                }
-                .into());
+                    source,
+                }),
             }
         };
+        let response = tokio::time::timeout(timeout, exchange)
+            .await
+            .unwrap_or_else(|_| {
+                Err(TransportError::TimedOut {
+                    method: method.to_string(),
+                    timeout,
+                })
+            })
+            .inspect_err(|_| self.pending.forget(id))?;
         into_result(method, response)
     }
 
-    async fn write_line(&self, line: &[u8]) -> io::Result<()> {
-        let mut writer = self.writer.lock().await;
-        writer.write_all(line).await?;
-        writer.flush().await
+    /// Hands `line` to the writer task. Resolves only if the line cannot be written, so that a
+    /// call can race it against the reply.
+    async fn write_failure(&self, id: u64, line: Vec<u8>) -> io::Error {
+        let stdin_closed =
+            || io::Error::new(io::ErrorKind::BrokenPipe, "the plugin's stdin is closed");
+        let (outcome, written) = oneshot::channel();
+        let request = Outgoing { id, line, outcome };
+        if self.outbox.send(request).await.is_err() {
+            return stdin_closed();
+        }
+        match written.await {
+            Ok(Ok(())) => std::future::pending().await,
+            Ok(Err(source)) => source,
+            Err(_) => stdin_closed(),
+        }
+    }
+
+    /// Sends `agent.shutdown`, waits up to `timeout` for the reply, then closes the plugin's
+    /// stdin. Requests that are still queued fail without being sent.
+    ///
+    /// A plugin that stopped reading halfway through a line keeps its stdin open until it
+    /// exits or [`Self::disconnect`] is called.
+    pub(super) async fn shutdown(&self, timeout: Duration) -> Result<(), CallError> {
+        let reply = self.call(methods::SHUTDOWN, None, timeout).await;
+        self.close_stdin.notify_one();
+        reply.map(drop)
+    }
+
+    /// Ends both background tasks, even in the middle of a line, and fails every waiting call.
+    /// For a plugin that has exited: a process it left behind may still hold its pipes open.
+    pub(super) fn disconnect(&self) {
+        self.writer.abort();
+        self.reader.abort();
+        self.pending.close();
+    }
+
+    /// Whether both background tasks have ended.
+    #[cfg(test)]
+    pub(super) fn has_ended(&self) -> bool {
+        self.writer.is_finished() && self.reader.is_finished()
+    }
+}
+
+impl Drop for RpcClient {
+    fn drop(&mut self) {
+        self.disconnect();
     }
 }
 
@@ -252,6 +326,59 @@ fn into_result(method: &str, response: JsonRpcResponse) -> Result<Value, CallErr
         }
         .into()),
     }
+}
+
+/// Writes queued lines to the plugin's stdin, one at a time and always whole, until
+/// `close_stdin` is notified or a write fails.
+///
+/// Returning closes the plugin's stdin and drops the lines still queued, which fails their
+/// calls.
+async fn write_loop<W: AsyncWrite + Unpin>(
+    mut writer: W,
+    mut requests: mpsc::Receiver<Outgoing>,
+    close_stdin: Arc<Notify>,
+    label: String,
+) {
+    loop {
+        let next = tokio::select! {
+            biased;
+            () = close_stdin.notified() => None,
+            next = requests.recv() => next,
+        };
+        let Some(mut request) = next else { break };
+        // The plugin has seen nothing of this line yet, so it can still be withdrawn. `write`
+        // guarantees that it wrote nothing if another branch completes first.
+        let started = tokio::select! {
+            biased;
+            () = close_stdin.notified() => break,
+            () = request.outcome.closed() => {
+                debug!(plugin = %label, id = request.id, "dropping a request nobody waits for");
+                continue;
+            }
+            started = writer.write(&request.line) => started,
+        };
+        // From here on the line must be finished, or the next one would be appended to it.
+        let written = match started {
+            Ok(sent) => write_rest(&mut writer, &request.line[sent..]).await,
+            Err(err) => Err(err),
+        };
+        let failed = written.is_err();
+        if let Err(err) = &written {
+            let id = request.id;
+            debug!(plugin = %label, id, error = %err, "failed to write to plugin stdin");
+        }
+        // The caller may have stopped waiting; its line was sent all the same.
+        let _ = request.outcome.send(written);
+        if failed {
+            break;
+        }
+    }
+    debug!(plugin = %label, "plugin stdin closed");
+}
+
+async fn write_rest<W: AsyncWrite + Unpin>(writer: &mut W, rest: &[u8]) -> io::Result<()> {
+    writer.write_all(rest).await?;
+    writer.flush().await
 }
 
 async fn read_loop<R: AsyncRead + Unpin>(
@@ -412,9 +539,23 @@ mod tests {
     fn connect_with_capacity(
         capacity: usize,
     ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
-        let (host_writer, peer_reader) = tokio::io::duplex(64 * 1024);
+        connect_with(64 * 1024, capacity)
+    }
+
+    /// Like [`connect`], with a stdin pipe that is full after `bytes` unread bytes.
+    fn connect_with_stdin_buffer(
+        bytes: usize,
+    ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
+        connect_with(bytes, 64)
+    }
+
+    fn connect_with(
+        stdin_buffer: usize,
+        event_capacity: usize,
+    ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
+        let (host_writer, peer_reader) = tokio::io::duplex(stdin_buffer);
         let (peer_writer, host_reader) = tokio::io::duplex(64 * 1024);
-        let (events_tx, events_rx) = mpsc::channel(capacity);
+        let (events_tx, events_rx) = mpsc::channel(event_capacity);
         let client = RpcClient::start(host_writer, host_reader, events_tx, "fake".into());
         let peer = FakePeer {
             requests: BufReader::new(peer_reader).lines(),
@@ -646,6 +787,283 @@ mod tests {
         };
         let (result, ()) = tokio::join!(call, answer);
         assert_eq!(result.unwrap(), json!("ok"));
+    }
+
+    /// Fails the test, rather than hanging it, when `future` never finishes (in paused time).
+    async fn finishes<F: Future>(future: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(3600), future)
+            .await
+            .expect("still pending after an hour")
+    }
+
+    fn is_timeout(result: &Result<Value, CallError>) -> bool {
+        matches!(
+            result,
+            Err(CallError::Transport(TransportError::TimedOut { .. }))
+        )
+    }
+
+    fn is_write_error(result: &Result<Value, CallError>) -> bool {
+        matches!(
+            result,
+            Err(CallError::Transport(TransportError::Write { .. }))
+        )
+    }
+
+    /// The length of the line that asks for `method` without params, as request `id`.
+    fn line_len(id: u64, method: &str) -> usize {
+        serde_json::to_vec(&JsonRpcRequest::new(id, method, None))
+            .unwrap()
+            .len()
+            + 1
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_times_out_when_the_plugin_never_reads_its_request() {
+        let (client, _peer, _events) = connect_with_stdin_buffer(64);
+        let timeout = Duration::from_secs(3);
+        let params = json!({ "message": "x".repeat(500) });
+        let started = Instant::now();
+        let result = finishes(client.call("agent.send_message", Some(params), timeout)).await;
+        assert!(is_timeout(&result), "{result:?}");
+        assert_eq!(started.elapsed(), timeout);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn calls_beyond_the_queue_time_out_when_the_plugin_never_reads() {
+        let (client, _peer, _events) = connect_with_stdin_buffer(16);
+        let client = Arc::new(client);
+        let timeout = Duration::from_secs(3);
+        let started = Instant::now();
+        let calls: Vec<_> = (0..200)
+            .map(|_| {
+                let client = Arc::clone(&client);
+                tokio::spawn(async move { client.call("agent.list_links", None, timeout).await })
+            })
+            .collect();
+        for call in calls {
+            let result = finishes(call).await.unwrap();
+            assert!(is_timeout(&result), "{result:?}");
+        }
+        assert_eq!(started.elapsed(), timeout);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_call_does_not_cut_its_line_short() {
+        let (client, mut peer, _events) = connect_with_stdin_buffer(40);
+        let cancelled = client.call("agent.list_sessions", None, TIMEOUT);
+        let outer = tokio::time::timeout(Duration::from_millis(20), cancelled).await;
+        assert!(outer.is_err());
+
+        let call = client.call("agent.list_links", None, TIMEOUT);
+        let answer = async {
+            assert_eq!(peer.next_request().await.1, "agent.list_sessions");
+            let (id, method) = peer.next_request().await;
+            assert_eq!(method, "agent.list_links");
+            peer.send(&result_reply(id, json!("links"))).await;
+        };
+        let (result, ()) = finishes(async { tokio::join!(call, answer) }).await;
+        assert_eq!(result.unwrap(), json!("links"));
+    }
+
+    /// The first request fills the pipe, so the second is stuck either behind it in the queue
+    /// or at the front of it, with no byte written yet.
+    #[rstest]
+    #[case::behind_a_half_written_line(40)]
+    #[case::waiting_to_write_its_first_byte(line_len(1, "agent.list_sessions"))]
+    #[tokio::test(start_paused = true)]
+    async fn a_request_is_never_written_once_its_caller_has_timed_out(#[case] buffer: usize) {
+        let (client, mut peer, _events) = connect_with_stdin_buffer(buffer);
+        let short = Duration::from_millis(800);
+        let poll = finishes(client.call("agent.list_sessions", None, short)).await;
+        assert!(is_timeout(&poll), "{poll:?}");
+        let params = json!({ "session_id": "s1", "message": "deploy" });
+        let send = finishes(client.call("agent.send_message", Some(params), short)).await;
+        assert!(is_timeout(&send), "{send:?}");
+
+        // The plugin recovers: it sees the line that was already on its way, then live calls.
+        let call = client.call("agent.list_links", None, TIMEOUT);
+        let answer = async {
+            assert_eq!(peer.next_request().await.1, "agent.list_sessions");
+            let (id, method) = peer.next_request().await;
+            assert_eq!(method, "agent.list_links");
+            peer.send(&result_reply(id, json!("links"))).await;
+        };
+        let (result, ()) = finishes(async { tokio::join!(call, answer) }).await;
+        assert_eq!(result.unwrap(), json!("links"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn calls_fail_at_once_with_a_write_error_when_the_plugin_closes_stdin() {
+        let (client, peer, _events) = connect_with_stdin_buffer(16);
+        let FakePeer { requests, replies } = peer;
+        let started = Instant::now();
+        let writing = client.call("agent.list_sessions", None, TIMEOUT);
+        let queued = client.call("agent.list_links", None, TIMEOUT);
+        let close = async {
+            tokio::task::yield_now().await;
+            drop(requests);
+        };
+        let (writing, queued, ()) = tokio::join!(writing, queued, close);
+        let later = client.call("agent.list_links", None, TIMEOUT).await;
+        for result in [writing, queued, later] {
+            assert!(is_write_error(&result), "{result:?}");
+        }
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        drop(replies);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_call_fails_at_once_when_stdout_ends() {
+        let (client, peer, _events) = connect_with_stdin_buffer(16);
+        let FakePeer { requests, replies } = peer;
+        let started = Instant::now();
+        let call = client.call("agent.list_sessions", None, TIMEOUT);
+        let close = async {
+            tokio::task::yield_now().await;
+            drop(replies);
+        };
+        let (result, ()) = finishes(async { tokio::join!(call, close) }).await;
+        assert!(
+            matches!(
+                result,
+                Err(CallError::Transport(TransportError::Closed { .. }))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        drop(requests);
+    }
+
+    /// Reads what is left of the plugin's stdin and returns the methods requested.
+    async fn remaining_methods(mut peer: FakePeer) -> Vec<String> {
+        let mut methods = Vec::new();
+        while let Some(line) = peer.requests.next_line().await.unwrap() {
+            let request: JsonRpcRequest = serde_json::from_str(&line).unwrap();
+            methods.push(request.method);
+        }
+        methods
+    }
+
+    async fn ends(task: &AbortHandle) {
+        finishes(async {
+            while !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_sends_the_request_and_then_closes_stdin() {
+        let (client, mut peer, _events) = connect();
+        let answer = async {
+            let (id, method) = peer.next_request().await;
+            assert_eq!(method, methods::SHUTDOWN);
+            peer.send(&result_reply(id, json!({ "ok": true }))).await;
+            remaining_methods(peer).await
+        };
+        let (reply, rest) =
+            finishes(async { tokio::join!(client.shutdown(TIMEOUT), answer) }).await;
+        reply.unwrap();
+        assert!(rest.is_empty(), "{rest:?}");
+        ends(&client.writer).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn calls_after_shutdown_fail_at_once() {
+        let (client, _peer, _events) = connect();
+        let short = Duration::from_millis(250);
+        assert!(client.shutdown(short).await.is_err());
+        let started = Instant::now();
+        let result = client.call("agent.list_sessions", None, TIMEOUT).await;
+        assert!(is_write_error(&result), "{result:?}");
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    /// Whether stuck in the middle of a line or before the first byte of one.
+    #[rstest]
+    #[case::halfway_through_a_line(40)]
+    #[case::between_two_lines(line_len(1, "agent.list_sessions"))]
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_of_a_stuck_plugin_returns_within_its_timeout(#[case] buffer: usize) {
+        let (client, peer, _events) = connect_with_stdin_buffer(buffer);
+        let short = Duration::from_millis(250);
+        let poll = client.call("agent.list_sessions", None, short).await;
+        assert!(is_timeout(&poll), "{poll:?}");
+
+        let started = Instant::now();
+        let reply = finishes(client.shutdown(short)).await;
+        assert!(
+            matches!(
+                reply,
+                Err(CallError::Transport(TransportError::TimedOut { .. }))
+            ),
+            "{reply:?}"
+        );
+        assert_eq!(started.elapsed(), short);
+
+        // Given another chance to read, the plugin gets a whole line and then the end of stdin.
+        assert_eq!(
+            finishes(remaining_methods(peer)).await,
+            ["agent.list_sessions"]
+        );
+        ends(&client.writer).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_fails_the_calls_still_queued_behind_a_stuck_one() {
+        let (client, _peer, _events) = connect_with_stdin_buffer(line_len(1, "first"));
+        let short = Duration::from_millis(250);
+        assert!(is_timeout(&client.call("first", None, short).await));
+
+        let started = Instant::now();
+        let queued = client.call("agent.get_conversation", None, TIMEOUT);
+        let (queued, reply) =
+            finishes(async { tokio::join!(queued, client.shutdown(short)) }).await;
+        assert!(reply.is_err());
+        assert!(is_write_error(&queued), "{queued:?}");
+        assert_eq!(started.elapsed(), short);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_client_ends_its_tasks_even_halfway_through_a_line() {
+        let (client, _peer, _events) = connect_with_stdin_buffer(16);
+        let short = Duration::from_millis(250);
+        assert!(is_timeout(&client.call("first", None, short).await));
+        let tasks = [client.writer.clone(), client.reader.clone()];
+        assert!(tasks.iter().all(|task| !task.is_finished()));
+        drop(client);
+        for task in &tasks {
+            ends(task).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn many_concurrent_calls_through_a_small_pipe_get_their_own_replies() {
+        let (client, mut peer, _events) = connect_with_stdin_buffer(16);
+        let client = Arc::new(client);
+        let calls: Vec<_> = (0..100)
+            .map(|n| {
+                let client = Arc::clone(&client);
+                let method = format!("method-{n}");
+                tokio::spawn(async move {
+                    let result = client.call(&method, None, TIMEOUT).await;
+                    (method, result)
+                })
+            })
+            .collect();
+        let mut requests = Vec::new();
+        for _ in 0..calls.len() {
+            requests.push(finishes(peer.next_request()).await);
+        }
+        for (id, method) in requests.into_iter().rev() {
+            peer.send(&result_reply(id, json!(method))).await;
+        }
+        for call in calls {
+            let (method, result) = finishes(call).await.unwrap();
+            assert_eq!(result.unwrap(), json!(method));
+        }
     }
 
     #[rstest]

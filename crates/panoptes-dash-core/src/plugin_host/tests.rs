@@ -1,6 +1,6 @@
 //! Tests of [`StdioPluginAdapter`] against real plugin processes (POSIX `sh` scripts).
 
-use super::fake_plugin::{FakePlugin, received_methods, received_requests};
+use super::fake_plugin::{FakePlugin, received_methods, received_requests, saw_end_of_stdin};
 use super::*;
 use panoptes_dash_protocol::{PROTOCOL_VERSION, SessionStatus, error_codes};
 use serde_json::{Value, json};
@@ -604,6 +604,56 @@ async fn shutdown_reaps_the_plugin_process() {
     let (adapter, _plugin) = spawn_plugin(FakePlugin::capable("fake")).await;
     adapter.shutdown().await;
     assert!(adapter.child.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn shutdown_closes_stdin_after_agent_shutdown() {
+    let (adapter, installed) =
+        spawn_plugin(FakePlugin::capable("fake").exits_at_end_of_stdin()).await;
+    adapter.shutdown().await;
+    assert_eq!(
+        received_methods(&installed.path),
+        [methods::HANDSHAKE, methods::SHUTDOWN]
+    );
+    assert!(saw_end_of_stdin(&installed.path));
+}
+
+#[tokio::test]
+async fn a_plugin_that_stops_reading_cannot_block_calls_or_shutdown() {
+    let installed = install(FakePlugin::capable("fake").stops_reading_after_handshake());
+    let (events, _received) = mpsc::channel(16);
+    let timeouts = Timeouts {
+        send: Duration::from_millis(200),
+        shutdown: Duration::from_millis(200),
+        ..generous_timeouts()
+    };
+    let adapter = StdioPluginAdapter::start(via_sh(&installed), events, timeouts)
+        .await
+        .unwrap();
+    let pid = adapter.child.lock().await.as_ref().unwrap().id().unwrap();
+
+    // Each message is 64,000 bytes: together they overflow any stdin pipe.
+    let long = msg(&"\u{1f980}".repeat(crate::terminal::MAX_MESSAGE_CHARS));
+    let used = tokio::time::timeout(Duration::from_secs(20), async {
+        for _ in 0..4 {
+            let err = adapter
+                .send_message(&session("s1"), &long, None)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(send_error(&err), SendError::Delivery(detail) if detail.contains("timed out")),
+                "{err:?}"
+            );
+        }
+        adapter.shutdown().await;
+        while !adapter.rpc.has_ended() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    used.await.expect("a stuck plugin must not block the host");
+
+    assert!(adapter.child.lock().await.is_none());
+    assert!(!crate::provider_support::process::is_process_alive(pid));
 }
 
 fn start_error(err: &AdapterError) -> &crate::error::StartSessionError {
