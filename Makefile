@@ -22,7 +22,7 @@ CRATE_CLI := panoptes-dash
 	build build.protocol build.core build.providers build.cli build.app release install \
 	test test.protocol test.core test.providers test.cli test.app \
 	check check.protocol check.core check.providers check.cli \
-	fmt fmt.check lint doc coverage ci \
+	fmt fmt.check lint doc coverage deny ci \
 	run start run.list run.show run.send run.start clean
 
 help:
@@ -59,6 +59,7 @@ help:
 	@echo "    make lint               Run clippy on all targets, warnings as errors"
 	@echo "    make doc                Build API docs, warnings as errors"
 	@echo "    make coverage           Line coverage summary (needs cargo-llvm-cov)"
+	@echo "    make deny               Audit the dependencies: advisories, licenses (needs cargo-deny)"
 	@echo "    make ci                 fmt.check + lint + test + doc (what CI runs)"
 	@echo "    make clean              Remove Cargo build artifacts"
 	@echo ""
@@ -139,6 +140,14 @@ doc:
 
 coverage:
 	$(CARGO) $(TOOLCHAIN) llvm-cov --workspace --summary-only $(CARGO_FLAGS)
+
+# Not part of `ci`, as it needs a tool that may be missing and downloads the advisories.
+deny:
+	@command -v cargo-deny >/dev/null 2>&1 || { \
+		echo "make deny needs cargo-deny. Install it with: cargo install --locked cargo-deny" >&2; \
+		exit 1; \
+	}
+	$(CARGO) deny --locked check
 
 ci: fmt.check lint test doc
 

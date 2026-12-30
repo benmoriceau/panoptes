@@ -43,13 +43,19 @@ the top of every module, which says what that module owns.
   falls back to the default `cargo` on PATH when rustup is absent. Pass `TOOLCHAIN=` to force
   the default toolchain.
 - GitHub Actions (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests:
-  rustfmt, clippy, tests on Ubuntu **and** macOS, an MSRV check and coverage. Every job uses
-  `--locked`, so commit `Cargo.lock` together with dependency changes.
+  rustfmt, clippy, tests on Ubuntu **and** macOS, an MSRV check, a dependency audit and coverage.
+  Every job uses `--locked`, so commit `Cargo.lock` together with dependency changes.
+- The dependency audit is `cargo deny`, configured in `deny.toml`: security advisories,
+  unmaintained and yanked crates, licenses, registries, and a second copy of crossterm. As new
+  advisories appear without a commit, they are also checked every Monday
+  (`.github/workflows/audit.yml`). Run `make deny` after changing a dependency; `make ci` leaves
+  it out. Prefer an upgrade or another crate to an ignored advisory: an entry in `ignore` needs a
+  written `reason`.
 - Narrower commands while iterating:
   - `make test.core`, `make test.providers`, `make test.cli`, `make test.protocol`
   - `cargo test -p panoptes-dash --bin panoptes tui::widgets::session_tile` (unit tests by path)
   - `cargo test -p panoptes-dash --test resume` (one end-to-end test file)
-  - `make coverage` (needs `cargo-llvm-cov`)
+  - `make coverage` (needs `cargo-llvm-cov`), `make deny` (needs `cargo-deny`)
 
 ## How to make a change
 

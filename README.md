@@ -415,6 +415,7 @@ make fmt.check        # Fail on unformatted files
 make lint             # Clippy on all targets (-D warnings)
 make doc              # Build API docs (-D warnings)
 make coverage         # Line coverage summary (needs cargo-llvm-cov)
+make deny             # Audit the dependencies: advisories, licenses, sources (needs cargo-deny)
 make ci               # fmt.check + lint + test + doc (what CI runs)
 make run              # Start the live TUI dashboard (alias: make start)
 make run.list         # Run `panoptes list`

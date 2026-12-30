@@ -1,0 +1,37 @@
+# What `make deny` and CI check about the dependencies (https://embarkstudios.github.io/cargo-deny).
+
+[graph]
+# No `targets`: a dependency that only other platforms use is checked too.
+all-features = true
+
+[advisories]
+# In the whole tree, not only for direct dependencies.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+# Every entry needs the reason why the advisory does no harm here, and what would end it:
+# { id = "RUSTSEC-0000-0000", reason = "..." }
+ignore = []
+unused-ignored-advisory = "deny"
+
+[licenses]
+# Only what the tree needs: an entry that no crate uses any more fails the check.
+allow = ["Apache-2.0", "MIT", "Unicode-3.0", "Zlib"]
+unused-allowed-license = "deny"
+exceptions = [
+    # Copyleft for its own files only, which are used unchanged (through `dirs`).
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    # With a second copy, the app would read keys and set up the terminal through another crossterm
+    # than the one ratatui draws with.
+    { crate = "crossterm", deny-multiple-versions = true },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
