@@ -408,7 +408,7 @@ Standard JSON-RPC 2.0 error codes (`panoptes_dash_protocol::error_codes`):
 
 Host behavior on plugin input and output:
 - **Malformed lines**: non-UTF-8, non-JSON, invalid response objects, or unknown notifications written to `stdout` are logged at `warn` level and skipped without crashing the plugin.
-- **Late replies**: responses arriving after their call's timeout are dropped.
+- **Late replies**: responses arriving after their call timed out or was cancelled are dropped.
 - **Slow readers**: requests always arrive as whole lines. If the plugin stops reading `stdin`, calls time out as usual. When it reads again it gets what was already in the pipe, but not the requests that were still waiting in the core when their call timed out or was cancelled, so request `id`s can skip numbers.
 - **Backpressure**: notifications go through a bounded channel (`INGEST_CAPACITY = 1024`). When full, `RpcClient` pauses reading `stdout` until the engine drains room (notifications are never dropped, and the engine continues draining `ingest_rx` during polls so replies are not deadlocked).
 - **EOF**: when the plugin closes `stdout`, all waiting calls immediately fail with `TransportError::Closed`.

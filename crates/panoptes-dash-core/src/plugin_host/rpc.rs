@@ -145,12 +145,14 @@ impl Pending {
     }
 
     /// Registers a call; `None` if the plugin's stdout has already closed.
-    fn register(&self, id: u64) -> Option<oneshot::Receiver<JsonRpcResponse>> {
-        let mut guard = self.lock();
-        let calls = guard.as_mut()?;
-        let (tx, rx) = oneshot::channel();
-        calls.insert(id, tx);
-        Some(rx)
+    fn register(&self, id: u64) -> Option<PendingCall<'_>> {
+        let (sender, reply) = oneshot::channel();
+        self.lock().as_mut()?.insert(id, sender);
+        Some(PendingCall {
+            pending: self,
+            id,
+            reply,
+        })
     }
 
     fn forget(&self, id: u64) {
@@ -167,6 +169,20 @@ impl Pending {
     /// new ones.
     fn close(&self) {
         self.lock().take();
+    }
+}
+
+/// A call registered in [`Pending`]. Dropping it forgets the call, so nothing is left behind
+/// when a call ends or its caller is cancelled.
+struct PendingCall<'a> {
+    pending: &'a Pending,
+    id: u64,
+    reply: oneshot::Receiver<JsonRpcResponse>,
+}
+
+impl Drop for PendingCall<'_> {
+    fn drop(&mut self) {
+        self.pending.forget(self.id);
     }
 }
 
@@ -245,11 +261,11 @@ impl RpcClient {
         let closed = || TransportError::Closed {
             method: method.to_string(),
         };
-        let reply = self.pending.register(id).ok_or_else(closed)?;
+        let mut waiting = self.pending.register(id).ok_or_else(closed)?;
         let exchange = async {
             tokio::select! {
                 biased;
-                response = reply => response.map_err(|_| closed()),
+                response = &mut waiting.reply => response.map_err(|_| closed()),
                 source = self.write_failure(id, line) => Err(TransportError::Write {
                     method: method.to_string(),
                     source,
@@ -263,8 +279,7 @@ impl RpcClient {
                     method: method.to_string(),
                     timeout,
                 })
-            })
-            .inspect_err(|_| self.pending.forget(id))?;
+            })?;
         into_result(method, response)
     }
 
@@ -933,6 +948,62 @@ mod tests {
         );
         assert_eq!(started.elapsed(), Duration::ZERO);
         drop(requests);
+    }
+
+    /// How many calls the client still remembers.
+    fn waiting_calls(client: &RpcClient) -> usize {
+        client.pending.lock().as_ref().map_or(0, HashMap::len)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_calls_are_forgotten() {
+        let (client, _peer, _events) = connect();
+        for _ in 0..100 {
+            let call = client.call("agent.list_sessions", None, TIMEOUT);
+            let outer = tokio::time::timeout(Duration::from_millis(1), call).await;
+            assert!(outer.is_err());
+        }
+        assert_eq!(waiting_calls(&client), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finished_calls_are_forgotten_however_they_end() {
+        let (client, mut peer, _events) = connect();
+        let answered = client.call("answered", None, TIMEOUT);
+        let answer = async {
+            assert_eq!(waiting_calls(&client), 1);
+            let (id, _) = peer.next_request().await;
+            peer.send(&result_reply(id, json!("ok"))).await;
+        };
+        assert!(tokio::join!(answered, answer).0.is_ok());
+        assert_eq!(waiting_calls(&client), 0);
+
+        let timed_out = client.call("unanswered", None, TIMEOUT).await;
+        assert!(is_timeout(&timed_out), "{timed_out:?}");
+        assert_eq!(waiting_calls(&client), 0);
+
+        drop(peer.requests);
+        let unsent = client.call("unsent", None, TIMEOUT).await;
+        assert!(is_write_error(&unsent), "{unsent:?}");
+        assert_eq!(waiting_calls(&client), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_to_a_cancelled_call_does_not_disturb_the_next_call() {
+        let (client, mut peer, _events) = connect();
+        let cancelled = client.call("cancelled", None, TIMEOUT);
+        let outer = tokio::time::timeout(Duration::from_millis(1), cancelled).await;
+        assert!(outer.is_err());
+        let (late_id, _) = peer.next_request().await;
+
+        let call = client.call("next", None, TIMEOUT);
+        let answer = async {
+            peer.send(&result_reply(late_id, json!("late"))).await;
+            let (id, _) = peer.next_request().await;
+            peer.send(&result_reply(id, json!("next"))).await;
+        };
+        let (result, ()) = finishes(async { tokio::join!(call, answer) }).await;
+        assert_eq!(result.unwrap(), json!("next"));
     }
 
     /// Reads what is left of the plugin's stdin and returns the methods requested.
