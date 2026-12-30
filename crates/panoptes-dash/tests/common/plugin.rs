@@ -68,6 +68,32 @@ pub fn install_with_start(path: &Path, send_reply: &Value, start_reply: Option<&
     write_script(path, &arms)
 }
 
+/// Writes a plugin script at `path` that starts, but answers `agent.list_sessions` with an error.
+#[allow(dead_code)]
+pub fn install_failing_poll(path: &Path) -> PathBuf {
+    let manifest = json!({
+        "agent_id": PLUGIN_AGENT,
+        "display_name": "Fake Agent",
+        "protocol_version": panoptes_dash_protocol::PROTOCOL_VERSION,
+        "supports_poll": true
+    });
+    let failure = json!({ "error": { "code": -32000, "message": "state store is locked" } });
+    let arms = vec![
+        (
+            "agent.handshake",
+            reply_fields(&json!({ "result": manifest })),
+            "",
+        ),
+        ("agent.list_sessions", reply_fields(&failure), ""),
+        (
+            "agent.shutdown",
+            reply_fields(&json!({ "result": { "ok": true } })),
+            "exit 0",
+        ),
+    ];
+    write_script(path, &arms)
+}
+
 /// Writes a plugin script declaring `supports_resume_session` at `path`. It reports the idle
 /// [`PLUGIN_SESSION`] and the closed [`PLUGIN_CLOSED_SESSION`], and answers
 /// `agent.resume_session` with `resume_reply` (an object holding `result` or `error`).

@@ -24,7 +24,7 @@ Text fields carry no terminal escape sequences or control characters, except new
 }
 ```
 
-Note: `errors` is omitted when empty.
+Note: `errors` is omitted when empty. An entry that starts with a provider's `agent_id` means that its sessions (or, if it mentions links, its links) may be missing or out of date.
 
 ## `SessionSnapshot`
 

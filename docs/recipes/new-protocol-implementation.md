@@ -97,7 +97,8 @@ Regardless of track, verify every wire mapping against [`../PROTOCOL.md`](../PRO
 - **`SessionConversation`**:
   - Return chronological `ConversationMessage` items using `MessageRole::{User, Assistant, Tool, Peer, System}` with optional `timestamp_ms` and short `label` (such as tool name or `"to <peer>"` / `"from <peer>"`).
 - **Stay well within poll timeouts**:
-  - `DashboardEngine` enforces `ADAPTER_POLL_TIMEOUT = 850 ms` across `poll_sessions` + `poll_links` combined (`StdioPluginAdapter` enforces `800 ms` per RPC call).
+  - A dashboard refresh waits `ADAPTER_POLL_TIMEOUT = 850 ms` for `poll_sessions` + `poll_links` combined. A slower poll is left running and applied late, and the provider is shown as "still loading" until then. The one-shot subcommands wait up to 10 s. `StdioPluginAdapter` enforces `800 ms` per RPC call.
+  - The engine never runs `poll_sessions` (or `poll_links`) of one adapter twice at once.
   - Cache parsed transcript state incrementally (keyed by path, byte offset, file length, and mtime) or push updates asynchronously (`supports_push: true`) so every poll completes in a few milliseconds.
 
 ---
@@ -494,7 +495,7 @@ if __name__ == "__main__":
 
 Checklist for non-Rust plugins:
 - Flush `stdout` after **every** line (`\n`-terminated); log only to `stderr` or a log file.
-- Keep `agent.list_sessions` + `agent.list_links` well under the `800 ms` per-call / `850 ms` combined poll budget (or set `supports_poll: false` and `supports_push: true`).
+- Keep `agent.list_sessions` + `agent.list_links` well under the `800 ms` per-call timeout and the `850 ms` a refresh waits for both (or set `supports_poll: false` and `supports_push: true`).
 - Wrap asynchronous push notifications with `"jsonrpc": "2.0"` (`JsonRpcNotificationEnvelope`).
 - Exit `0` cleanly on `agent.shutdown` and on `stdin` EOF.
 

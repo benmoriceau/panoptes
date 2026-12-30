@@ -10,6 +10,7 @@ mod common;
 
 use common::plugin::{self, PLUGIN_AGENT, PLUGIN_SESSION};
 use common::{Fixture, json_stdout};
+use predicates::prelude::*;
 use serde_json::{Value, json};
 
 fn ok_reply() -> Value {
@@ -90,4 +91,55 @@ fn plugin_that_fails_to_start_is_reported_without_failing_the_command() {
         error.starts_with(&format!("plugin `{}` failed to start", missing.display())),
         "{error}"
     );
+}
+
+#[test]
+fn list_names_a_provider_that_did_not_answer_and_still_succeeds() {
+    let fixture = Fixture::empty();
+    let script = plugin::install_failing_poll(&fixture.home().join("failing-agent"));
+
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with(format!(
+            "No sessions found, but the list is incomplete: no answer from {PLUGIN_AGENT}.\n"
+        )))
+        .stderr(predicate::str::starts_with(format!(
+            "warning: {PLUGIN_AGENT}: "
+        )));
+
+    let state = json_stdout(
+        fixture
+            .cmd()
+            .arg("--plugin")
+            .arg(&script)
+            .args(["list", "--json"]),
+    );
+    assert_eq!(state["errors"].as_array().unwrap().len(), 1, "{state:#}");
+}
+
+#[test]
+fn a_command_that_cannot_find_a_session_tells_which_provider_did_not_answer() {
+    let fixture = Fixture::empty();
+    let script = plugin::install_failing_poll(&fixture.home().join("failing-agent"));
+
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["show", PLUGIN_SESSION])
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(
+            predicate::str::starts_with(format!("warning: {PLUGIN_AGENT}: ")).and(
+                predicate::str::ends_with(format!(
+                    "\nError: no session found matching `{PLUGIN_SESSION}`\n"
+                )),
+            ),
+        );
 }

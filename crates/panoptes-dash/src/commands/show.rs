@@ -2,7 +2,7 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::ShowArgs;
-use crate::commands::{print_warnings, resolve_session, write_json, write_stdout};
+use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
 use crate::tui;
 use anyhow::Result;
 use panoptes_dash_protocol::{
@@ -21,7 +21,7 @@ const RULE_WIDTH: usize = 96;
 /// stdout failed.
 pub async fn run(mut runtime: Runtime, args: &ShowArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
-    let state = runtime.engine.tick_once().await;
+    let state = poll_sessions(&mut runtime.engine).await;
     let session = resolve_session(&state.sessions, &args.session_id)?;
     let conversation = runtime
         .engine

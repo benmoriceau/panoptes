@@ -8,7 +8,7 @@ use super::display;
 use panoptes_dash_protocol::{
     PluginNotification, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The endpoint identifying `session`.
 pub(super) fn endpoint_of(session: &SessionSnapshot) -> SessionEndpoint {
@@ -39,17 +39,16 @@ fn mark_closed(session: &mut SessionSnapshot, now: u64, detail: Option<&str>) {
     }
 }
 
-/// What one adapter's successful poll returned.
+/// What an adapter's successful session poll or link poll returned.
 #[derive(Debug, Clone)]
 pub(super) struct PolledAgent {
     /// The adapter's `agent_id`.
     pub(super) agent_id: String,
     /// Whether the adapter declares `supports_poll`.
     pub(super) supports_poll: bool,
-    /// Sessions returned by `poll_sessions`.
-    pub(super) sessions: Vec<SessionSnapshot>,
-    /// Links returned by `poll_links`, or `None` when that call failed or timed out: the
-    /// previous links are then kept.
+    /// Sessions returned by `poll_sessions`, or `None` to leave the agent's sessions alone.
+    pub(super) sessions: Option<Vec<SessionSnapshot>>,
+    /// Links returned by `poll_links`, or `None` to keep the agent's previous links.
     pub(super) links: Option<Vec<SessionLink>>,
 }
 
@@ -72,6 +71,8 @@ pub(super) struct SessionStore {
     /// on dismissal.
     arrival_seq: HashMap<SessionEndpoint, u64>,
     next_arrival_seq: u64,
+    /// By agent id, what was wrong with the sessions ignored from its last session poll.
+    refused: BTreeMap<String, Vec<String>>,
     polled_links: HashMap<String, Vec<SessionLink>>,
     pushed_links: HashMap<String, Vec<SessionLink>>,
     conversations: PushedConversations,
@@ -110,26 +111,35 @@ impl SessionStore {
             .cloned()
     }
 
-    /// Applies the successful polls of one tick, then closes the sessions of each polled
-    /// agent that disappeared. Returns a message for every poll that reported sessions under
-    /// another agent's id, or with an id that cannot be shown (those sessions are ignored).
-    pub(super) fn apply_polls(&mut self, polls: Vec<PolledAgent>, now: u64) -> Vec<String> {
+    /// A message for every agent whose last session poll reported sessions under another
+    /// agent's id, or with an id that cannot be shown (those sessions are ignored).
+    pub(super) fn refused(&self) -> impl Iterator<Item = String> + '_ {
+        self.refused.values().flatten().cloned()
+    }
+
+    /// Applies polls that arrived together, then closes the sessions that disappeared of each
+    /// agent whose sessions were polled.
+    pub(super) fn apply_polls(&mut self, polls: Vec<PolledAgent>, now: u64) {
         let mut polled_agents = HashSet::new();
         let mut seen = HashSet::new();
         let mut new_arrivals = Vec::new();
-        let mut errors = Vec::new();
 
         for poll in polls {
+            if poll.supports_poll
+                && let Some(mut links) = poll.links
+            {
+                display::clean_links(&mut links);
+                self.polled_links.insert(poll.agent_id.clone(), links);
+            }
+            let Some(sessions) = poll.sessions else {
+                continue;
+            };
             if poll.supports_poll {
                 polled_agents.insert(poll.agent_id.clone());
-                if let Some(mut links) = poll.links {
-                    display::clean_links(&mut links);
-                    self.polled_links.insert(poll.agent_id.clone(), links);
-                }
             }
             let mut foreign = 0usize;
             let mut undisplayable = 0usize;
-            for mut session in poll.sessions {
+            for mut session in sessions {
                 if session.agent_id.is_empty() {
                     session.agent_id.clone_from(&poll.agent_id);
                 }
@@ -157,23 +167,24 @@ impl SessionStore {
                 display::clean_cwd(&mut session);
                 self.sessions.insert(key, session);
             }
+            let mut refused = Vec::new();
             if foreign > 0 {
-                errors.push(format!(
+                refused.push(format!(
                     "{}: ignored {foreign} session(s) reported under another agent id",
                     poll.agent_id
                 ));
             }
             if undisplayable > 0 {
-                errors.push(format!(
+                refused.push(format!(
                     "{}: ignored {undisplayable} session(s) with control characters in their id",
                     poll.agent_id
                 ));
             }
+            self.refused.insert(poll.agent_id, refused);
         }
 
         self.record_arrivals(new_arrivals);
         self.close_disappeared(&polled_agents, &seen, now);
-        errors
     }
 
     fn close_disappeared(
@@ -342,7 +353,7 @@ mod tests {
         PolledAgent {
             agent_id: agent_id.into(),
             supports_poll: true,
-            sessions,
+            sessions: Some(sessions),
             links: Some(Vec::new()),
         }
     }
@@ -556,7 +567,7 @@ mod tests {
     #[test]
     fn sessions_reported_under_another_agent_id_are_ignored_and_reported() {
         let mut store = store();
-        let errors = store.apply_polls(
+        store.apply_polls(
             vec![polled(
                 "plugin",
                 vec![
@@ -567,7 +578,7 @@ mod tests {
             NOW,
         );
         assert_eq!(
-            errors,
+            store.refused().collect::<Vec<_>>(),
             vec!["plugin: ignored 1 session(s) reported under another agent id"]
         );
         assert!(
@@ -849,17 +860,54 @@ mod tests {
     fn polled_sessions_with_control_characters_in_their_id_are_refused_and_reported() {
         let mut store = store();
         let hostile = session("ag", "s1\x1b]0;OWNED\x07").build();
-        let errors = store.apply_polls(
+        store.apply_polls(
             vec![polled("ag", vec![hostile, session("ag", "s1").build()])],
             NOW,
         );
         assert_eq!(
-            errors,
+            store.refused().collect::<Vec<_>>(),
             vec!["ag: ignored 1 session(s) with control characters in their id"]
         );
         let ids: Vec<_> = store.sessions().keys().map(|k| &k.session_id).collect();
         assert_eq!(ids, vec!["s1"]);
         assert_eq!(store.verified().len(), 1);
+    }
+
+    #[test]
+    fn a_refusal_is_reported_until_the_agents_next_session_poll() {
+        let refused = |store: &SessionStore| store.refused().count();
+        let mut store = store();
+        let spoof = || vec![session("other", "spoof").build()];
+        store.apply_polls(vec![polled("ag", spoof()), polled("plugin", spoof())], NOW);
+        assert_eq!(refused(&store), 2);
+
+        let mut links_only = polled("ag", vec![]);
+        links_only.sessions = None;
+        store.apply_polls(vec![links_only], NOW);
+        assert_eq!(refused(&store), 2);
+
+        store.apply_polls(vec![polled("ag", vec![])], NOW);
+        assert_eq!(refused(&store), 1);
+    }
+
+    #[test]
+    fn links_that_arrive_alone_leave_the_sessions_alone() {
+        let mut store = store();
+        store.apply_polls(
+            vec![polled(
+                "ag",
+                vec![session("ag", "s1").build(), session("ag", "s2").build()],
+            )],
+            NOW,
+        );
+        let mut links_only = polled("ag", vec![]);
+        links_only.sessions = None;
+        links_only.links = Some(vec![
+            link("ag", "s1", "s2", LinkDirection::Bidirectional).build(),
+        ]);
+        store.apply_polls(vec![links_only], NOW);
+        assert!(status(&store, "ag", "s1").is_open());
+        assert_eq!(store.raw_links().count(), 1);
     }
 
     #[test]

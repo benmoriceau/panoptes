@@ -2,7 +2,7 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::ModelArgs;
-use crate::commands::{print_warnings, resolve_session, write_json, write_stdout};
+use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
 use panoptes_dash_protocol::{ModelOption, SessionEndpoint, SessionSnapshot, SetModelResult};
@@ -46,7 +46,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
         .model
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("missing --set <MODEL>"))?;
-    let state = runtime.engine.tick_once().await;
+    let state = poll_sessions(&mut runtime.engine).await;
 
     if !args.all {
         let query = args.session_id.as_deref().unwrap_or_default();

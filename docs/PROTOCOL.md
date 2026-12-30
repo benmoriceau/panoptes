@@ -158,7 +158,7 @@ Full snapshot printed by `panoptes list --json` and shown by the TUI.
 ```
 
 - `links` and `groups` default to `[]` if omitted on older payloads.
-- `errors` (`string[]`) is omitted when empty; when present, contains one entry per failing provider/poll error or startup warning.
+- `errors` (`string[]`) is omitted when empty; when present, contains one entry per failing provider/poll error or startup warning. `"<agent_id>: still loading sessions"` means that the provider has not answered yet, so its sessions may be missing or out of date.
 - `counts.total` counts all sessions including `"unknown"` statuses (which have no dedicated counter field).
 
 ### 2.7 `SessionConversation`, `ConversationMessage`, and `MessageRole`
@@ -337,13 +337,15 @@ sequenceDiagram
 | Call / Phase | Timeout | Notes |
 |---|---|---|
 | `agent.handshake` | `3 s` | Failure aborts loading that plugin. |
-| `agent.list_sessions` | `800 ms` | Runs sequentially before `agent.list_links` within the engine's `850 ms` per-adapter poll budget. |
-| `agent.list_links` | `800 ms` | Should complete together with `agent.list_sessions` inside `850 ms`. Later than that, the sessions are still used, the previous links are kept, and the timeout is reported. |
+| `agent.list_sessions` | `800 ms` | Never called again before the previous call has returned or timed out. |
+| `agent.list_links` | `800 ms` | Called after `agent.list_sessions` has answered. While it runs, or when it fails, the sessions are still used, the previous links are kept, and the problem is reported. |
 | `agent.get_conversation` | `1500 ms` | On-demand when opening a session detail view, or for `show`. |
 | `agent.send_message` | `3 s` | Only invoked if `supports_send_message` is `true` and the session is verified in the plugin's own poll. |
 | `agent.start_session` | `5 s` | Only invoked if `supports_start_session` is `true`. |
 | `agent.resume_session` | `5 s` | Only invoked if `supports_resume_session` is `true`, for a closed session from the plugin's own poll. |
 | `agent.shutdown` | `250 ms` RPC + `250 ms` exit wait | The core closes the plugin's `stdin` after the RPC. Process is killed (`SIGKILL`) if it does not exit in time; `kill_on_drop(true)` also cleans up on drop. |
+
+The dashboard waits up to `850 ms` per refresh for `agent.list_sessions` and `agent.list_links` together. An answer that needs longer (but stays within the timeouts above) is used when it arrives.
 
 Each timeout starts when the core makes the call, so it includes the time the plugin takes to read the request from `stdin`.
 
