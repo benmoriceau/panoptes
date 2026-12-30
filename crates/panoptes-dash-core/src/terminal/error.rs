@@ -37,6 +37,14 @@ pub enum TerminalError {
     /// The host terminal cannot do this, at least not on this OS.
     #[error("{0}")]
     Unsupported(String),
+    /// A launch command holds a control character that a shell's line editor would act on.
+    #[error("cannot type the {what} into a shell: it contains the control character U+{:04X}", u32::from(*.ch))]
+    UntypableCharacter {
+        /// The part of the command, e.g. `"working directory"`.
+        what: &'static str,
+        /// The control character.
+        ch: char,
+    },
     /// An external command could not be run (not installed, timed out, I/O error).
     #[error(transparent)]
     Run(#[from] RunError),
