@@ -99,7 +99,7 @@ flowchart TD
     Effects -->|"dismiss_tx unbounded"| Store
     Effects --> ConvSvc
     Effects -->|"spawn_blocking focus_session"| Terminals
-    Effects -->|"TabGroupSaver coalesce"| GroupsFile
+    Effects -->|"save_tab_groups task, coalesces"| GroupsFile
 ```
 
 ### Channel & Synchronization Inventory
@@ -118,7 +118,7 @@ flowchart TD
 | `state_tx` / `state_rx` | `tokio::sync::watch<DashboardState>` | `DashboardEngine` → TUI event loop | Latest snapshot; coalesces intermediate states if a consumer is busy. |
 | `PushedConversations` | `Arc<RwLock<HashMap<SessionEndpoint, SessionConversation>>>` | `SessionStore` (writer) → `ConversationService` (readers) | Stores `agent.conversation_snapshot` transcripts; used as fallback when polling produces no messages. |
 | TUI `results_tx` / `results_rx` | `tokio::sync::mpsc::unbounded` | `EffectRunner` tasks → `tui::event_loop` | Delivers `AppEvent` results (`ConversationLoaded`, `MessageSent`, `SessionStarted`, `SessionResumed`, `SwitchDone`, `DismissDone`, `TabGroupsSaved`). |
-| `TabGroupSaver` channel | `tokio::sync::mpsc::unbounded` | `EffectRunner` → `TabGroupSaver` task | Coalesces queued `TabGroupStore` snapshots with `try_recv` so only the newest state is written to disk; flushed up to `2s` on exit. |
+| Tab group saves | `tokio::sync::mpsc::unbounded` | `EffectRunner` → `save_tab_groups` task | Coalesces queued `TabGroupStore` snapshots with `try_recv` so only the newest state is written to disk; quitting waits for the last save (see [3.6](#36-graceful-shutdown)). |
 
 ---
 
@@ -287,25 +287,33 @@ In the TUI, `s` (switch) on a closed session whose provider declares `supports_r
 
 ```mermaid
 sequenceDiagram
-    participant Stop as "TUI Quit / SIGINT / SIGTERM"
+    participant Stop as "TUI Quit"
     participant Loop as "tui::event_loop"
-    participant EngTask as "EngineTask"
+    participant Dash as "commands::dashboard"
     participant Eng as "DashboardEngine"
     participant Plug as "StdioPluginAdapter"
 
     Stop->>Loop: "Exit requested"
-    opt TUI mode
-        Loop->>Loop: "EffectRunner::shutdown (flush TabGroupSaver up to 2s) + restore TTY"
-    end
-    Loop->>EngTask: "stop() -> shutdown_tx.send_replace(true)"
-    EngTask->>Eng: "break run() loop"
+    Loop->>Loop: "Restore TTY"
+    Loop-->>Dash: "PendingWork"
+    Dash->>Dash: "PendingWork::finish (actions in progress, up to 45s)"
+    Dash->>Dash: "terminal::cancel_commands()"
+    Dash->>Eng: "EngineTask::stop() -> shutdown_tx.send_replace(true)"
+    Eng->>Eng: "give up a poll in progress, break run() loop"
     Eng->>Eng: "ingest_rx.close() (unblock waiting plugins)"
     loop For each registered adapter
         Eng->>Plug: "adapter.shutdown()"
         Plug->>Plug: "agent.shutdown RPC (250ms) -> close stdin -> wait (250ms) -> kill()"
     end
-    EngTask-->>Loop: "engine task joined"
+    Eng-->>Dash: "engine task joined"
+    Dash->>Dash: "AsyncRuntime dropped (up to 500ms)"
 ```
+
+The terminal is given back first; what still runs then falls into three groups:
+
+- **Finished** (`PendingWork` in `tui/effects.rs`): a message or `/model` command being typed, a session being started, resumed or restarted, and state files being written. A restart may already have stopped its session, which must then be reopened. Quitting waits up to 45 s for them, which covers every command of a restart running into its own timeout. If it takes longer than 500 ms, a line on stderr says so, and `Ctrl+C` quits without waiting. An action that is still running after the 45 s is given up and reported as an error.
+- **Given a moment**: switching to a session's terminal, for up to 500 ms, so that `s` directly followed by `q` does both.
+- **Stopped**: everything else. `terminal::cancel_commands` makes `SystemRunner` kill and reap the external commands still running (a quota check's `curl`, `agy` or `security`, a poll's `ps` or `sqlite3`) within a few milliseconds and refuse new ones. Blocking work that is not a command, such as parsing a large transcript, cannot be interrupted, so `AsyncRuntime` (`bootstrap/async_runtime.rs`) abandons it 500 ms after everything else is done. One-shot subcommands end the same way, once their result is printed.
 
 ---
 
@@ -396,7 +404,7 @@ See the module-level `//!` docs inside `crates/panoptes-dash-providers/src/` for
 
 ### 5.4 Terminal Interaction Layer (`crates/panoptes-dash-core/src/terminal/`)
 
-- **`CommandRunner` (`runner.rs`)**: every external command (`ps`, `tmux`, `osascript`, `wezterm`, `kitty`) executes via `CommandSpec` (program + argv + optional stdin + timeout, `DEFAULT_COMMAND_TIMEOUT = 10s`) with no shell interpolation. Tests inject `FakeRunner` to verify exact argv/stdin without touching real terminals.
+- **`CommandRunner` (`runner.rs`)**: every external command (`ps`, `tmux`, `osascript`, `wezterm`, `kitty`) executes via `CommandSpec` (program + argv + optional stdin + timeout, `DEFAULT_COMMAND_TIMEOUT = 10s`) with no shell interpolation. `cancel_commands` kills the running ones when the process exits. Tests inject `FakeRunner` to verify exact argv/stdin without touching real terminals.
 - **Host detection (`process.rs`, `host.rs`)**: walks the parent PID chain via `ps` to identify the outermost terminal host (`Terminal.app`, `iTerm2`, `WezTerm`, `kitty`, or macOS `.app` bundle) and whether `tmux` sits between the session and its host.
 - **Backends (`backends/`)**: dedicated implementations for `tmux`, `Terminal.app`, `iTerm2`, `WezTerm`, `kitty`, generic macOS apps (`macos_app`), and fallback `tty`. AppleScript backends pass untrusted values as argv rather than splicing them into script text (`osascript.rs`).
 - **Session launching (`launch.rs`)**: when `LaunchCommand::anchor_pid` is set (e.g. a group's open Control Plane), attempts to co-locate the new shell as a new tab/window inside that anchor's terminal window or tmux session before falling back to the current `panoptes` process's own terminal host (`inspect_process_chain` + `detect_host_terminal`). Opens a new tab/pane/window running the provider's CLI (`tmux new-window -c <cwd> -- <program> <args…>`, `wezterm cli spawn`, `kitty @ launch --type=tab`, or iTerm2/Terminal.app `osascript` with a command line passed via `argv`, falling back to Terminal.app on macOS). iTerm2 and Terminal.app type that command line into the user's login shell, so `shell_line.rs` quotes every word to mean the same in `sh`, `bash`, `zsh` and `fish` (3.4 or later), replaces tabs (the completion key) with `"$(printf '\t')"`, and refuses any other control character except a newline (`TerminalError::UntypableCharacter`). Because macOS `Terminal.app` has no native AppleScript command to create a tab in an existing window, co-locating in `Terminal.app` uses `System Events` (`Cmd+T`) and requires Accessibility permission for `Terminal.app` (falling back to a new window with an actionable notice if denied).

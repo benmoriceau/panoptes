@@ -4,7 +4,8 @@
 //!
 //! - [`runner`]: every external command (`ps`, `tmux`, `osascript`, `wezterm`, `kitty`, …) goes
 //!   through a [`CommandRunner`]. The production [`SystemRunner`] kills commands that overrun
-//!   their timeout; tests substitute a fake that records the exact argv and stdin.
+//!   their timeout, and all of them once the process exits ([`cancel_commands`]); tests
+//!   substitute a fake that records the exact argv and stdin.
 //! - [`process`]: walks the `ps` parent chain from a session's PID.
 //! - [`host`]: decides from that chain which terminal hosts the session, and whether it runs
 //!   inside `tmux`.
@@ -41,6 +42,7 @@ pub use launch::{
 pub use message::{MAX_MESSAGE_CHARS, SanitizedMessage, ensure_sendable, sanitize_message};
 pub use runner::{
     CommandOutput, CommandRunner, CommandSpec, DEFAULT_COMMAND_TIMEOUT, RunError, SystemRunner,
+    cancel_commands,
 };
 
 /// The operating system family, which decides which backends can work at all.

@@ -5,7 +5,7 @@
 
 use super::action::AppEvent;
 use super::app::App;
-use super::effects::{EffectRunner, Flow, SessionFocus, TerminalFocus};
+use super::effects::{EffectRunner, Flow, PendingWork, SessionFocus, TerminalFocus};
 use super::layout;
 use super::state::AppInfo;
 use super::terminal::TerminalSession;
@@ -43,6 +43,9 @@ pub struct DashboardStores {
 }
 
 /// Runs the interactive dashboard until the user quits or the state channel closes.
+///
+/// The terminal is restored by the time this returns. The caller then lets the returned work
+/// finish ([`PendingWork::finish`]) before it stops the engine, which that work still uses.
 pub async fn run_tui(
     state_rx: watch::Receiver<DashboardState>,
     conversations: ConversationService,
@@ -50,7 +53,7 @@ pub async fn run_tui(
     interval_ms: u64,
     startup_warnings: Vec<String>,
     stores: DashboardStores,
-) -> Result<()> {
+) -> (Result<()>, PendingWork) {
     let info = AppInfo {
         interval_ms,
         startup_warnings,
@@ -65,7 +68,10 @@ pub async fn run_tui(
         stores.group_summaries,
         stores.session_titles,
     );
-    let mut session = TerminalSession::enter()?;
+    let mut session = match TerminalSession::enter() {
+        Ok(session) => session,
+        Err(err) => return (Err(err), PendingWork::default()),
+    };
     let io = LoopIo {
         state_rx,
         input: EventStream::new(),
@@ -74,8 +80,8 @@ pub async fn run_tui(
         focus: Arc::new(TerminalFocus),
         clock: ClockZone::Local,
     };
-    run_loop(session.terminal(), app, io).await?;
-    Ok(())
+    let (outcome, pending) = run_loop(session.terminal(), app, io).await;
+    (outcome.map(drop), pending)
 }
 
 /// Everything the loop listens to and acts on, apart from the terminal it draws on.
@@ -89,8 +95,12 @@ struct LoopIo<I> {
 }
 
 /// Runs the loop on `terminal` until the app quits, the state channel closes or the input
-/// ends; returns the final app.
-async fn run_loop<B, I>(terminal: &mut Terminal<B>, mut app: App, io: LoopIo<I>) -> Result<App>
+/// ends; returns the final app, and the work still running.
+async fn run_loop<B, I>(
+    terminal: &mut Terminal<B>,
+    mut app: App,
+    io: LoopIo<I>,
+) -> (Result<App>, PendingWork)
 where
     B: Backend,
     I: Stream<Item = io::Result<Event>> + Unpin,
@@ -105,7 +115,7 @@ where
     } = io;
     let theme = Theme::default();
     let (results_tx, mut results) = mpsc::unbounded_channel();
-    let runner = EffectRunner::new(conversations, dismiss_tx, focus, results_tx);
+    let mut runner = EffectRunner::new(conversations, dismiss_tx, focus, results_tx);
     let mut ticker = tokio::time::interval(ANIMATION_TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -139,8 +149,7 @@ where
             break Ok(());
         }
     };
-    runner.shutdown().await;
-    outcome.map(|()| app)
+    (outcome.map(|()| app), runner.close())
 }
 
 /// Lays out and draws one frame.
@@ -210,6 +219,16 @@ mod tests {
         }
     }
 
+    async fn run(
+        terminal: &mut Terminal<TestBackend>,
+        app: App,
+        io: LoopIo<stream::BoxStream<'static, io::Result<Event>>>,
+    ) -> Result<App> {
+        let (outcome, pending) = run_loop(terminal, app, io).await;
+        pending.finish(|| {}).await?;
+        outcome
+    }
+
     fn send_keys(rig: &Rig, keys: &[crossterm::event::KeyEvent]) {
         for &key in keys {
             rig.input_tx.send(Ok(Event::Key(key))).unwrap();
@@ -221,7 +240,7 @@ mod tests {
         let rig = rig();
         send_keys(&rig, &[key(KeyCode::Right), key(KeyCode::Char('q'))]);
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
-        let app = run_loop(&mut terminal, app(), rig.io).await.unwrap();
+        let app = run(&mut terminal, app(), rig.io).await.unwrap();
         assert_eq!(selected_id(&app).as_deref(), Some(WORKING_ID));
         let screen = buffer_text(terminal.backend().buffer());
         assert!(screen.contains("Snake game CLI tool"), "{screen}");
@@ -232,7 +251,7 @@ mod tests {
         let rig = rig();
         drop(rig.state_tx);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        assert!(run_loop(&mut terminal, app(), rig.io).await.is_ok());
+        assert!(run(&mut terminal, app(), rig.io).await.is_ok());
     }
 
     #[tokio::test]
@@ -240,7 +259,7 @@ mod tests {
         let rig = rig();
         drop(rig.input_tx);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        assert!(run_loop(&mut terminal, app(), rig.io).await.is_ok());
+        assert!(run(&mut terminal, app(), rig.io).await.is_ok());
     }
 
     #[tokio::test]
@@ -250,7 +269,7 @@ mod tests {
             .send(Err(io::Error::other("tty gone")))
             .unwrap();
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        let err = run_loop(&mut terminal, app(), rig.io).await.unwrap_err();
+        let err = run(&mut terminal, app(), rig.io).await.unwrap_err();
         assert!(err.to_string().contains("tty gone"));
     }
 
@@ -262,7 +281,7 @@ mod tests {
         rig.state_tx.send(state).unwrap();
         drop(rig.state_tx);
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
-        let app = run_loop(&mut terminal, app(), rig.io).await.unwrap();
+        let app = run(&mut terminal, app(), rig.io).await.unwrap();
         assert_eq!(app.state.sessions.len(), 1);
         drop(rig.input_tx);
     }
@@ -281,7 +300,7 @@ mod tests {
         );
         let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
         let io = rig.io;
-        let handle = tokio::spawn(async move { run_loop(&mut terminal, app(), io).await });
+        let handle = tokio::spawn(async move { run(&mut terminal, app(), io).await });
         assert_eq!(rig.dismissed.recv().await.unwrap().session_id, first);
         rig.focus.wait_for(1).await;
         assert_eq!(rig.focus.focused(), [first]);

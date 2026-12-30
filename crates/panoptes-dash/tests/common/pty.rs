@@ -213,12 +213,18 @@ impl PtySession {
     /// screen was entered and cleanly left.
     pub fn quit_and_wait(mut self) {
         self.send_key(Key::Char('q'));
-        let status = self.wait_exit(Duration::from_secs(5));
+        let (status, screen) = self.wait_closed(Duration::from_secs(5));
         assert!(
             status.success(),
             "panoptes did not exit cleanly after 'q': {status}\n--- SCREEN ---\n{}\n--- END SCREEN ---",
-            self.screen_text()
+            screen.text()
         );
+    }
+
+    /// Waits for the dashboard to exit on its own, verifies that it entered the alternate screen
+    /// and left it, and returns its exit status with the final screen.
+    pub fn wait_closed(mut self, timeout: Duration) -> (ExitStatus, Screen) {
+        let status = self.wait_exit(timeout);
         // Allow the reader thread to drain the final LeaveAlternateScreen bytes.
         let drain_deadline = Instant::now() + Duration::from_millis(500);
         while Instant::now() < drain_deadline {
@@ -232,15 +238,16 @@ impl PtySession {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
-        let guard = self.screen.lock().expect("screen lock");
+        let screen = self.screen.lock().expect("screen lock").clone();
         assert!(
-            guard.entered_alt_screen(),
+            screen.entered_alt_screen(),
             "TUI never entered alternate screen"
         );
         assert!(
-            !guard.in_alt_screen(),
+            !screen.in_alt_screen(),
             "TUI did not leave alternate screen on exit"
         );
+        (status, screen)
     }
 
     fn wait_exit(&mut self, timeout: Duration) -> ExitStatus {
