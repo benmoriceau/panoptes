@@ -51,6 +51,13 @@ pub const DEAD: &str = "bbbb3333-0000-4000-8000-000000000003";
 /// Open (idle) when installed with [`Fixture::with_live_session`], otherwise closed.
 pub const LIVE: &str = "cccc4444-0000-4000-8000-000000000004";
 
+/// The variables of this process that `panoptes` gets too:
+/// - `PATH`;
+/// - `LLVM_PROFILE_FILE`, set by `make coverage`: where an instrumented binary writes what it ran
+///   when it exits. Without it, the end-to-end runs would not be counted, and each would leave a
+///   `default_*.profraw` file in the crate directory.
+const PASSED_THROUGH: [&str; 2] = ["PATH", "LLVM_PROFILE_FILE"];
+
 /// Isolated home directory for running the `panoptes` binary.
 pub struct Fixture {
     dir: TempDir,
@@ -107,7 +114,7 @@ impl Fixture {
         }
     }
 
-    /// `panoptes` with a cleared environment (and `--plugin <fixture>` when configured).
+    /// `panoptes` with a cleared environment, except for [`PASSED_THROUGH`].
     pub fn cmd(&self) -> Command {
         Command::from_std(self.std_cmd())
     }
@@ -121,8 +128,10 @@ impl Fixture {
             .env("XDG_STATE_HOME", self.home().join(".local/state"))
             .env("XDG_CACHE_HOME", self.home().join(".cache"))
             .env("XDG_RUNTIME_DIR", self.runtime_dir());
-        if let Some(path) = std::env::var_os("PATH") {
-            cmd.env("PATH", path);
+        for name in PASSED_THROUGH {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
         }
         cmd
     }
