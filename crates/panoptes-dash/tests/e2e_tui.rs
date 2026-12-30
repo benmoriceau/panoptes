@@ -193,6 +193,33 @@ fn tui_detail_view_and_compose_message_delivers_to_simulated_claude_and_shows_re
 }
 
 #[test]
+fn tui_reads_pastes_and_enhanced_key_reports_from_the_terminal() {
+    let rig = SimRig::new();
+    let mut tui = spawn_tui(&rig, &[]);
+    tui.wait_for_text("Start", WAIT);
+
+    // The release of `q`, as the kitty keyboard protocol reports it, quits nothing.
+    tui.send_bytes(b"\x1b[113;1:3u");
+    tui.send_key(Key::Char('+'));
+    tui.wait_for_text("Start New Session", WAIT);
+    tui.send_key(Key::Tab);
+    tui.send_key(Key::Tab);
+
+    // The line break and the tab of a bracketed paste are text, not `Enter` and `Tab` keys.
+    tui.send_bytes(b"\x1b[200~pasted\r\tprompt \xe6\x97\xa5\xe6\x9c\xac\x1b[201~");
+    tui.wait_for_predicate("the pasted prompt", WAIT, |screen| {
+        screen.contains("Start New Session")
+            && screen.contains("pasted")
+            && screen.contains("prompt 日本")
+    });
+
+    // `Ctrl+C` in the encoding of the kitty protocol quits from anywhere.
+    tui.send_bytes(b"\x1b[99;5u");
+    let (status, _) = tui.wait_closed(WAIT);
+    assert!(status.success(), "{status}");
+}
+
+#[test]
 fn tui_start_new_session_launches_simulated_claude_and_appears_on_grid() {
     let rig = SimRig::new();
     let mut tui = spawn_tui(&rig, &[]);

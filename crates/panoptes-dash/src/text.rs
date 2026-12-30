@@ -11,7 +11,12 @@ pub const ELLIPSIS: char = '…';
 
 /// Terminal column width of a single character; control characters count as zero.
 pub fn char_width(ch: char) -> usize {
-    ch.width().unwrap_or(0)
+    match ch {
+        // The halfwidth katakana sound marks. `unicode-width` takes them for combining characters,
+        // but terminals and ratatui give each a column of its own.
+        '\u{ff9e}' | '\u{ff9f}' => 1,
+        _ => ch.width().unwrap_or(0),
+    }
 }
 
 /// Terminal column width of `text`, summing per-character widths.
@@ -221,6 +226,7 @@ fn split_word(word: &str, width: usize) -> (Vec<String>, String) {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use ratatui::buffer::CellWidth;
     use rstest::rstest;
 
     #[rstest]
@@ -229,8 +235,21 @@ mod tests {
     #[case::emoji("🔗 link", 7)]
     #[case::combining("e\u{301}", 1)]
     #[case::control("a\tb", 2)]
+    #[case::halfwidth_sound_marks("ｶﾞﾊﾟ", 4)]
     fn display_width_counts_terminal_columns(#[case] text: &str, #[case] expected: usize) {
         assert_eq!(display_width(text), expected);
+    }
+
+    #[test]
+    fn every_character_is_as_wide_as_ratatui_draws_it() {
+        let differing: Vec<char> = ('\0'..=char::MAX)
+            .filter(|ch| !ch.is_control())
+            .filter(|ch| {
+                let mut utf8 = [0; 4];
+                char_width(*ch) != usize::from(ch.encode_utf8(&mut utf8).cell_width())
+            })
+            .collect();
+        assert_eq!(differing, []);
     }
 
     #[rstest]

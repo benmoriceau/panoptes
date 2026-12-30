@@ -108,7 +108,7 @@ async fn run_loop<B, I>(
     io: LoopIo<I>,
 ) -> (Result<App>, PendingWork)
 where
-    B: Backend,
+    B: Backend<Error: Send + Sync + 'static>,
     I: Stream<Item = io::Result<Event>> + Unpin,
 {
     let LoopIo {
@@ -161,7 +161,7 @@ where
 }
 
 /// Lays out and draws one frame.
-fn draw<B: Backend>(
+fn draw<B: Backend<Error: Send + Sync + 'static>>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     theme: &Theme,
