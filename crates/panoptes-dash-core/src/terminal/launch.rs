@@ -6,10 +6,10 @@
 //! - inside `tmux`: `tmux new-window -c <cwd> -- <program> <args…>` (no shell interpolation);
 //! - in `WezTerm`: `wezterm cli spawn --cwd <cwd> -- <program> <args…>`;
 //! - in `kitty`: `kitty @ launch --type=tab --cwd <cwd> -- <program> <args…>`;
-//! - in `iTerm2` (macOS): AppleScript creating a tab (or window) with the shell-quoted command
-//!   passed as `argv`, never spliced into script source;
+//! - in `iTerm2` (macOS): AppleScript creating a tab (or window) with the command line built by
+//!   [`shell_command_line`] passed as `argv`, never spliced into script source;
 //! - in `Terminal.app` or another macOS host (macOS fallback): AppleScript `do script` with
-//!   the command passed as `argv`.
+//!   the same command line passed as `argv`.
 
 use super::TerminalEnv;
 use super::backends::osascript::run_osascript;
@@ -18,6 +18,7 @@ use super::error::TerminalError;
 use super::host::{HostDetection, HostTerminal, detect_host_terminal};
 use super::process;
 use super::runner::CommandSpec;
+use super::shell_line::shell_command_line;
 use crate::error::StartSessionError;
 use std::path::PathBuf;
 
@@ -222,7 +223,7 @@ pub fn launch_in_terminal_with(
 /// # Errors
 /// Those [`launch_in_terminal`] would refuse `cmd` with: [`StartSessionError::InvalidCwd`] if
 /// `cmd.cwd` is not valid UTF-8, or [`StartSessionError::Launch`] if no supported terminal is
-/// available.
+/// available or `cmd` cannot be typed into its shell.
 pub fn check_launch_in_terminal(cmd: &LaunchCommand) -> Result<(), StartSessionError> {
     check_launch_in_terminal_with(&TerminalEnv::system(), std::process::id(), cmd)
 }
@@ -236,13 +237,22 @@ pub fn check_launch_in_terminal_with(
     host_pid: u32,
     cmd: &LaunchCommand,
 ) -> Result<(), StartSessionError> {
-    utf8_cwd(cmd)?;
-    host_place(env, host_pid).map(drop).or_else(|refusal| {
-        match cmd.anchor_pid.map(|pid| anchor_place(env, pid)) {
-            Some(Ok(_)) => Ok(()),
-            _ => Err(refusal),
-        }
-    })
+    let cwd = utf8_cwd(cmd)?;
+    host_place(env, host_pid)
+        .and_then(|place| {
+            place
+                .check(cwd, cmd)
+                .map_err(|err| StartSessionError::Launch(err.to_string()))
+        })
+        .or_else(|refusal| {
+            let beside_anchor = cmd
+                .anchor_pid
+                .map(|pid| anchor_place(env, pid).and_then(|place| place.check(cwd, cmd)));
+            match beside_anchor {
+                Some(Ok(())) => Ok(()),
+                _ => Err(refusal),
+            }
+        })
 }
 
 fn utf8_cwd(cmd: &LaunchCommand) -> Result<&str, StartSessionError> {
@@ -262,6 +272,17 @@ enum LaunchPlace {
 }
 
 impl LaunchPlace {
+    /// Whether [`Self::open`] would refuse `cmd` before opening anything: the terminals that
+    /// type it into a shell cannot take every character.
+    fn check(&self, cwd: &str, cmd: &LaunchCommand) -> Result<(), TerminalError> {
+        match self {
+            Self::Tmux { .. } | Self::WezTerm { .. } | Self::Kitty { .. } => Ok(()),
+            Self::ITerm2 { .. } | Self::TerminalApp { .. } => {
+                shell_command_line(cwd, &cmd.program, &cmd.args).map(drop)
+            }
+        }
+    }
+
     /// Opens a tab, pane or window here and runs `cmd` in it.
     fn open(
         &self,
@@ -453,7 +474,7 @@ fn launch_iterm2(
     cwd: &str,
     cmd: &LaunchCommand,
 ) -> Result<String, TerminalError> {
-    let shell_cmd = posix_shell_command(cwd, &cmd.program, &cmd.args);
+    let shell_cmd = shell_command_line(cwd, &cmd.program, &cmd.args)?;
     run_osascript(env, ITERM2_LAUNCH_SCRIPT, &[&shell_cmd])?;
     Ok("iTerm2 tab".into())
 }
@@ -464,7 +485,7 @@ fn launch_iterm2_colocated(
     cwd: &str,
     cmd: &LaunchCommand,
 ) -> Result<String, TerminalError> {
-    let shell_cmd = posix_shell_command(cwd, &cmd.program, &cmd.args);
+    let shell_cmd = shell_command_line(cwd, &cmd.program, &cmd.args)?;
     let reply = run_osascript(env, ITERM2_COLOCATE_SCRIPT, &[tty, &shell_cmd])?;
     if reply == "ok" {
         Ok("iTerm2 tab".into())
@@ -480,7 +501,7 @@ fn launch_terminal_app(
     cwd: &str,
     cmd: &LaunchCommand,
 ) -> Result<String, TerminalError> {
-    let shell_cmd = posix_shell_command(cwd, &cmd.program, &cmd.args);
+    let shell_cmd = shell_command_line(cwd, &cmd.program, &cmd.args)?;
     run_osascript(env, TERMINAL_APP_LAUNCH_SCRIPT, &[&shell_cmd])?;
     Ok("Terminal.app window".into())
 }
@@ -491,7 +512,7 @@ fn launch_terminal_app_colocated(
     cwd: &str,
     cmd: &LaunchCommand,
 ) -> Result<String, TerminalError> {
-    let shell_cmd = posix_shell_command(cwd, &cmd.program, &cmd.args);
+    let shell_cmd = shell_command_line(cwd, &cmd.program, &cmd.args)?;
     let reply = run_osascript(env, TERMINAL_APP_COLOCATE_SCRIPT, &[tty, &shell_cmd])?;
     if reply == "ok" {
         Ok("Terminal.app tab".into())
@@ -518,39 +539,6 @@ fn run_checked(
     }
 }
 
-/// Builds a single POSIX-safe command line: `cd '<cwd>' && '<program>' '<arg1>' …`.
-///
-/// Every token is single-quoted with embedded single quotes escaped as `'\''`, so shell
-/// metacharacters (`$`, `` ` ``, `;`, `|`, `&`, `"`, `\`, spaces, newlines) are never
-/// interpreted.
-pub(crate) fn posix_shell_command(cwd: &str, program: &str, args: &[String]) -> String {
-    let mut out = format!(
-        "cd {} && {}",
-        posix_shell_quote(cwd),
-        posix_shell_quote(program)
-    );
-    for arg in args {
-        out.push(' ');
-        out.push_str(&posix_shell_quote(arg));
-    }
-    out
-}
-
-/// Wraps `value` in POSIX single quotes, escaping any internal `'` as `'\''`.
-pub(crate) fn posix_shell_quote(value: &str) -> String {
-    let mut quoted = String::with_capacity(value.len() + 2);
-    quoted.push('\'');
-    for ch in value.chars() {
-        if ch == '\'' {
-            quoted.push_str("'\\''");
-        } else {
-            quoted.push(ch);
-        }
-    }
-    quoted.push('\'');
-    quoted
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,29 +553,6 @@ mod tests {
             cwd: PathBuf::from("/tmp/my repo"),
             anchor_pid: None,
         }
-    }
-
-    #[rstest]
-    #[case::plain("agent-cli", "'agent-cli'")]
-    #[case::spaces("/tmp/my repo", "'/tmp/my repo'")]
-    #[case::single_quote("it's", "'it'\\''s'")]
-    #[case::metachars("$(rm -rf /) `id`; echo hi", "'$(rm -rf /) `id`; echo hi'")]
-    #[case::empty("", "''")]
-    fn posix_shell_quote_neutralizes_metacharacters(#[case] raw: &str, #[case] expected: &str) {
-        assert_eq!(posix_shell_quote(raw), expected);
-    }
-
-    #[test]
-    fn posix_shell_command_quotes_cwd_program_and_args() {
-        let cmd = posix_shell_command(
-            "/tmp/a'b",
-            "agy",
-            &["--prompt-interactive".into(), "$(whoami)".into()],
-        );
-        assert_eq!(
-            cmd,
-            "cd '/tmp/a'\\''b' && 'agy' '--prompt-interactive' '$(whoami)'"
-        );
     }
 
     #[test]
@@ -733,6 +698,83 @@ mod tests {
         );
     }
 
+    /// `/Applications/<app>` hosting both the caller (pid 500) and an anchor session (pid 900).
+    fn macos_host(app: &str) -> FakeRunner {
+        FakeRunner::new()
+            .on_os(Platform::MacOs)
+            .with_processes(&[
+                proc(900, 400, Some("/dev/ttys012"), "agy"),
+                proc(500, 400, Some("/dev/ttys005"), "panoptes"),
+                proc(400, 1, None, &format!("/Applications/{app}")),
+            ])
+            .on_program("osascript", CommandOutput::ok("ok\n"))
+    }
+
+    const ITERM2: &str = "iTerm.app/Contents/MacOS/iTerm2";
+    const TERMINAL_APP: &str = "Utilities/Terminal.app/Contents/MacOS/Terminal";
+
+    #[rstest]
+    #[case::iterm2(ITERM2, None)]
+    #[case::iterm2_colocated(ITERM2, Some(900))]
+    #[case::terminal_app(TERMINAL_APP, None)]
+    #[case::terminal_app_colocated(TERMINAL_APP, Some(900))]
+    fn typed_launches_quote_for_every_login_shell(
+        #[case] app: &str,
+        #[case] anchor_pid: Option<u32>,
+    ) {
+        let fake = macos_host(app);
+        let cmd = LaunchCommand {
+            args: vec![r"a\'; touch pwned #".into()],
+            anchor_pid,
+            ..sample_cmd()
+        };
+
+        launch_in_terminal_with(&fake.env(), 500, &cmd).unwrap();
+        assert_eq!(
+            fake.argvs().last().unwrap().last().unwrap(),
+            r"cd '/tmp/my repo' && 'agent-cli' 'a'\\\''; touch pwned #'"
+        );
+    }
+
+    #[rstest]
+    #[case::iterm2(ITERM2, None)]
+    #[case::iterm2_colocated(ITERM2, Some(900))]
+    #[case::terminal_app(TERMINAL_APP, None)]
+    #[case::terminal_app_colocated(TERMINAL_APP, Some(900))]
+    fn typed_launches_refuse_control_characters(
+        #[case] app: &str,
+        #[case] anchor_pid: Option<u32>,
+    ) {
+        let bad_cwd = LaunchCommand {
+            cwd: PathBuf::from("/tmp/a\u{3}touch pwned"),
+            anchor_pid,
+            ..sample_cmd()
+        };
+        let bad_arg = LaunchCommand {
+            args: vec!["a\u{1b}b".into()],
+            anchor_pid,
+            ..sample_cmd()
+        };
+        for (cmd, reason) in [
+            (
+                bad_cwd,
+                "cannot type the working directory into a shell: it contains the control character U+0003",
+            ),
+            (
+                bad_arg,
+                "cannot type the argument into a shell: it contains the control character U+001B",
+            ),
+        ] {
+            let fake = macos_host(app);
+            let err = launch_in_terminal_with(&fake.env(), 500, &cmd).unwrap_err();
+            assert_eq!(err, StartSessionError::Launch(reason.into()));
+            assert!(
+                !fake.argvs().iter().any(|argv| argv[0] == "osascript"),
+                "nothing may be typed"
+            );
+        }
+    }
+
     #[test]
     fn refuses_unknown_host_off_macos() {
         let fake = FakeRunner::new()
@@ -774,6 +816,42 @@ mod tests {
         let check = check_launch_in_terminal_with(&fake.env(), 500, &sample_cmd()).unwrap_err();
         let launch = launch_in_terminal_with(&fake.env(), 500, &sample_cmd()).unwrap_err();
         assert_eq!(check, launch);
+    }
+
+    /// Only iTerm2 and Terminal.app have the command typed into a shell, which refuses control
+    /// characters; a session must not be stopped for a relaunch that will be refused.
+    #[rstest]
+    #[case::typed_into_iterm2(
+        Platform::MacOs,
+        "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+        false
+    )]
+    #[case::typed_into_terminal_app(Platform::MacOs, "/sbin/launchd", false)]
+    #[case::passed_as_argv(Platform::Other, "/usr/bin/tmux", true)]
+    fn checking_a_launch_refuses_what_cannot_be_typed(
+        #[case] os: Platform,
+        #[case] host: &str,
+        #[case] accepted: bool,
+    ) {
+        let fake = FakeRunner::new().on_os(os).with_processes(&[
+            proc(500, 400, Some("/dev/pts/1"), "panoptes"),
+            proc(400, 1, None, host),
+        ]);
+        let cmd = LaunchCommand {
+            cwd: "/tmp/a\u{3}b".into(),
+            ..sample_cmd()
+        };
+
+        let check = check_launch_in_terminal_with(&fake.env(), 500, &cmd);
+
+        assert_eq!(check.is_ok(), accepted, "{check:?}");
+        assert!(fake.argvs().iter().all(|argv| argv[0] == "ps"));
+        if !accepted {
+            assert_eq!(
+                check,
+                launch_in_terminal_with(&fake.env(), 500, &cmd).map(drop)
+            );
+        }
     }
 
     #[cfg(unix)]

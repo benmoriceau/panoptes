@@ -25,6 +25,7 @@ mod launch;
 mod message;
 pub mod process;
 pub mod runner;
+mod shell_line;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
