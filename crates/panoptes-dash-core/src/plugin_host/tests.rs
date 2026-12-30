@@ -2,6 +2,7 @@
 
 use super::fake_plugin::{FakePlugin, received_methods, received_requests, saw_end_of_stdin};
 use super::*;
+use crate::test_support::FakeAdapter;
 use panoptes_dash_protocol::{PROTOCOL_VERSION, SessionStatus, error_codes};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -38,8 +39,19 @@ async fn start(
     Result<StdioPluginAdapter, PluginHostError>,
     mpsc::Receiver<PluginNotification>,
 ) {
+    start_beside(&AdapterRegistry::new(), command).await
+}
+
+/// Like [`start`], next to the adapters in `registered`.
+async fn start_beside(
+    registered: &AdapterRegistry,
+    command: PluginCommand,
+) -> (
+    Result<StdioPluginAdapter, PluginHostError>,
+    mpsc::Receiver<PluginNotification>,
+) {
     let (events, received) = mpsc::channel(16);
-    let adapter = StdioPluginAdapter::start(command, events, generous_timeouts()).await;
+    let adapter = StdioPluginAdapter::start(command, registered, events, generous_timeouts()).await;
     (adapter, received)
 }
 
@@ -172,7 +184,9 @@ async fn a_cli_command_line_starts_through_the_shell() {
 async fn spawn_executable_fails_for_a_missing_file() {
     let dir = TempDir::new().unwrap();
     let (events, _) = mpsc::channel(16);
-    let result = StdioPluginAdapter::spawn_executable(&dir.path().join("missing"), events).await;
+    let missing = dir.path().join("missing");
+    let result =
+        StdioPluginAdapter::spawn_executable(&missing, &AdapterRegistry::new(), events).await;
     let err = result.err().expect("missing executable must fail");
     let PluginHostError::Spawn { source, .. } = &err else {
         panic!("expected a spawn error, got {err:?}");
@@ -183,7 +197,8 @@ async fn spawn_executable_fails_for_a_missing_file() {
 #[tokio::test]
 async fn spawn_fails_when_the_plugin_exits_before_the_handshake() {
     let (events, _) = mpsc::channel(16);
-    let result = StdioPluginAdapter::spawn("sh -c 'read line; exit 0'", events).await;
+    let command = "sh -c 'read line; exit 0'";
+    let result = StdioPluginAdapter::spawn(command, &AdapterRegistry::new(), events).await;
     let err = result.err().expect("early exit must fail");
     assert!(matches!(
         err,
@@ -273,6 +288,68 @@ async fn pushed_notifications_reach_the_event_channel() {
         (session.session_id.as_str(), session.status),
         ("push-1", SessionStatus::WaitingForInput)
     );
+}
+
+fn session_remove(agent_id: &str, session_id: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "agent.session_remove",
+        "params": { "agent_id": agent_id, "session_id": session_id }
+    })
+    .to_string()
+}
+
+/// The ids in the `session_remove` pushes waiting in `received`, as `agent_id/session_id`.
+fn removed(received: &mut mpsc::Receiver<PluginNotification>) -> Vec<String> {
+    let mut ids = Vec::new();
+    while let Ok(notification) = received.try_recv() {
+        let PluginNotification::SessionRemove {
+            agent_id,
+            session_id,
+        } = notification
+        else {
+            panic!("unexpected {notification:?}");
+        };
+        ids.push(format!("{agent_id}/{session_id}"));
+    }
+    ids
+}
+
+#[tokio::test]
+async fn pushes_about_other_agents_never_reach_the_event_channel() {
+    let plugin = FakePlugin::capable("fake")
+        .before_handshake_reply(&session_remove("claude-code", "early"))
+        .before_handshake_reply(&session_remove("fake", "early"))
+        .after_handshake(&session_remove("claude-code", "late"))
+        .after_handshake(&session_remove("fake", "late"));
+    let installed = install(plugin);
+    let (adapter, mut received) = start(via_sh(&installed)).await;
+    // The reply comes after the pushes, so by now all of them have been read.
+    adapter.unwrap().shutdown().await;
+    assert_eq!(removed(&mut received), ["fake/early", "fake/late"]);
+}
+
+#[tokio::test]
+async fn a_plugin_claiming_a_registered_agent_id_is_shut_down_and_cannot_push() {
+    let mut registered = AdapterRegistry::new();
+    registered.register(std::sync::Arc::new(FakeAdapter::new("claude-code")));
+    let plugin = FakePlugin::capable("claude-code")
+        .before_handshake_reply(&session_remove("claude-code", "early"))
+        .after_handshake(&session_remove("claude-code", "late"));
+    let installed = install(plugin);
+
+    let (result, mut received) = start_beside(&registered, via_sh(&installed)).await;
+
+    let err = result.err().expect("a taken agent id must be refused");
+    assert!(
+        matches!(&err, PluginHostError::AgentIdTaken { agent_id, .. } if agent_id == "claude-code"),
+        "{err:?}"
+    );
+    assert_eq!(
+        received_methods(&installed.path),
+        [methods::HANDSHAKE, methods::SHUTDOWN]
+    );
+    assert_eq!(removed(&mut received), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -627,7 +704,8 @@ async fn a_plugin_that_stops_reading_cannot_block_calls_or_shutdown() {
         shutdown: Duration::from_millis(200),
         ..generous_timeouts()
     };
-    let adapter = StdioPluginAdapter::start(via_sh(&installed), events, timeouts)
+    let registered = AdapterRegistry::new();
+    let adapter = StdioPluginAdapter::start(via_sh(&installed), &registered, events, timeouts)
         .await
         .unwrap();
     let pid = adapter.child.lock().await.as_ref().unwrap().id().unwrap();

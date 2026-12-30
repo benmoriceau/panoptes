@@ -218,6 +218,10 @@ impl AdapterRegistry {
     }
 
     /// Adds `adapter` after the already registered ones.
+    ///
+    /// Its `agent_id` must be new: [`Self::find`] returns the first adapter with an id, so a
+    /// second one could never be sent to. The plugin host checks this before it accepts a plugin
+    /// ([`PluginHostError::AgentIdTaken`](crate::plugin_host::PluginHostError::AgentIdTaken)).
     pub fn register(&mut self, adapter: Arc<dyn AgentAdapter>) {
         self.adapters.push(adapter);
     }

@@ -4,8 +4,8 @@
 //! plugin as an [`AgentAdapter`]. Notifications the plugin pushes on its own are forwarded to
 //! the channel given at spawn time, normally the engine's bounded
 //! [`ingest_sender`](crate::engine::DashboardEngine::ingest_sender). When that channel is full
-//! the host waits for room (it never drops a notification) and meanwhile stops reading the
-//! plugin's stdout, which pushes back on the plugin.
+//! the host waits for room (it drops no notification for lack of it) and meanwhile stops
+//! reading the plugin's stdout, which pushes back on the plugin.
 //!
 //! # Behaviour towards plugins
 //!
@@ -15,6 +15,10 @@
 //! * **Output is bounded.** A line of more than 64 MiB is skipped without being held in memory.
 //!   The call it answers fails with [`TransportError::ReplyTooLong`], or times out when the
 //!   start of the line does not tell which call that is.
+//! * **Plugins speak for their own agent only.** Notifications about an agent other than the one
+//!   in the plugin's manifest are logged and dropped (see `push_gate.rs`), and a plugin that
+//!   claims the `agent_id` of a registered adapter is refused with
+//!   [`PluginHostError::AgentIdTaken`].
 //! * **Missing methods are features turned off.** A `-32601` (*Method not found*) reply to
 //!   `agent.list_links` or `agent.get_conversation` yields no links or an empty transcript.
 //! * **Messages go through the plugin only.** `agent.send_message` is called only when the
@@ -44,6 +48,7 @@ mod discovery;
 mod error;
 mod lines;
 mod process;
+mod push_gate;
 mod rpc;
 
 #[cfg(test)]
@@ -56,7 +61,9 @@ pub use error::PluginHostError;
 pub use process::PluginCommand;
 pub use rpc::{CallError, RpcError, TransportError};
 
-use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, LaunchOptions, PollContext};
+use crate::adapter::{
+    AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, LaunchOptions, PollContext,
+};
 use crate::display_text::{clean_line_in_place, has_control_chars};
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
@@ -123,37 +130,46 @@ impl StdioPluginAdapter {
     /// performs `agent.handshake`.
     pub async fn spawn(
         command: &str,
+        registered: &AdapterRegistry,
         event_tx: mpsc::Sender<PluginNotification>,
     ) -> Result<Self, PluginHostError> {
-        Self::spawn_command(PluginCommand::from_cli_arg(command), event_tx).await
+        Self::spawn_command(PluginCommand::from_cli_arg(command), registered, event_tx).await
     }
 
     /// Spawns a discovered plugin executable directly, without a shell, and performs
     /// `agent.handshake`.
     pub async fn spawn_executable(
         path: &Path,
+        registered: &AdapterRegistry,
         event_tx: mpsc::Sender<PluginNotification>,
     ) -> Result<Self, PluginHostError> {
-        Self::spawn_command(PluginCommand::Executable(path.to_path_buf()), event_tx).await
+        let command = PluginCommand::Executable(path.to_path_buf());
+        Self::spawn_command(command, registered, event_tx).await
     }
 
     /// Spawns `command`, performs `agent.handshake`, and routes the plugin's notifications to
     /// `event_tx`. The process is killed if the handshake fails or the adapter is dropped.
+    ///
+    /// A plugin whose manifest claims the `agent_id` of an adapter in `registered` is shut down
+    /// and refused with [`PluginHostError::AgentIdTaken`], and none of its notifications are
+    /// routed: under that id they would pass for the other adapter's.
     pub async fn spawn_command(
         command: PluginCommand,
+        registered: &AdapterRegistry,
         event_tx: mpsc::Sender<PluginNotification>,
     ) -> Result<Self, PluginHostError> {
-        Self::start(command, event_tx, Timeouts::default()).await
+        Self::start(command, registered, event_tx, Timeouts::default()).await
     }
 
     async fn start(
         command: PluginCommand,
+        registered: &AdapterRegistry,
         event_tx: mpsc::Sender<PluginNotification>,
         timeouts: Timeouts,
     ) -> Result<Self, PluginHostError> {
         let label = command.to_string();
         let plugin = process::spawn(&command)?;
-        let rpc = RpcClient::start(plugin.stdin, plugin.stdout, event_tx, label.clone());
+        let mut rpc = RpcClient::start(plugin.stdin, plugin.stdout, event_tx, label.clone());
         let child = Mutex::new(Some(plugin.child));
 
         let raw = rpc
@@ -173,13 +189,27 @@ impl StdioPluginAdapter {
         }
         clean_line_in_place(&mut manifest.display_name);
         clean_line_in_place(&mut manifest.protocol_version);
-        Ok(Self {
+
+        let agent_id = manifest.agent_id.clone();
+        let id_is_free = registered.find(&agent_id).is_none();
+        if id_is_free {
+            rpc.accept_pushes(agent_id.clone());
+        }
+        let adapter = Self {
             manifest,
             rpc,
             child,
             label,
             timeouts,
-        })
+        };
+        if !id_is_free {
+            adapter.shutdown().await;
+            return Err(PluginHostError::AgentIdTaken {
+                plugin: adapter.label,
+                agent_id,
+            });
+        }
+        Ok(adapter)
     }
 
     fn decode<T: DeserializeOwned>(

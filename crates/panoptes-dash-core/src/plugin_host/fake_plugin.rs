@@ -44,6 +44,8 @@ enum Line {
 /// Builder for a scripted plugin.
 pub(super) struct FakePlugin {
     handshake: Rule,
+    /// How many lines of `handshake` come before the reply.
+    early_lines: usize,
     rules: Vec<Rule>,
     on_shutdown: Then,
 }
@@ -58,6 +60,7 @@ impl FakePlugin {
                 method_pattern("agent.handshake"),
                 &json!({ "result": manifest }),
             ),
+            early_lines: 0,
             rules: Vec::new(),
             on_shutdown: Then::Exit,
         }
@@ -94,6 +97,14 @@ impl FakePlugin {
     /// Prints `line` verbatim right after the handshake reply.
     pub(super) fn after_handshake(mut self, line: &str) -> Self {
         self.handshake.lines.push(Line::Raw(line.to_string()));
+        self
+    }
+
+    /// Prints `line` verbatim right before the handshake reply.
+    pub(super) fn before_handshake_reply(mut self, line: &str) -> Self {
+        let before = Line::Raw(line.to_string());
+        self.handshake.lines.insert(self.early_lines, before);
+        self.early_lines += 1;
         self
     }
 
