@@ -134,7 +134,10 @@ impl App {
             SpatialDir::Up | SpatialDir::Down => current,
         };
         let next = move_spatial(&rects, current, dir).unwrap_or(fallback);
-        self.selection.select_index(&visible, has_new, next);
+        // A key that moves nowhere chooses nothing, not even a `+` tile that is alone in the grid.
+        if next != current {
+            self.selection.select_index(&visible, has_new, next);
+        }
     }
 
     /// Opens the detail view on the selected session tile (or the "start new session" dialog

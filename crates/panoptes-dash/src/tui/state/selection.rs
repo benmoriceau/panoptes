@@ -6,6 +6,10 @@
 //! and `s`/`m`/`i`/`d` would act on it. The selection therefore remembers *which* tile is
 //! selected; its index in the visible list is derived from that anchor whenever the list is
 //! laid out.
+//!
+//! Only the user anchors the selection to the `+` tile, by moving there. When `+` is selected
+//! because it is the only tile (the first frame is drawn before the first poll answers), nothing
+//! is anchored, and the first session is selected as soon as there is one.
 
 use super::endpoint_of;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
@@ -15,14 +19,15 @@ use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 pub enum SelectionAnchor {
     /// A specific session tile.
     Session(SessionEndpoint),
-    /// The trailing `+` "New Session" tile.
+    /// The trailing `+` "New Session" tile, which the user moved to.
     NewSession,
 }
 
 /// The selected tile.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
-    /// The selected tile, if any tile has been selected yet.
+    /// The selected tile, or `None` while there is no session to select and the user has not
+    /// moved to the `+` tile.
     anchor: Option<SelectionAnchor>,
     /// Its position in the tile list (`0..visible.len()` for sessions, `visible.len()` for `+`)
     /// when last synced.
@@ -50,8 +55,8 @@ impl Selection {
         }
     }
 
-    /// Selects the tile at `index` (`visible.len()` selects the `+` tile when `has_new_tile`),
-    /// clamped to the total tile count.
+    /// Selects the tile the user chose, at `index` (`visible.len()` selects the `+` tile when
+    /// `has_new_tile`), clamped to the total tile count.
     pub fn select_index(&mut self, visible: &[SessionSnapshot], has_new_tile: bool, index: usize) {
         let total = visible.len() + usize::from(has_new_tile);
         let Some(last) = total.checked_sub(1) else {
@@ -72,10 +77,12 @@ impl Selection {
     }
 
     /// Position of the selected tile without changing the selection: the anchor's position, or
-    /// (when the anchored tile is gone) the previous position, clamped.
+    /// (when the anchored tile is gone) the previous position, clamped to the sessions. Without
+    /// any session, that is the `+` tile, if there is one.
     pub fn resolve(&self, visible: &[SessionSnapshot], has_new_tile: bool) -> Option<usize> {
-        let total = visible.len() + usize::from(has_new_tile);
-        let last = total.checked_sub(1)?;
+        if visible.is_empty() && !has_new_tile {
+            return None;
+        }
         let anchored = match &self.anchor {
             Some(SelectionAnchor::Session(anchor)) => visible
                 .iter()
@@ -83,19 +90,20 @@ impl Selection {
             Some(SelectionAnchor::NewSession) => has_new_tile.then_some(visible.len()),
             None => None,
         };
-        Some(anchored.unwrap_or_else(|| self.index.min(last)))
+        Some(anchored.unwrap_or_else(|| self.index.min(visible.len().saturating_sub(1))))
     }
 
     /// Re-derives the index from the anchor after `visible` changed (sessions added, removed
     /// or reordered). When the anchored session is no longer visible, the selection keeps its
-    /// position (clamped) and moves its anchor to the tile now there.
+    /// position (clamped) and moves its anchor to the session now there. When none is left, it is
+    /// forgotten, unless the user chose the `+` tile.
     pub fn sync(&mut self, visible: &[SessionSnapshot], has_new_tile: bool) {
+        let chose_new_tile = self.anchor == Some(SelectionAnchor::NewSession);
         match self.resolve(visible, has_new_tile) {
-            Some(index) => self.select_index(visible, has_new_tile, index),
-            None => {
-                self.index = 0;
-                self.anchor = None;
+            Some(index) if index < visible.len() || chose_new_tile => {
+                self.select_index(visible, has_new_tile, index);
             }
+            _ => self.reset(),
         }
     }
 }
@@ -186,10 +194,32 @@ mod tests {
         assert!(selection.is_new_session());
         assert_eq!(selection.index(), 3);
 
-        // Empty list with `+` tile selects `+` at index 0.
-        let mut empty = Selection::default();
-        empty.sync(&[], true);
-        assert!(empty.is_new_session());
-        assert_eq!(empty.index(), 0);
+        // It also stays there when every session leaves, and when they come back.
+        selection.sync(&[], true);
+        assert!(selection.is_new_session());
+        selection.sync(&sessions(&["a"]), true);
+        assert!(selection.is_new_session());
+        assert_eq!(selection.index(), 1);
+    }
+
+    #[test]
+    fn the_new_session_tile_alone_is_selected_without_anchoring_to_it() {
+        let mut selection = Selection::default();
+        selection.sync(&[], true);
+        assert_eq!(selection.resolve(&[], true), Some(0));
+        assert!(!selection.is_new_session());
+        selection.sync(&sessions(&["a", "b"]), true);
+        assert_eq!(selection.anchor(), Some(&endpoint("a")));
+    }
+
+    #[test]
+    fn a_lost_session_never_hands_over_to_the_new_session_tile() {
+        let mut selection = Selection::default();
+        selection.select_index(&sessions(&["a", "b"]), true, 1);
+        assert_eq!(selection.resolve(&sessions(&["a"]), true), Some(0));
+        selection.sync(&sessions(&["a"]), true);
+        assert_eq!(selection.anchor(), Some(&endpoint("a")));
+        selection.sync(&[], true);
+        assert_eq!(selection, Selection::default());
     }
 }

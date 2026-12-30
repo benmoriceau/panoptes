@@ -128,6 +128,92 @@ fn selection_keeps_its_position_when_its_session_disappears() {
     assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
 }
 
+/// The dashboard is drawn before the first poll answers, when `+` is the only tile.
+#[test]
+fn the_first_session_is_selected_once_sessions_arrive_after_an_empty_frame() {
+    let mut app = app_with(state_with(Vec::new()), TabGroupStore::new_in_memory());
+    let shown = render_screen(&mut app, 100, 30);
+    assert!(shown.contains("▶ New Session"), "{shown}");
+    assert!(app.is_new_session_selected());
+
+    // Far more sessions than fit on the screen.
+    let sessions: Vec<_> = (0..40)
+        .map(|n| SessionBuilder::new(&format!("session-{n:02}")).build())
+        .collect();
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    assert_eq!(selected_id(&app).as_deref(), Some("session-00"));
+    let shown = render_screen(&mut app, 100, 30);
+    assert!(shown.contains("▶ Agent Alpha"), "{shown}");
+    assert_eq!(app.grid.scroll_y, 0, "the grid opens at the top");
+}
+
+/// With `+` as the only tile, an arrow key moves nowhere: it does not choose `+`.
+#[test]
+fn arrow_keys_on_an_empty_grid_do_not_hold_the_selection_on_the_new_session_tile() {
+    let mut app = app_with(state_with(Vec::new()), TabGroupStore::new_in_memory());
+    for code in [KeyCode::Down, KeyCode::Right, KeyCode::Up, KeyCode::Left] {
+        render_screen(&mut app, 100, 30);
+        press(&mut app, key(code));
+    }
+    handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
+    assert_eq!(selected_id(&app).as_deref(), Some(WAITING_ID));
+}
+
+#[test]
+fn a_user_who_moved_to_the_new_session_tile_stays_there() {
+    let mut app = app();
+    render_screen(&mut app, 100, 30);
+    press(&mut app, key(KeyCode::Down));
+    press(&mut app, key(KeyCode::Down));
+    assert!(app.is_new_session_selected());
+
+    let mut more = sample_sessions();
+    more.insert(0, SessionBuilder::new("brand-new").build());
+    let fewer = sample_sessions().split_off(3);
+    // Sessions appear, change, leave altogether and come back.
+    for sessions in [more, fewer, Vec::new(), sample_sessions()] {
+        handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+        render_screen(&mut app, 100, 30);
+        assert!(app.is_new_session_selected());
+    }
+}
+
+#[test]
+fn a_session_arriving_on_an_empty_group_tab_is_selected() {
+    let mut store = TabGroupStore::new_in_memory();
+    store.create_group("Ops").unwrap();
+    let mut app = app_with_groups(store);
+    // The choice of `+` on one tab does not carry over to another one.
+    select(&mut app, 4);
+    assert!(app.is_new_session_selected());
+    app.set_active_tab(ActiveTab::TabGroup("Ops".into()));
+    render_screen(&mut app, 100, 30);
+    assert!(app.is_new_session_selected());
+
+    app.tab_groups
+        .assign_session(AGENT_ID, IDLE_ID, Some("Ops"))
+        .unwrap();
+    handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
+    assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
+}
+
+/// When the last session of the grid leaves, `+` takes its position, but the user did not go there.
+#[test]
+fn losing_the_last_session_selects_the_one_before_it() {
+    let mut app = app();
+    select(&mut app, 3);
+    let mut sessions = sample_sessions();
+    sessions.pop();
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
+
+    handle(&mut app, AppEvent::StateUpdated(state_with(Vec::new())));
+    render_screen(&mut app, 100, 30);
+    assert!(app.is_new_session_selected());
+    handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
+    assert_eq!(selected_id(&app).as_deref(), Some(WAITING_ID));
+}
+
 #[test]
 fn actions_apply_to_the_anchored_session_even_before_a_redraw() {
     let mut app = app();

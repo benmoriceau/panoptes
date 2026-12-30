@@ -31,13 +31,10 @@ fn spawn_tui(rig: &SimRig, extra_args: &[&str]) -> PtySession {
     PtySession::spawn(cmd).with_log_file(log_file)
 }
 
-/// Ensures the Claude Code session tile is selected (rather than the trailing `+ New Session`
-/// tile, which may be anchored on frame 0 before the first poll completes).
-fn select_claude_tile(tui: &mut PtySession) {
-    if tui.screen_text().contains("▶ New Session") {
-        tui.send_key(Key::Left);
-        tui.wait_for_text("▶ Claude Code", WAIT);
-    }
+/// Waits until the Claude Code session tile is selected, which takes no key: the dashboard moves
+/// off the trailing `+ New Session` tile, alone on the frames before the first poll answers.
+fn wait_for_selected_claude_tile(tui: &PtySession) {
+    tui.wait_for_text("▶ Claude Code", WAIT);
 }
 
 #[test]
@@ -80,7 +77,7 @@ fn tui_startup_renders_simulated_claude_and_plugin_sessions_with_usage_and_cost(
         &rig.fixture().home().join("sim-plugin/state"),
     );
 
-    let mut tui = spawn_tui(&rig, &["--plugin", plugin.to_str().unwrap()]);
+    let tui = spawn_tui(&rig, &["--plugin", plugin.to_str().unwrap()]);
 
     // Wait for both providers and all 3 sessions (1 Claude + 2 plugin) to load.
     tui.wait_for_predicate("both providers and 3 sessions loaded", WAIT, |screen| {
@@ -89,12 +86,9 @@ fn tui_startup_renders_simulated_claude_and_plugin_sessions_with_usage_and_cost(
             && screen.contains("Sim Plugin")
     });
 
-    // Move selection to the top of the grid so both live tiles are scrolled into view even
-    // when the hosting terminal reports a compact height.
-    for _ in 0..3 {
-        tui.send_key(Key::Up);
-    }
-
+    // Although the first frame had no session, one is selected now, and the grid is at its top, so
+    // that the tiles are in view even when the hosting terminal reports a compact height.
+    tui.wait_for_text_absent("▶ New Session", WAIT);
     tui.wait_for_text("Claude startup tile", WAIT);
     tui.wait_for_text("Sim plugin live task", WAIT);
     // Both tiles show formatted token counts and `$` cost.
@@ -116,9 +110,9 @@ fn tui_reflects_live_status_transitions_without_restarting() {
         ..Default::default()
     });
 
-    let mut tui = spawn_tui(&rig, &[]);
+    let tui = spawn_tui(&rig, &[]);
     tui.wait_for_text("Live transition tile", WAIT);
-    select_claude_tile(&mut tui);
+    wait_for_selected_claude_tile(&tui);
 
     // 1. Starts in `working` (mapped from `busy` in pid json).
     tui.wait_for_predicate("working status on tile", WAIT, |screen| {
@@ -151,7 +145,7 @@ fn tui_detail_view_and_compose_message_delivers_to_simulated_claude_and_shows_re
 
     let mut tui = spawn_tui(&rig, &[]);
     tui.wait_for_text("Compose detail task", WAIT);
-    select_claude_tile(&mut tui);
+    wait_for_selected_claude_tile(&tui);
 
     // Open detail view on the selected tile.
     tui.send_key(Key::Enter);
@@ -210,9 +204,9 @@ fn tui_resume_closed_session_reopens_simulated_claude_tile() {
 
     let mut tui = spawn_tui(&rig, &[]);
 
-    // Closed tile appears on the dashboard; select it so it is scrolled fully into view.
+    // Closed tile appears on the dashboard, selected and so scrolled fully into view.
     tui.wait_for_text("Fix the flaky resume test", WAIT);
-    select_claude_tile(&mut tui);
+    wait_for_selected_claude_tile(&tui);
     tui.wait_for_predicate("closed claude tile", WAIT, |screen| {
         screen.contains("Fix the flaky resume test") && screen.contains("○ close")
     });
@@ -246,7 +240,7 @@ fn tui_dismiss_removes_tile_from_dashboard() {
 
     let mut tui = spawn_tui(&rig, &[]);
     tui.wait_for_text("Fix the flaky resume test", WAIT);
-    select_claude_tile(&mut tui);
+    wait_for_selected_claude_tile(&tui);
 
     // Press `d` to open delete confirmation, then `y` to confirm.
     tui.send_key(Key::Char('x'));
@@ -270,7 +264,7 @@ fn tui_tab_group_creation_assignment_and_persistence_across_restarts() {
     {
         let mut tui = spawn_tui(&rig, &[]);
         tui.wait_for_text("Grouped session tile", WAIT);
-        select_claude_tile(&mut tui);
+        wait_for_selected_claude_tile(&tui);
 
         // Create tab group `Ops` (`n` -> type name -> Enter).
         tui.send_key(Key::Char('n'));
@@ -681,7 +675,7 @@ fn quitting_during_a_restart_still_reopens_the_session() {
     tui.wait_for_predicate("the new session to be idle", WAIT, |screen| {
         screen.contains("Restarted while quitting") && screen.contains("● idle: 1")
     });
-    select_claude_tile(&mut tui);
+    wait_for_selected_claude_tile(&tui);
 
     // Confirm the restart and quit at once: checking and stopping the session and opening a new
     // terminal window take several commands, so the restart has hardly begun when `q` is read.
@@ -784,7 +778,7 @@ fn a_signal_while_an_action_is_finished_exits_at_once() {
     let mut tui = spawn_tui(&rig, &["--no-quota"]);
     tui.wait_for_text("Slow to stop", WAIT);
     tui.wait_for_text("● idle: 1", WAIT);
-    select_claude_tile(&mut tui);
+    wait_for_selected_claude_tile(&tui);
     tui.send_key(Key::Char('R'));
     tui.wait_for_text("Restart Session", WAIT);
     tui.send_text("\rq");
