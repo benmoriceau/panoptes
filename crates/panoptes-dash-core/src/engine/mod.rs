@@ -54,6 +54,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use store::{PolledAgent, SessionStore};
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 /// How long a tick of [`DashboardEngine::run`] waits for the adapters it polls. What is still
 /// missing then is reported as loading, and applied when it arrives.
@@ -63,6 +64,13 @@ const ADAPTER_POLL_TIMEOUT: Duration = Duration::from_millis(850);
 /// single answer, where a missing session looks like one that does not exist, and the first
 /// poll of a large history can take seconds.
 const ONE_SHOT_POLL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Shortest time between a published state and the next one that is only due to pushes.
+///
+/// Publishing rebuilds the whole state and redraws the dashboard, so a plugin that pushes hundreds
+/// of times per second would otherwise keep a CPU core busy. The first push after a quiet moment
+/// is still published at once.
+const PUSH_PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 
 /// How many push notifications from stdio plugins may wait for the engine. When the queue is
 /// full, plugins wait for room (their notifications are never dropped).
@@ -87,6 +95,10 @@ pub struct DashboardEngine {
     link_store_path: Option<PathBuf>,
     persisted_links: Vec<SessionLink>,
     link_store_stamp: Option<FileStamp>,
+    /// When a state was last published, unless none was yet.
+    published_at: Option<Instant>,
+    /// Whether pushes were applied since then.
+    has_unpublished_pushes: bool,
 }
 
 impl DashboardEngine {
@@ -129,6 +141,8 @@ impl DashboardEngine {
             link_store_path: None,
             persisted_links: Vec::new(),
             link_store_stamp: None,
+            published_at: None,
+            has_unpublished_pushes: false,
         }
     }
 
@@ -255,7 +269,8 @@ impl DashboardEngine {
     /// adapter down. Polls that are still running then are not waited for.
     ///
     /// Everything that arrives (poll results, pushes, dismissals, quotas) is an event of its
-    /// own here, so nothing waits for a slow adapter.
+    /// own here, so nothing waits for a slow adapter. Each is applied at once. Pushes that follow
+    /// each other closely are published together, at most every 100 ms.
     pub async fn run(mut self, mut shutdown_rx: watch::Receiver<bool>) {
         let (quota_tx, mut quota_rx) = mpsc::channel(quotas::CHECKS_CAPACITY);
         let quota_pollers = self
@@ -269,6 +284,7 @@ impl DashboardEngine {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
+            let pushes_due_at = self.pushes_due_at();
             tokio::select! {
                 _ = ticker.tick(), if !self.polls.in_round() => {
                     self.polls.start_round(ADAPTER_POLL_TIMEOUT);
@@ -285,6 +301,9 @@ impl DashboardEngine {
                 Some(notification) = self.ingest_rx.recv() => {
                     self.store.apply_notification(notification, self.clock.now_ms());
                     self.drain_queues();
+                    self.has_unpublished_pushes = true;
+                }
+                () = until(pushes_due_at) => {
                     self.publish();
                 }
                 Some(endpoint) = self.dismiss_rx.recv() => {
@@ -311,11 +330,25 @@ impl DashboardEngine {
         }
     }
 
-    /// Applies every queued notification, then every queued dismissal (so a dismissal wins
+    /// When the pushes that are not published yet, if any, must be. It can be in the past.
+    fn pushes_due_at(&self) -> Option<Instant> {
+        self.has_unpublished_pushes.then(|| {
+            self.published_at
+                .map_or_else(Instant::now, |at| at + PUSH_PUBLISH_INTERVAL)
+        })
+    }
+
+    /// Applies the queued notifications, then every queued dismissal (so a dismissal wins
     /// over a notification queued at the same time).
+    ///
+    /// Stops after as many notifications as the queue holds: a plugin that pushes as fast as
+    /// they are applied must not keep the engine here.
     fn drain_queues(&mut self) {
         let now = self.clock.now_ms();
-        while let Ok(notification) = self.ingest_rx.try_recv() {
+        for _ in 0..INGEST_CAPACITY {
+            let Ok(notification) = self.ingest_rx.try_recv() else {
+                break;
+            };
             self.store.apply_notification(notification, now);
         }
         while let Ok(endpoint) = self.dismiss_rx.try_recv() {
@@ -331,6 +364,8 @@ impl DashboardEngine {
         self.targets_tx
             .send_replace(Arc::new(self.store.verified().clone()));
         self.state_tx.send_replace(state.clone());
+        self.published_at = Some(Instant::now());
+        self.has_unpublished_pushes = false;
         state
     }
 
@@ -359,6 +394,14 @@ impl DashboardEngine {
             quotas,
             errors,
         }
+    }
+}
+
+/// Waits until `deadline`, or forever if there is none.
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -630,8 +673,14 @@ mod tests {
         assert!(engine.tick_once().await.sessions.is_empty());
     }
 
-    #[tokio::test]
-    async fn run_publishes_an_initial_state_then_each_push_immediately() {
+    fn upsert(session_id: &str) -> PluginNotification {
+        PluginNotification::SessionUpsert {
+            session: session("ag", session_id).build(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_publishes_an_initial_state_then_a_push_immediately() {
         let engine = engine_with([Arc::new(FakeAdapter::new("ag"))]);
         let mut rx = engine.state_receiver();
         let ingest_tx = engine.ingest_sender();
@@ -639,17 +688,76 @@ mod tests {
         let handle = tokio::spawn(engine.run(shutdown_rx));
 
         assert!(next_state(&mut rx).await.sessions.is_empty());
+        tokio::time::sleep(PUSH_PUBLISH_INTERVAL).await;
 
-        ingest_tx
-            .send(PluginNotification::SessionUpsert {
-                session: session("ag", "live-1").build(),
-            })
-            .await
-            .unwrap();
+        let pushed_at = Instant::now();
+        ingest_tx.send(upsert("live-1")).await.unwrap();
         assert_eq!(next_state(&mut rx).await.sessions[0].session_id, "live-1");
+        assert_eq!(pushed_at.elapsed(), Duration::ZERO);
 
         shutdown_tx.send(true).unwrap();
         handle.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pushes_that_follow_each_other_are_published_together() {
+        let engine = engine_with([Arc::new(FakeAdapter::new("ag"))]);
+        let mut rx = engine.state_receiver();
+        let ingest_tx = engine.ingest_sender();
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        tokio::spawn(engine.run(shutdown_rx));
+        next_state(&mut rx).await;
+
+        let pushes = 1_000;
+        let started_at = Instant::now();
+        tokio::spawn(async move {
+            for i in 0..pushes {
+                ingest_tx.send(upsert(&format!("s{i}"))).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        let mut published = 0;
+        loop {
+            let known = next_state(&mut rx).await.sessions.len();
+            published += 1;
+            if known == pushes {
+                break;
+            }
+        }
+        // The last push came after 999 ms, and nothing follows it.
+        let elapsed = started_at.elapsed();
+        assert!(
+            elapsed <= Duration::from_millis(999) + PUSH_PUBLISH_INTERVAL,
+            "{elapsed:?}"
+        );
+        assert!((9..=11).contains(&published), "published {published} times");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pushes_go_out_with_whatever_is_published_first() {
+        let adapter =
+            Arc::new(FakeAdapter::new("ag").with_sessions(vec![session("ag", "polled").build()]));
+        let engine = engine_with([adapter]);
+        let mut rx = engine.state_receiver();
+        let (ingest_tx, dismiss_tx) = (engine.ingest_sender(), engine.dismiss_sender());
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        tokio::spawn(engine.run(shutdown_rx));
+        next_state(&mut rx).await;
+
+        let pushed_at = Instant::now();
+        ingest_tx.send(upsert("pushed")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(
+            !rx.has_changed().unwrap(),
+            "published right after another state"
+        );
+        dismiss_tx.send(endpoint("ag", "polled")).unwrap();
+        assert_eq!(ids(&next_state(&mut rx).await), ["pushed"]);
+        assert_eq!(pushed_at.elapsed(), Duration::from_millis(1));
+
+        // Nothing is left to publish.
+        tokio::time::sleep(PUSH_PUBLISH_INTERVAL * 3).await;
+        assert!(!rx.has_changed().unwrap());
     }
 
     #[tokio::test]
