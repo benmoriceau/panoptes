@@ -77,19 +77,22 @@ the top of every module, which says what that module owns.
 |---|---|
 | Wire types (sessions, usage, links, conversations, JSON-RPC) | `crates/panoptes-dash-protocol/src/lib.rs` |
 | The plugin SDK loop | `crates/panoptes-dash-protocol/src/sdk.rs`, plus `examples/mock_custom_agent.rs` |
-| Polling, merging, closing and dismissing sessions | `crates/panoptes-dash-core/src/engine/{mod,store}.rs` |
+| Polling, merging, closing and dismissing sessions | `crates/panoptes-dash-core/src/engine/{mod,poll,store}.rs` |
+| Account quota checks, and how long their figures are kept | `crates/panoptes-dash-core/src/engine/quotas.rs`; the lookups are `crates/panoptes-dash-providers/src/*/quota.rs` |
+| Stripping terminal control codes from displayed text | `crates/panoptes-dash-core/src/display_text.rs`, applied to each field in `engine/display.rs` |
 | Communication links and clusters | `crates/panoptes-dash-core/src/engine/{links,clustering}.rs` |
 | Message routing, session launch, resuming closed sessions, and their trust policy | `crates/panoptes-dash-core/src/engine/{send,start,resume,conversation}.rs` |
 | Shared provider primitives (JSONL reader, text helpers, PID liveness, blocking pool) | `crates/panoptes-dash-core/src/provider_support/*` |
 | Built-in agent providers | `crates/panoptes-dash-providers/src/*`, registered in `panoptes_dash_providers::register_builtin_providers` |
 | A new built-in agent | a new module under `crates/panoptes-dash-providers/src/` (playbook: `docs/recipes/new-protocol-implementation.md`) |
-| Hosting third-party plugins | `crates/panoptes-dash-core/src/plugin_host/{mod,rpc,process,discovery}.rs` |
-| Focusing, typing into, or launching sessions in terminals | `crates/panoptes-dash-core/src/terminal/` (`focus.rs`, `deliver.rs`, `launch.rs`, `backends/<terminal>.rs`) |
+| Hosting third-party plugins | `crates/panoptes-dash-core/src/plugin_host/{mod,rpc,process,discovery,push_gate}.rs` |
+| Focusing, typing into, or launching sessions in terminals | `crates/panoptes-dash-core/src/terminal/` (`focus.rs`, `deliver.rs`, `launch.rs`, `shell_line.rs`, `backends/<terminal>.rs`) |
 | Typed errors | `crates/panoptes-dash-core/src/error.rs`, `terminal/error.rs`, `plugin_host/error.rs` |
 | Flags and subcommands | `crates/panoptes-dash/src/cli.rs`, then `commands/<command>.rs` |
 | Process wiring, log destination | `crates/panoptes-dash/src/bootstrap.rs`, `bootstrap/{logging,paths}.rs` |
 | Status icons, token/cost/age formatting | `crates/panoptes-dash/src/format.rs` (shared by CLI and TUI) |
 | Measuring, truncating, wrapping text | `crates/panoptes-dash/src/text.rs` |
+| Loading and saving the JSON state files, keeping damaged ones | `crates/panoptes-dash-core/src/state_file.rs` |
 | Persisting the user's tab groups | `crates/panoptes-dash/src/tab_groups.rs` |
 | Anything in the dashboard UI | `crates/panoptes-dash/src/tui/` (see [TUI rules](#tui-rules)) |
 
@@ -121,6 +124,8 @@ Vocabulary:
 - Channels fed from outside the process (plugin notifications) are bounded
   (`engine::INGEST_CAPACITY`). When full, the producer waits for room rather than growing
   memory.
+- A poll on the blocking pool can't be cancelled. Never start a second one of the same kind for the
+  same adapter while one is running (`engine/poll.rs`, `engine/quotas.rs`).
 - Core code reads the time through `clock::now_ms` or a `Clock`, so tests can fix it; never call
   `SystemTime::now()` directly.
 - Terminal code runs every external command through `terminal::CommandRunner`, which enforces a
@@ -187,6 +192,17 @@ deliberate. Don't weaken them without an explicit decision from the maintainer:
   waiting on a confirmation prompt, and PIDs that now belong to another process.
 - A message is sanitized once (`terminal::sanitize_message` → `SanitizedMessage`, at most
   `MAX_MESSAGE_CHARS`) and passed on in that form.
+- Every message typed into a session goes through `terminal::deliver_message`, which holds the
+  terminal's delivery lock and runs the provider's check again under it. Never call a backend's
+  `send_text` from outside `terminal/`.
+- Before stopping a process, providers require positive evidence, checked directly before the
+  signal, that the PID is still the session's own agent. Evidence that can't be obtained (`ps` or
+  `lsof` fails) is a refusal.
+- A plugin may push only about its own `agent_id` (a link needs one end in it). Its notifications
+  pass `plugin_host/push_gate.rs`; handle every new kind of push there.
+- Text from transcripts, plugins and external commands never reaches the terminal with control codes
+  in it. Clean every new displayed field in `engine/display.rs`. Ids with control characters are
+  refused, never altered.
 
 Any change to `engine/send.rs`, `engine/resume.rs`, a provider's `send.rs` or `resume.rs`, or
 `terminal/` needs tests for the refusal paths, not only the happy path.
