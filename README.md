@@ -302,6 +302,9 @@ Set the level with `PANOPTES_LOG` (falls back to `RUST_LOG`), using
 written to the logs. An invalid filter or an unwritable log file is reported as a warning
 (in the TUI for the dashboard) and never stops the program.
 
+If a background task of the dashboard crashes, the dashboard goes on and the details are written
+to the log only; set `RUST_BACKTRACE=1` to include a backtrace.
+
 ## Plugins
 
 Plugins add support for agents that are not built in. A plugin reports its sessions, the links
