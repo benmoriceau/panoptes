@@ -135,6 +135,28 @@ fn tui_reflects_live_status_transitions_without_restarting() {
 }
 
 #[test]
+fn tui_closes_the_sessions_of_a_crashed_plugin_and_restarts_it() {
+    let rig = SimRig::new();
+    let ok = serde_json::json!({ "result": { "ok": true } });
+    let script = plugin::install(&rig.fixture().home().join("fake-plugin.sh"), &ok);
+    let tui = spawn_tui(&rig, &["--plugin", script.to_str().unwrap()]);
+    tui.wait_for_text("● idle: 1", WAIT);
+
+    plugin::crash_on(&script, "agent.list_sessions");
+    tui.wait_for_predicate("a closed session and the reason", WAIT, |screen| {
+        screen.contains("fake-agent: plugin stopped, restarting")
+            && screen.contains("● idle: 0")
+            && screen.contains("○ close: 1")
+    });
+
+    tui.wait_for_predicate("the session open again", WAIT, |screen| {
+        !screen.contains("plugin stopped") && screen.contains("● idle: 1")
+    });
+    assert_eq!(plugin::handshakes(&script), 2);
+    tui.quit_and_wait();
+}
+
+#[test]
 fn tui_detail_view_and_compose_message_delivers_to_simulated_claude_and_shows_reply() {
     let mut rig = SimRig::new();
     let _agent = rig.spawn_claude(SimClaudeOpts {

@@ -498,6 +498,7 @@ Checklist for non-Rust plugins:
 - Keep `agent.list_sessions` + `agent.list_links` well under the `800 ms` per-call timeout and the `850 ms` a refresh waits for both (or set `supports_poll: false` and `supports_push: true`).
 - Wrap asynchronous push notifications with `"jsonrpc": "2.0"` (`JsonRpcNotificationEnvelope`).
 - Exit `0` cleanly on `agent.shutdown` and on `stdin` EOF.
+- Don't exit at any other time: the dashboard restarts a plugin that stops, but only [a limited number of times](../PROTOCOL.md#36-error-codes--host-resilience). After each `agent.handshake`, push all sessions again if you push them.
 
 ### 4B.3 Install & Smoke-Test Against `panoptes`
 

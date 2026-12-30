@@ -159,7 +159,7 @@ Full snapshot printed by `panoptes list --json` and shown by the TUI.
 
 - `links` and `groups` default to `[]` if omitted on older payloads.
 - `quotas` and `quotas_updated_at_ms` are set only while the dashboard runs, so `list --json` omits them. `ProviderQuota` is `{ "agent_id": string, "label": string, "session"?: QuotaWindow, "weekly"?: QuotaWindow, "updated_at_ms"?: u64 }` and `QuotaWindow` is `{ "remaining_percent": f64, "resets_at_ms"?: u64 }`. `updated_at_ms` is when that provider's figures were read; `quotas_updated_at_ms` is the latest of them.
-- `errors` (`string[]`) is omitted when empty; when present, contains one entry per failing provider/poll error or startup warning. `"<agent_id>: still loading sessions"` means that the provider has not answered yet, so its sessions may be missing or out of date.
+- `errors` (`string[]`) is omitted when empty; when present, contains one entry per failing provider/poll error or startup warning. `"<agent_id>: still loading sessions"` means that the provider has not answered yet, so its sessions may be missing or out of date. `"<agent_id>: plugin stopped…"` means that the plugin's process is not running, and that its sessions are shown as closed; see [Section 3.6](#36-error-codes--host-resilience).
 - `counts.total` counts all sessions including `"unknown"` statuses (which have no dedicated counter field).
 
 ### 2.7 `SessionConversation`, `ConversationMessage`, and `MessageRole`
@@ -258,7 +258,7 @@ Used by `agent.resume_session` and `panoptes resume` (`--json` prints the result
    - If `<value>` names an existing file or contains no whitespace, it is executed directly (looked up on `PATH` if a bare name).
    - Any other `<value>` containing whitespace is run as a command line via `sh -c "<value>"` (e.g. `--plugin "node ./my-plugin.js --verbose"`).
 
-Plugins that fail to spawn or fail `agent.handshake` produce a startup warning and do not abort `panoptes`.
+Plugins that fail to spawn or fail `agent.handshake` produce a startup warning and do not abort `panoptes`. They are not tried again; a plugin that stops after a successful handshake is (see [Section 3.6](#36-error-codes--host-resilience)).
 
 ### 3.2 Transport, Framing & Envelopes
 
@@ -337,7 +337,7 @@ sequenceDiagram
 
 | Call / Phase | Timeout | Notes |
 |---|---|---|
-| `agent.handshake` | `3 s` | Failure aborts loading that plugin. |
+| `agent.handshake` | `3 s` | Failure aborts loading that plugin. After a restart, it counts as a failed attempt. |
 | `agent.list_sessions` | `800 ms` | Never called again before the previous call has returned or timed out. |
 | `agent.list_links` | `800 ms` | Called after `agent.list_sessions` has answered. While it runs, or when it fails, the sessions are still used, the previous links are kept, and the problem is reported. |
 | `agent.get_conversation` | `1500 ms` | On-demand when opening a session detail view, or for `show`. |
@@ -434,7 +434,15 @@ Host behavior on plugin input and output:
 - **Late replies**: responses arriving after their call timed out or was cancelled are dropped.
 - **Slow readers**: requests always arrive as whole lines. If the plugin stops reading `stdin`, calls time out as usual. When it reads again it gets what was already in the pipe, but not the requests that were still waiting in the core when their call timed out or was cancelled, so request `id`s can skip numbers.
 - **Backpressure**: notifications go through a bounded channel (`INGEST_CAPACITY = 1024`). When full, `RpcClient` pauses reading `stdout` until the engine drains room (no notification is dropped for lack of room there, and the engine continues draining `ingest_rx` during polls so replies are not deadlocked).
-- **EOF**: when the plugin closes `stdout`, all waiting calls immediately fail with `TransportError::Closed`.
+- **EOF**: when the plugin closes `stdout`, all waiting calls immediately fail with `TransportError::Closed`. The plugin then counts as stopped: it gets the end of its `stdin` and `250 ms` to exit before it is killed.
+
+When a plugin stops by itself, because its process exits (with any status) or closes `stdout`:
+- **Restart**: the dashboard starts it again, up to 5 times in a row, after 1, 2, 4, 8 and 16 s. A plugin that then runs for 60 s has all 5 restarts again. One-shot subcommands (`list`, `send`, …) do not restart plugins.
+- **Same rules as at startup**: the new process gets `agent.handshake` first, and what it pushes is held back until its manifest is accepted. It must report the same `agent_id`: if it does not, it is shut down and not started again.
+- **Capabilities never grow**: the plugin keeps the `supports_*` flags of its first manifest, minus those that the new one does not set. Its `display_name` and `protocol_version` stay those of the first. New ones apply once `panoptes` itself is restarted.
+- **No call is repeated**: a request that was waiting for its reply fails, and requests made while the plugin is not running fail at once. Neither is sent to the new process, so a message is not delivered twice, nor a session started twice, because of a restart. The plugin may have carried out a request before it stopped without answering.
+- **Sessions are closed**: everything the plugin reported is shown as `"close"` until the new process reports it again. A plugin that pushes its sessions should push them all after each handshake.
+- **Reporting**: `DashboardState::errors` says that the plugin stopped, why, and whether it is being restarted.
 
 ### 3.7 Implementing a Plugin
 

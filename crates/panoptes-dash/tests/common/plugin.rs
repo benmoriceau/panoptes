@@ -1,5 +1,6 @@
 //! Scripted stdio plugins: POSIX `sh` scripts answering the JSON-RPC protocol with canned
-//! replies. Every request is appended to `<script>.requests`, one JSON line each.
+//! replies. Every request is appended to `<script>.requests`, one JSON line each, and
+//! [`crash_on`] makes a plugin exit.
 
 use super::{ALPHA, BETA, DEAD, LIVE, live_pid, sh_quote, write_plugin};
 use serde_json::{Value, json};
@@ -297,6 +298,11 @@ fn write_script(path: &Path, arms: &[(&str, String, &str)]) -> PathBuf {
         "log=\"$0.requests\"\n",
         "while IFS= read -r line; do\n",
         "  printf '%s\\n' \"$line\" >> \"$log\"\n",
+        "  if [ -e \"$0.crash\" ]; then\n",
+        "    case \"$line\" in\n",
+        "      *\"\\\"method\\\":\\\"$(cat \"$0.crash\")\\\"\"*) rm \"$0.crash\"; exit 3 ;;\n",
+        "    esac\n",
+        "  fi\n",
         "  id=${line#*\\\"id\\\":}\n",
         "  id=${id%%,*}\n",
         "  case \"$line\" in\n",
@@ -320,11 +326,30 @@ fn write_script(path: &Path, arms: &[(&str, String, &str)]) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Makes the plugin installed at `path` exit with status 3, once, instead of answering `method`.
+#[allow(dead_code)]
+pub fn crash_on(path: &Path, method: &str) {
+    std::fs::write(beside(path, ".crash"), method).unwrap();
+}
+
+/// How often the plugin installed at `path` was started and greeted.
+#[allow(dead_code)]
+pub fn handshakes(path: &Path) -> usize {
+    received_requests(path)
+        .iter()
+        .filter(|request| request["method"] == "agent.handshake")
+        .count()
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut file = path.as_os_str().to_owned();
+    file.push(suffix);
+    file.into()
+}
+
 /// The requests the plugin installed at `path` has received, as JSON values.
 pub fn received_requests(path: &Path) -> Vec<Value> {
-    let mut log = path.as_os_str().to_owned();
-    log.push(".requests");
-    std::fs::read_to_string(log)
+    std::fs::read_to_string(beside(path, ".requests"))
         .unwrap_or_default()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

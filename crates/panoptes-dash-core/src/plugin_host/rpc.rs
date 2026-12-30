@@ -16,6 +16,7 @@
 //! behind the notification wait too, until the engine (which keeps consuming the channel while
 //! it waits on adapters) makes room or stops.
 
+use super::error::PluginStopped;
 use super::lines::{BoundedLines, Line, MAX_LINE_BYTES};
 use super::push_gate::PushGate;
 use crate::display_text::{clean_line, clean_text};
@@ -34,7 +35,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 use tracing::{debug, warn};
 
@@ -75,8 +76,9 @@ impl From<JsonRpcError> for RpcError {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum TransportError {
-    /// The plugin's stdout closed (usually: it exited) before the reply arrived.
-    #[error("plugin closed stdout before responding to `{method}`")]
+    /// The plugin exited, or closed its stdout, before the reply arrived. Whether it acted on
+    /// the call is not known; the host never repeats it.
+    #[error("plugin stopped before it answered `{method}`")]
     Closed {
         /// The method that was called.
         method: String,
@@ -134,6 +136,9 @@ pub enum CallError {
     /// No usable answer arrived.
     #[error(transparent)]
     Transport(#[from] TransportError),
+    /// The plugin was not running, so it was not called.
+    #[error(transparent)]
+    Stopped(#[from] PluginStopped),
 }
 
 impl CallError {
@@ -225,10 +230,12 @@ pub(super) struct RpcClient {
     close_stdin: Arc<Notify>,
     pending: Arc<Pending>,
     /// Tells the reader whose pushes to forward; `None` once it has.
-    accept_pushes: Option<oneshot::Sender<String>>,
+    accept_pushes: std::sync::Mutex<Option<oneshot::Sender<String>>>,
     next_id: AtomicU64,
     writer: AbortHandle,
     reader: AbortHandle,
+    /// Closes when the reader has ended.
+    reading: watch::Receiver<()>,
 }
 
 impl RpcClient {
@@ -272,22 +279,33 @@ impl RpcClient {
             events,
         };
         let reader = read_loop(lines, Arc::clone(&pending), pushes, label);
+        let (still_reading, reading) = watch::channel(());
+        let reader = async move {
+            reader.await;
+            drop(still_reading);
+        };
         Self {
             outbox,
             close_stdin,
             pending,
-            accept_pushes: Some(accept_pushes),
+            accept_pushes: std::sync::Mutex::new(Some(accept_pushes)),
             next_id: AtomicU64::new(1),
             writer: tokio::spawn(writer).abort_handle(),
             reader: tokio::spawn(reader).abort_handle(),
+            reading,
         }
     }
 
     /// Forwards the plugin's notifications about `agent_id` from now on, starting with those
     /// already received. Until then none are forwarded, and those about another agent never are
     /// (see [`PushGate`]).
-    pub(super) fn accept_pushes(&mut self, agent_id: String) {
-        if let Some(accept) = self.accept_pushes.take() {
+    pub(super) fn accept_pushes(&self, agent_id: String) {
+        let accept = self
+            .accept_pushes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(accept) = accept {
             // The reader is gone only when it failed, and has nothing to forward then.
             let _ = accept.send(agent_id);
         }
@@ -373,7 +391,7 @@ impl RpcClient {
     /// exits or [`Self::disconnect`] is called.
     pub(super) async fn shutdown(&self, timeout: Duration) -> Result<(), CallError> {
         let reply = self.call(methods::SHUTDOWN, None, timeout).await;
-        self.close_stdin.notify_one();
+        self.close_stdin();
         reply.map(drop)
     }
 
@@ -383,6 +401,20 @@ impl RpcClient {
         self.writer.abort();
         self.reader.abort();
         self.pending.close();
+    }
+
+    /// Closes the plugin's stdin once the line being written is finished. Requests that are
+    /// still queued fail without being sent.
+    pub(super) fn close_stdin(&self) {
+        self.close_stdin.notify_one();
+    }
+
+    /// Waits until the plugin's stdout has closed and everything read from it has been passed on,
+    /// or [`Self::disconnect`] has taken effect. No notification is forwarded after that. Cancel
+    /// safe.
+    pub(super) async fn stdout_closed(&self) {
+        // Nothing is ever sent: this returns when the reader drops its end.
+        let _ = self.reading.clone().changed().await;
     }
 
     /// Whether both background tasks have ended.
@@ -754,7 +786,7 @@ mod tests {
         let (host_writer, peer_reader) = tokio::io::duplex(stdin_buffer);
         let (peer_writer, host_reader) = tokio::io::duplex(64 * 1024);
         let (events_tx, events_rx) = mpsc::channel(event_capacity);
-        let mut client = RpcClient::start_with_line_limit(
+        let client = RpcClient::start_with_line_limit(
             host_writer,
             host_reader,
             events_tx,
@@ -1052,7 +1084,7 @@ mod tests {
     #[tokio::test]
     async fn notifications_are_held_until_the_manifest_is_accepted() {
         // Room for one at a time: the others wait for it while more lines arrive.
-        let (mut client, mut peer, mut events) = connect_unaccepted(1);
+        let (client, mut peer, mut events) = connect_unaccepted(1);
         let early = ["s1", "s2", "s3"];
         for id in early {
             peer.send(&remove(id)).await;
@@ -1074,7 +1106,7 @@ mod tests {
 
     #[tokio::test]
     async fn notifications_held_when_the_plugin_exits_are_still_forwarded() {
-        let (mut client, mut peer, mut events) = connect_unaccepted(4);
+        let (client, mut peer, mut events) = connect_unaccepted(4);
         peer.send(&remove("s1")).await;
         drop(peer);
         let ended = client.call("m", None, TIMEOUT).await;

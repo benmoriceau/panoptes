@@ -1,11 +1,21 @@
-//! Starting plugin processes.
+//! Plugin processes: starting one, its handshake, and waiting for its end or bringing it about.
 
+use super::Timeouts;
 use super::error::PluginHostError;
+use super::rpc::RpcClient;
+use crate::display_text::{clean_line_in_place, has_control_chars};
+use crate::error::error_chain;
+use panoptes_dash_protocol::{PluginNotification, ProviderManifest, methods};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+use tracing::debug;
 
 /// How to start a plugin process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,37 +67,152 @@ impl fmt::Display for PluginCommand {
     }
 }
 
-/// A running plugin with its stdin and stdout taken out of the [`Child`].
+/// A plugin process and the connection to it.
+///
+/// Every way to end it ([`Self::stopped`], [`Self::shut_down`], [`Self::kill`]) also reaps it and
+/// fails the calls that still wait for it. Dropping it only kills it.
 pub(super) struct PluginProcess {
-    pub(super) child: Child,
-    pub(super) stdin: ChildStdin,
-    pub(super) stdout: ChildStdout,
+    child: Child,
+    rpc: Arc<RpcClient>,
+    label: String,
 }
 
-/// Starts `command` with piped stdin and stdout. The process is killed when `child` drops.
-pub(super) fn spawn(command: &PluginCommand) -> Result<PluginProcess, PluginHostError> {
-    let failed = |source| PluginHostError::Spawn {
-        plugin: command.to_string(),
-        source,
-    };
-    let mut child = command
-        .to_command()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        // Never inherit stderr: plugin logs would corrupt the TUI's raw-mode screen.
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(failed)?;
-    // Both pipes were requested above, so they are always present.
-    let not_piped = |stream| failed(io::Error::other(format!("{stream} was not piped")));
-    let stdin = child.stdin.take().ok_or_else(|| not_piped("stdin"))?;
-    let stdout = child.stdout.take().ok_or_else(|| not_piped("stdout"))?;
-    Ok(PluginProcess {
-        child,
-        stdin,
-        stdout,
-    })
+impl PluginProcess {
+    /// Starts `command`. Its notifications go to `events`, once they are let through with
+    /// [`RpcClient::accept_pushes`].
+    pub(super) fn spawn(
+        command: &PluginCommand,
+        events: mpsc::Sender<PluginNotification>,
+    ) -> Result<Self, PluginHostError> {
+        let label = command.to_string();
+        let failed = |source| PluginHostError::Spawn {
+            plugin: label.clone(),
+            source,
+        };
+        let mut child = command
+            .to_command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // Never inherit stderr: plugin logs would corrupt the TUI's raw-mode screen.
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(failed)?;
+        // Both pipes were requested above, so they are always present.
+        let not_piped = |stream| failed(io::Error::other(format!("{stream} was not piped")));
+        let stdin = child.stdin.take().ok_or_else(|| not_piped("stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| not_piped("stdout"))?;
+        let rpc = Arc::new(RpcClient::start(stdin, stdout, events, label.clone()));
+        Ok(Self { child, rpc, label })
+    }
+
+    /// The client that calls this process.
+    pub(super) fn rpc(&self) -> &Arc<RpcClient> {
+        &self.rpc
+    }
+
+    /// Performs `agent.handshake` and returns the manifest, if `check` accepts it. Otherwise the
+    /// process is ended.
+    pub(super) async fn handshake(
+        &mut self,
+        timeouts: &Timeouts,
+        check: impl FnOnce(&ProviderManifest) -> Result<(), PluginHostError>,
+    ) -> Result<ProviderManifest, PluginHostError> {
+        let manifest = match self.read_manifest(timeouts.handshake).await {
+            Ok(manifest) => manifest,
+            Err(err) => {
+                self.kill().await;
+                return Err(err);
+            }
+        };
+        if let Err(refusal) = check(&manifest) {
+            self.shut_down(timeouts.shutdown).await;
+            return Err(refusal);
+        }
+        Ok(manifest)
+    }
+
+    async fn read_manifest(&self, timeout: Duration) -> Result<ProviderManifest, PluginHostError> {
+        let raw = self
+            .rpc
+            .call(methods::HANDSHAKE, None, timeout)
+            .await
+            .map_err(|source| PluginHostError::Handshake {
+                plugin: self.label.clone(),
+                source,
+            })?;
+        let mut manifest: ProviderManifest =
+            serde_json::from_value(raw).map_err(|source| PluginHostError::InvalidManifest {
+                plugin: self.label.clone(),
+                source,
+            })?;
+        if has_control_chars(&manifest.agent_id) {
+            return Err(PluginHostError::InvalidAgentId {
+                plugin: self.label.clone(),
+            });
+        }
+        clean_line_in_place(&mut manifest.display_name);
+        clean_line_in_place(&mut manifest.protocol_version);
+        Ok(manifest)
+    }
+
+    /// Waits until the process stops being a plugin by itself: it exits, or closes its stdout.
+    /// Says which.
+    ///
+    /// It gets `grace` to exit after closing its stdout, and is then killed: it could not answer
+    /// anything any more. After its exit, what it wrote is read for up to `grace`: a process it
+    /// left behind may hold its stdout open for good. Cancel safe.
+    pub(super) async fn stopped(&mut self, grace: Duration) -> String {
+        let exited = tokio::select! {
+            status = self.child.wait() => Some(status),
+            () = self.rpc.stdout_closed() => {
+                self.rpc.close_stdin();
+                timeout(grace, self.child.wait()).await.ok()
+            }
+        };
+        let Some(status) = exited else {
+            self.kill().await;
+            return "it closed its stdout".to_string();
+        };
+        let _ = timeout(grace, self.rpc.stdout_closed()).await;
+        self.disconnect().await;
+        describe_exit(status)
+    }
+
+    /// Asks the process to end with `agent.shutdown` and the end of its stdin, each for up to
+    /// `patience`, then kills it.
+    pub(super) async fn shut_down(&mut self, patience: Duration) {
+        let label = &self.label;
+        if let Err(err) = self.rpc.shutdown(patience).await {
+            debug!(plugin = %label, error = %error_chain(&err), "shutdown not acknowledged");
+        }
+        match timeout(patience, self.child.wait()).await {
+            Ok(status) => debug!(plugin = %label, "plugin ended: {}", describe_exit(status)),
+            Err(_) => return self.kill().await,
+        }
+        self.disconnect().await;
+    }
+
+    /// Ends the process at once.
+    pub(super) async fn kill(&mut self) {
+        if let Err(err) = self.child.kill().await {
+            debug!(plugin = %self.label, error = %err, "cannot kill plugin");
+        }
+        self.disconnect().await;
+    }
+
+    /// Fails the calls still waiting for the process. Nothing it pushed is forwarded after this.
+    async fn disconnect(&self) {
+        self.rpc.disconnect();
+        self.rpc.stdout_closed().await;
+    }
+}
+
+fn describe_exit(status: io::Result<ExitStatus>) -> String {
+    match status {
+        Ok(status) => status.to_string(),
+        Err(err) => format!("its exit status is unknown: {err}"),
+    }
 }
 
 #[cfg(test)]

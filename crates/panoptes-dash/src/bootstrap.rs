@@ -14,7 +14,7 @@ use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, PollContext};
 use panoptes_dash_core::engine::{DashboardEngine, INGEST_CAPACITY};
 use panoptes_dash_core::peer_links::PeerLinkStore;
 use panoptes_dash_core::plugin_host::{
-    PluginHostError, StdioPluginAdapter, default_plugin_dir, discover_plugin_executables,
+    OnExit, PluginHostError, StdioPluginAdapter, default_plugin_dir, discover_plugin_executables,
 };
 use panoptes_dash_protocol::PluginNotification;
 use panoptes_dash_providers::register_builtin_providers;
@@ -37,13 +37,15 @@ pub struct Runtime {
 impl Runtime {
     /// Registers the built-in providers, starts auto-discovered and `--plugin` plugins, and
     /// builds the engine. Plugin failures become [`Runtime::warnings`], never errors.
-    pub async fn start(args: &GlobalArgs) -> Self {
+    ///
+    /// `on_plugin_exit` applies to the plugins that stop later on.
+    pub async fn start(args: &GlobalArgs, on_plugin_exit: OnExit) -> Self {
         let mut registry = AdapterRegistry::new();
         register_builtin_providers(&mut registry, &args.provider_dir_map());
 
         let (plugin_tx, plugin_rx) = mpsc::channel(INGEST_CAPACITY);
         let sources = plugin_sources(default_plugin_dir().as_deref(), &args.plugins);
-        let warnings = start_plugins(&mut registry, sources, &plugin_tx).await;
+        let warnings = start_plugins(&mut registry, sources, &plugin_tx, on_plugin_exit).await;
 
         let engine =
             configure_engine(registry, args).with_link_store(PeerLinkStore::default_path());
@@ -111,15 +113,17 @@ async fn start_plugins(
     registry: &mut AdapterRegistry,
     sources: Vec<PluginSource>,
     notifications: &mpsc::Sender<PluginNotification>,
+    on_exit: OnExit,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     for source in sources {
+        let events = notifications.clone();
         let started = match &source {
             PluginSource::Discovered(path) => {
-                StdioPluginAdapter::spawn_executable(path, registry, notifications.clone()).await
+                StdioPluginAdapter::spawn_executable(path, registry, events, on_exit).await
             }
             PluginSource::Explicit(command) => {
-                StdioPluginAdapter::spawn(command, registry, notifications.clone()).await
+                StdioPluginAdapter::spawn(command, registry, events, on_exit).await
             }
         };
         match started {
@@ -321,7 +325,13 @@ done
         let mut registry = AdapterRegistry::new();
         let (tx, _rx) = mpsc::channel(8);
 
-        let warnings = start_plugins(&mut registry, plugin_sources(Some(&dir), &[]), &tx).await;
+        let warnings = start_plugins(
+            &mut registry,
+            plugin_sources(Some(&dir), &[]),
+            &tx,
+            OnExit::StayStopped,
+        )
+        .await;
 
         assert_eq!(warnings, Vec::<String>::new());
         assert_eq!(registry.manifests()[0].agent_id, "spaced");
@@ -344,6 +354,7 @@ done
             &mut registry,
             vec![PluginSource::Discovered(plugin.clone())],
             &tx,
+            OnExit::StayStopped,
         )
         .await;
 
@@ -373,7 +384,13 @@ done
         let mut registry = AdapterRegistry::new();
         let (tx, _rx) = mpsc::channel(8);
 
-        let warnings = start_plugins(&mut registry, plugin_sources(Some(&dir), &[]), &tx).await;
+        let warnings = start_plugins(
+            &mut registry,
+            plugin_sources(Some(&dir), &[]),
+            &tx,
+            OnExit::StayStopped,
+        )
+        .await;
 
         assert_eq!(
             warnings,
@@ -399,6 +416,7 @@ done
             &mut registry,
             vec![PluginSource::Discovered(missing.clone())],
             &tx,
+            OnExit::StayStopped,
         )
         .await;
 

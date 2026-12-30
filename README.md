@@ -331,6 +331,12 @@ Rust SDK: `panoptes_dash_protocol::sdk`). They are loaded from two places:
   other value containing spaces is run as a command line with `sh -c`
   (e.g. `--plugin "node ./my-plugin.js --verbose"`).
 
+If a plugin stops while the dashboard is running, its sessions are shown as closed and it is
+started again after a second, then after longer and longer waits. After 5 restarts in a row that
+do not keep it running for a minute, it stays stopped until you restart the dashboard. The
+dashboard shows the reason among its errors. A message or a session launch that was in progress
+fails and is not repeated.
+
 To build a plugin or a new built-in provider step by step, follow
 [docs/recipes/new-protocol-implementation.md](docs/recipes/new-protocol-implementation.md).
 

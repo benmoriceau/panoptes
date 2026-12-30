@@ -34,13 +34,20 @@
 //!   takes to read the request, so a plugin that stops reading its stdin makes calls time out
 //!   and no more. A request that has not started to reach the plugin when its call times out or
 //!   is cancelled is never sent.
+//! * **A plugin that stops is started again**, with [`OnExit::Restart`], after a growing delay and
+//!   a limited number of times (see `supervisor.rs`). It has stopped when its process exits or
+//!   closes its stdout. Until it is back, its sessions are closed and calls fail at once with
+//!   [`CallError::Stopped`]. No call is ever repeated: a message or a launch that was under way
+//!   fails, and it is up to the user to try again. The new process must report the same
+//!   `agent_id`, and gets no capability that the first one did not have.
 //! * **Shutdown is `agent.shutdown`, then the end of stdin.** A plugin that has not exited
-//!   shortly after that is killed.
+//!   shortly after that is killed. Every process is reaped, however it ends.
 //! * **stderr is discarded**, so plugin logs cannot corrupt the TUI.
 //!
 //! Starting a plugin fails with a [`PluginHostError`]. Adapter calls fail with an
 //! [`AdapterError`]: [`AdapterError::Plugin`] carries the [`CallError`] (an [`RpcError`] when
-//! the plugin answered with an error, a [`TransportError`] when no usable answer arrived),
+//! the plugin answered with an error, a [`TransportError`] when no usable answer arrived, a
+//! [`PluginStopped`] when the plugin was not running),
 //! [`AdapterError::Send`] the [`SendError`] of a failed delivery, and
 //! [`AdapterError::StartSession`] / [`AdapterError::ResumeSession`] a failed launch.
 
@@ -50,21 +57,24 @@ mod lines;
 mod process;
 mod push_gate;
 mod rpc;
+mod supervisor;
 
 #[cfg(test)]
 mod fake_plugin;
 #[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
 mod tests;
 
 pub use discovery::{default_plugin_dir, discover_plugin_executables};
-pub use error::PluginHostError;
+pub use error::{PluginHostError, PluginStopped};
 pub use process::PluginCommand;
 pub use rpc::{CallError, RpcError, TransportError};
+pub use supervisor::OnExit;
 
 use crate::adapter::{
     AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, LaunchOptions, PollContext,
 };
-use crate::display_text::{clean_line_in_place, has_control_chars};
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
     StartSessionError, error_chain,
@@ -79,14 +89,16 @@ use panoptes_dash_protocol::{
     SessionSnapshot, SetModelParams, SetModelResult, SetTitleParams, SetTitleResult,
     StartSessionParams, StartSessionResult, methods,
 };
-use rpc::RpcClient;
+use process::PluginProcess;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::process::Child;
-use tokio::sync::{Mutex, mpsc};
-use tracing::debug;
+use supervisor::{Connection, RestartPolicy, Supervisor};
+use tokio::sync::{Mutex, mpsc, watch};
+use tokio::task::JoinHandle;
+use tracing::warn;
 
 /// How long the host waits for each kind of call.
 #[derive(Debug, Clone, Copy)]
@@ -116,13 +128,19 @@ impl Default for Timeouts {
     }
 }
 
-/// Wraps a spawned 3rd-party plugin process as a standard [`AgentAdapter`].
+/// Wraps a 3rd-party plugin as a standard [`AgentAdapter`].
+///
+/// The plugin's process is looked after by a task of its own, which also restarts it if
+/// [`OnExit::Restart`] was asked for. [`AgentAdapter::shutdown`] ends both; dropping the adapter
+/// kills the process.
 pub struct StdioPluginAdapter {
-    manifest: ProviderManifest,
-    rpc: RpcClient,
-    child: Mutex<Option<Child>>,
+    connection: Arc<Connection>,
     label: String,
     timeouts: Timeouts,
+    /// Tells the supervisor to shut the plugin down. Closed when the adapter is dropped.
+    stop: watch::Sender<bool>,
+    /// `None` once it has ended.
+    supervisor: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl StdioPluginAdapter {
@@ -132,8 +150,10 @@ impl StdioPluginAdapter {
         command: &str,
         registered: &AdapterRegistry,
         event_tx: mpsc::Sender<PluginNotification>,
+        on_exit: OnExit,
     ) -> Result<Self, PluginHostError> {
-        Self::spawn_command(PluginCommand::from_cli_arg(command), registered, event_tx).await
+        let command = PluginCommand::from_cli_arg(command);
+        Self::spawn_command(command, registered, event_tx, on_exit).await
     }
 
     /// Spawns a discovered plugin executable directly, without a shell, and performs
@@ -142,13 +162,15 @@ impl StdioPluginAdapter {
         path: &Path,
         registered: &AdapterRegistry,
         event_tx: mpsc::Sender<PluginNotification>,
+        on_exit: OnExit,
     ) -> Result<Self, PluginHostError> {
         let command = PluginCommand::Executable(path.to_path_buf());
-        Self::spawn_command(command, registered, event_tx).await
+        Self::spawn_command(command, registered, event_tx, on_exit).await
     }
 
     /// Spawns `command`, performs `agent.handshake`, and routes the plugin's notifications to
-    /// `event_tx`. The process is killed if the handshake fails or the adapter is dropped.
+    /// `event_tx`. The process is killed if the handshake fails or the adapter is dropped, and
+    /// `on_exit` says what happens when it stops by itself later on.
     ///
     /// A plugin whose manifest claims the `agent_id` of an adapter in `registered` is shut down
     /// and refused with [`PluginHostError::AgentIdTaken`], and none of its notifications are
@@ -157,8 +179,10 @@ impl StdioPluginAdapter {
         command: PluginCommand,
         registered: &AdapterRegistry,
         event_tx: mpsc::Sender<PluginNotification>,
+        on_exit: OnExit,
     ) -> Result<Self, PluginHostError> {
-        Self::start(command, registered, event_tx, Timeouts::default()).await
+        let timeouts = Timeouts::default();
+        Self::start(command, registered, event_tx, timeouts, on_exit.into()).await
     }
 
     async fn start(
@@ -166,50 +190,41 @@ impl StdioPluginAdapter {
         registered: &AdapterRegistry,
         event_tx: mpsc::Sender<PluginNotification>,
         timeouts: Timeouts,
+        restarts: RestartPolicy,
     ) -> Result<Self, PluginHostError> {
         let label = command.to_string();
-        let plugin = process::spawn(&command)?;
-        let mut rpc = RpcClient::start(plugin.stdin, plugin.stdout, event_tx, label.clone());
-        let child = Mutex::new(Some(plugin.child));
-
-        let raw = rpc
-            .call(methods::HANDSHAKE, None, timeouts.handshake)
-            .await
-            .map_err(|source| PluginHostError::Handshake {
+        let mut process = PluginProcess::spawn(&command, event_tx.clone())?;
+        let id_is_free = |manifest: &ProviderManifest| match registered.find(&manifest.agent_id) {
+            None => Ok(()),
+            Some(_) => Err(PluginHostError::AgentIdTaken {
                 plugin: label.clone(),
-                source,
-            })?;
-        let mut manifest: ProviderManifest =
-            serde_json::from_value(raw).map_err(|source| PluginHostError::InvalidManifest {
-                plugin: label.clone(),
-                source,
-            })?;
-        if has_control_chars(&manifest.agent_id) {
-            return Err(PluginHostError::InvalidAgentId { plugin: label });
-        }
-        clean_line_in_place(&mut manifest.display_name);
-        clean_line_in_place(&mut manifest.protocol_version);
+                agent_id: manifest.agent_id.clone(),
+            }),
+        };
+        let manifest = process.handshake(&timeouts, id_is_free).await?;
 
-        let agent_id = manifest.agent_id.clone();
-        let id_is_free = registered.find(&agent_id).is_none();
-        if id_is_free {
-            rpc.accept_pushes(agent_id.clone());
-        }
-        let adapter = Self {
-            manifest,
-            rpc,
-            child,
+        let supervisor = Supervisor::new(command, process, manifest, event_tx, timeouts);
+        let connection = supervisor.connection();
+        let (stop, stopping) = watch::channel(false);
+        let supervisor = tokio::spawn(supervisor.run(restarts, stopping));
+        Ok(Self {
+            connection,
             label,
             timeouts,
-        };
-        if !id_is_free {
-            adapter.shutdown().await;
-            return Err(PluginHostError::AgentIdTaken {
-                plugin: adapter.label,
-                agent_id,
-            });
-        }
-        Ok(adapter)
+            stop,
+            supervisor: Mutex::new(Some(supervisor)),
+        })
+    }
+
+    /// Calls the running process. Fails at once while there is none.
+    async fn call(
+        &self,
+        method: &str,
+        params: Option<serde_json::Value>,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, CallError> {
+        let rpc = self.connection.rpc()?;
+        rpc.call(method, params, timeout).await
     }
 
     fn decode<T: DeserializeOwned>(
@@ -232,7 +247,7 @@ impl StdioPluginAdapter {
 
     fn empty_conversation(&self, session_id: &str) -> SessionConversation {
         SessionConversation {
-            agent_id: self.manifest.agent_id.clone(),
+            agent_id: self.manifest().agent_id,
             session_id: session_id.to_string(),
             messages: Vec::new(),
         }
@@ -240,42 +255,42 @@ impl StdioPluginAdapter {
 
     fn unsupported(&self) -> AdapterError {
         SendError::Unsupported {
-            agent_id: self.manifest.agent_id.clone(),
+            agent_id: self.manifest().agent_id,
         }
         .into()
     }
 
     fn start_unsupported(&self) -> AdapterError {
         StartSessionError::Unsupported {
-            agent_id: self.manifest.agent_id.clone(),
+            agent_id: self.manifest().agent_id,
         }
         .into()
     }
 
     fn resume_unsupported(&self) -> AdapterError {
         ResumeSessionError::Unsupported {
-            agent_id: self.manifest.agent_id.clone(),
+            agent_id: self.manifest().agent_id,
         }
         .into()
     }
 
     fn restart_unsupported(&self) -> AdapterError {
         RestartSessionError::Unsupported {
-            agent_id: self.manifest.agent_id.clone(),
+            agent_id: self.manifest().agent_id,
         }
         .into()
     }
 
     fn model_unsupported(&self) -> AdapterError {
         SetModelError::Unsupported {
-            agent_id: self.manifest.agent_id.clone(),
+            agent_id: self.manifest().agent_id,
         }
         .into()
     }
 
     fn title_unsupported(&self) -> AdapterError {
         SetTitleError::Unsupported {
-            agent_id: self.manifest.agent_id.clone(),
+            agent_id: self.manifest().agent_id,
         }
         .into()
     }
@@ -284,11 +299,13 @@ impl StdioPluginAdapter {
 #[async_trait]
 impl AgentAdapter for StdioPluginAdapter {
     fn manifest(&self) -> ProviderManifest {
-        self.manifest.clone()
+        self.connection.manifest()
     }
 
     async fn poll_sessions(&self, ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>> {
-        if !self.manifest.supports_poll {
+        // First, so that a plugin that is not polled is reported too when it has stopped.
+        self.connection.ensure_running().map_err(CallError::from)?;
+        if !self.manifest().supports_poll {
             return Ok(Vec::new());
         }
         let params = Self::encode(
@@ -298,7 +315,6 @@ impl AgentAdapter for StdioPluginAdapter {
             },
         )?;
         let raw = self
-            .rpc
             .call(methods::LIST_SESSIONS, Some(params), self.timeouts.poll)
             .await?;
         let result: ListSessionsResult = self.decode(methods::LIST_SESSIONS, raw)?;
@@ -310,11 +326,10 @@ impl AgentAdapter for StdioPluginAdapter {
         _ctx: &PollContext,
         _sessions: &[SessionSnapshot],
     ) -> AdapterResult<Vec<SessionLink>> {
-        if !self.manifest.supports_poll {
+        if !self.manifest().supports_poll {
             return Ok(Vec::new());
         }
         let reply = self
-            .rpc
             .call(methods::LIST_LINKS, None, self.timeouts.poll)
             .await;
         match reply {
@@ -327,7 +342,7 @@ impl AgentAdapter for StdioPluginAdapter {
     }
 
     async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
-        if !self.manifest.supports_poll {
+        if !self.manifest().supports_poll {
             return Ok(self.empty_conversation(session_id));
         }
         let params = Self::encode(
@@ -337,7 +352,6 @@ impl AgentAdapter for StdioPluginAdapter {
             },
         )?;
         let reply = self
-            .rpc
             .call(
                 methods::GET_CONVERSATION,
                 Some(params),
@@ -365,7 +379,7 @@ impl AgentAdapter for StdioPluginAdapter {
         message: &SanitizedMessage,
         from: Option<&SessionEndpoint>,
     ) -> AdapterResult<SendMessageResult> {
-        if !self.manifest.supports_send_message {
+        if !self.manifest().supports_send_message {
             return Err(self.unsupported());
         }
         let params = Self::encode(
@@ -377,7 +391,6 @@ impl AgentAdapter for StdioPluginAdapter {
             },
         )?;
         let reply = match self
-            .rpc
             .call(methods::SEND_MESSAGE, Some(params), self.timeouts.send)
             .await
         {
@@ -398,12 +411,11 @@ impl AgentAdapter for StdioPluginAdapter {
         params: &StartSessionParams,
         _options: &LaunchOptions,
     ) -> AdapterResult<StartSessionResult> {
-        if !self.manifest.supports_start_session {
+        if !self.manifest().supports_start_session {
             return Err(self.start_unsupported());
         }
         let encoded = Self::encode(methods::START_SESSION, params)?;
         let reply = match self
-            .rpc
             .call(
                 methods::START_SESSION,
                 Some(encoded),
@@ -429,7 +441,7 @@ impl AgentAdapter for StdioPluginAdapter {
         model: Option<&str>,
         _options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
-        if !self.manifest.supports_resume_session {
+        if !self.manifest().supports_resume_session {
             return Err(self.resume_unsupported());
         }
         let params = Self::encode(
@@ -440,7 +452,6 @@ impl AgentAdapter for StdioPluginAdapter {
             },
         )?;
         let reply = match self
-            .rpc
             .call(
                 methods::RESUME_SESSION,
                 Some(params),
@@ -461,7 +472,7 @@ impl AgentAdapter for StdioPluginAdapter {
         model: Option<&str>,
         _options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
-        if !self.manifest.supports_restart_session {
+        if !self.manifest().supports_restart_session {
             return Err(self.restart_unsupported());
         }
         let params = Self::encode(
@@ -472,7 +483,6 @@ impl AgentAdapter for StdioPluginAdapter {
             },
         )?;
         let reply = match self
-            .rpc
             .call(
                 methods::RESTART_SESSION,
                 Some(params),
@@ -489,7 +499,6 @@ impl AgentAdapter for StdioPluginAdapter {
 
     async fn list_models(&self) -> AdapterResult<Vec<ModelOption>> {
         let reply = self
-            .rpc
             .call(methods::LIST_MODELS, None, self.timeouts.conversation)
             .await;
         match reply {
@@ -506,7 +515,7 @@ impl AgentAdapter for StdioPluginAdapter {
         session: &SessionSnapshot,
         model: &str,
     ) -> AdapterResult<SetModelResult> {
-        if !self.manifest.supports_model_selection {
+        if !self.manifest().supports_model_selection {
             return Err(self.model_unsupported());
         }
         let params = Self::encode(
@@ -517,7 +526,6 @@ impl AgentAdapter for StdioPluginAdapter {
             },
         )?;
         let reply = match self
-            .rpc
             .call(methods::SET_MODEL, Some(params), self.timeouts.send)
             .await
         {
@@ -533,7 +541,7 @@ impl AgentAdapter for StdioPluginAdapter {
         session: &SessionSnapshot,
         title: &str,
     ) -> AdapterResult<SetTitleResult> {
-        if !self.manifest.supports_set_title {
+        if !self.manifest().supports_set_title {
             return Err(self.title_unsupported());
         }
         let params = Self::encode(
@@ -544,7 +552,6 @@ impl AgentAdapter for StdioPluginAdapter {
             },
         )?;
         let reply = match self
-            .rpc
             .call(methods::SET_TITLE, Some(params), self.timeouts.send)
             .await
         {
@@ -556,21 +563,14 @@ impl AgentAdapter for StdioPluginAdapter {
     }
 
     async fn shutdown(&self) {
-        if let Err(err) = self.rpc.shutdown(self.timeouts.shutdown).await {
-            debug!(plugin = %self.label, error = %error_chain(&err), "shutdown not acknowledged");
+        self.stop.send_replace(true);
+        // Held while waiting, so that a second call does not return before the plugin has ended.
+        let mut supervisor = self.supervisor.lock().await;
+        if let Some(task) = supervisor.as_mut()
+            && let Err(err) = task.await
+        {
+            warn!(plugin = %self.label, error = %err, "the plugin's task failed");
         }
-        let Some(mut child) = self.child.lock().await.take() else {
-            return;
-        };
-        match tokio::time::timeout(self.timeouts.shutdown, child.wait()).await {
-            Ok(Ok(status)) => debug!(plugin = %self.label, %status, "plugin exited"),
-            Ok(Err(err)) => debug!(plugin = %self.label, error = %err, "cannot wait for plugin"),
-            Err(_) => {
-                if let Err(err) = child.kill().await {
-                    debug!(plugin = %self.label, error = %err, "cannot kill plugin");
-                }
-            }
-        }
-        self.rpc.disconnect();
+        *supervisor = None;
     }
 }

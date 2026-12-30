@@ -143,3 +143,29 @@ fn a_command_that_cannot_find_a_session_tells_which_provider_did_not_answer() {
             ),
         );
 }
+
+#[test]
+fn a_command_does_not_wait_for_a_plugin_that_stopped_to_be_restarted() {
+    let fixture = Fixture::empty();
+    let script = plugin::install(&fixture.home().join("crashing-agent"), &ok_reply());
+    plugin::crash_on(&script, "agent.list_sessions");
+
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with(format!(
+            "No sessions found, but the list is incomplete: no answer from {PLUGIN_AGENT}.\n"
+        )))
+        .stderr(
+            predicate::str::contains(format!(
+                "warning: {PLUGIN_AGENT}: plugin stopped before it answered `agent.list_sessions`\n"
+            ))
+            .and(predicate::str::contains("restarting").not()),
+        );
+
+    assert_eq!(plugin::handshakes(&script), 1);
+}

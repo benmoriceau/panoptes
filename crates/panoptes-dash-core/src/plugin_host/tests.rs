@@ -1,7 +1,10 @@
 //! Tests of [`StdioPluginAdapter`] against real plugin processes (POSIX `sh` scripts).
 
-use super::fake_plugin::{FakePlugin, received_methods, received_requests, saw_end_of_stdin};
+use super::fake_plugin::{
+    FakePlugin, received_methods, received_requests, saw_end_of_stdin, started_pids,
+};
 use super::*;
+use crate::provider_support::process::is_process_alive;
 use crate::test_support::FakeAdapter;
 use panoptes_dash_protocol::{PROTOCOL_VERSION, SessionStatus, error_codes};
 use serde_json::{Value, json};
@@ -9,19 +12,19 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 
 /// An installed fake plugin; the directory is deleted on drop.
-struct Installed {
+pub(super) struct Installed {
     _dir: TempDir,
-    path: PathBuf,
+    pub(super) path: PathBuf,
 }
 
-fn install(plugin: FakePlugin) -> Installed {
+pub(super) fn install(plugin: FakePlugin) -> Installed {
     let dir = TempDir::new().unwrap();
     let path = plugin.install(&dir.path().join("plugin"));
     Installed { _dir: dir, path }
 }
 
 /// Timeouts long enough for a loaded CI machine; no test here waits for one to expire.
-fn generous_timeouts() -> Timeouts {
+pub(super) fn generous_timeouts() -> Timeouts {
     Timeouts {
         handshake: Duration::from_secs(30),
         poll: Duration::from_secs(30),
@@ -51,13 +54,15 @@ async fn start_beside(
     mpsc::Receiver<PluginNotification>,
 ) {
     let (events, received) = mpsc::channel(16);
-    let adapter = StdioPluginAdapter::start(command, registered, events, generous_timeouts()).await;
+    let timeouts = generous_timeouts();
+    let restarts = OnExit::StayStopped.into();
+    let adapter = StdioPluginAdapter::start(command, registered, events, timeouts, restarts).await;
     (adapter, received)
 }
 
 /// Runs the script through `sh` rather than executing the new file itself: macOS checks every
 /// freshly written executable on first launch, which serializes parallel tests for seconds.
-fn via_sh(installed: &Installed) -> PluginCommand {
+pub(super) fn via_sh(installed: &Installed) -> PluginCommand {
     PluginCommand::Shell(format!("exec sh '{}'", installed.path.display()))
 }
 
@@ -74,7 +79,7 @@ fn error_reply(code: i64, message: &str) -> Value {
     json!({ "error": { "code": code, "message": message } })
 }
 
-fn session(id: &str) -> SessionSnapshot {
+pub(super) fn session(id: &str) -> SessionSnapshot {
     SessionSnapshot {
         session_id: id.into(),
         agent_id: "fake".into(),
@@ -95,7 +100,7 @@ fn session(id: &str) -> SessionSnapshot {
     }
 }
 
-fn session_json(id: &str, status: &str) -> Value {
+pub(super) fn session_json(id: &str, status: &str) -> Value {
     json!({
         "session_id": id,
         "agent_id": "fake",
@@ -106,7 +111,7 @@ fn session_json(id: &str, status: &str) -> Value {
     })
 }
 
-fn push_only_manifest() -> Value {
+pub(super) fn push_only_manifest() -> Value {
     json!({
         "agent_id": "push-only",
         "display_name": "Push Only",
@@ -132,7 +137,7 @@ fn rpc_error(err: &AdapterError) -> &RpcError {
 }
 
 /// `text` as the engine hands it over: already sanitized.
-fn msg(text: &str) -> SanitizedMessage {
+pub(super) fn msg(text: &str) -> SanitizedMessage {
     crate::terminal::sanitize_message(text).unwrap()
 }
 
@@ -185,8 +190,9 @@ async fn spawn_executable_fails_for_a_missing_file() {
     let dir = TempDir::new().unwrap();
     let (events, _) = mpsc::channel(16);
     let missing = dir.path().join("missing");
+    let registered = AdapterRegistry::new();
     let result =
-        StdioPluginAdapter::spawn_executable(&missing, &AdapterRegistry::new(), events).await;
+        StdioPluginAdapter::spawn_executable(&missing, &registered, events, OnExit::Restart).await;
     let err = result.err().expect("missing executable must fail");
     let PluginHostError::Spawn { source, .. } = &err else {
         panic!("expected a spawn error, got {err:?}");
@@ -198,7 +204,8 @@ async fn spawn_executable_fails_for_a_missing_file() {
 async fn spawn_fails_when_the_plugin_exits_before_the_handshake() {
     let (events, _) = mpsc::channel(16);
     let command = "sh -c 'read line; exit 0'";
-    let result = StdioPluginAdapter::spawn(command, &AdapterRegistry::new(), events).await;
+    let registered = AdapterRegistry::new();
+    let result = StdioPluginAdapter::spawn(command, &registered, events, OnExit::Restart).await;
     let err = result.err().expect("early exit must fail");
     assert!(matches!(
         err,
@@ -678,9 +685,28 @@ async fn shutdown_sends_agent_shutdown() {
 
 #[tokio::test]
 async fn shutdown_reaps_the_plugin_process() {
-    let (adapter, _plugin) = spawn_plugin(FakePlugin::capable("fake")).await;
+    let (adapter, plugin) = spawn_plugin(FakePlugin::capable("fake")).await;
     adapter.shutdown().await;
-    assert!(adapter.child.lock().await.is_none());
+    assert_all_reaped(&plugin, 1);
+}
+
+/// Asserts that the plugin was started `times` times, and that every process is gone. One that
+/// was not waited for would still count as alive.
+#[track_caller]
+pub(super) fn assert_all_reaped(plugin: &Installed, times: usize) {
+    let pids = started_pids(&plugin.path);
+    assert_eq!(pids.len(), times, "{pids:?}");
+    for pid in pids {
+        assert!(!is_process_alive(pid), "{pid} was not reaped");
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_that_fails_its_handshake_is_reaped() {
+    let installed = install(FakePlugin::new(json!({ "bad": 1 })));
+    let (result, _) = start(via_sh(&installed)).await;
+    assert!(result.is_err());
+    assert_all_reaped(&installed, 1);
 }
 
 #[tokio::test]
@@ -705,10 +731,12 @@ async fn a_plugin_that_stops_reading_cannot_block_calls_or_shutdown() {
         ..generous_timeouts()
     };
     let registered = AdapterRegistry::new();
-    let adapter = StdioPluginAdapter::start(via_sh(&installed), &registered, events, timeouts)
+    let restarts = OnExit::StayStopped.into();
+    let command = via_sh(&installed);
+    let adapter = StdioPluginAdapter::start(command, &registered, events, timeouts, restarts)
         .await
         .unwrap();
-    let pid = adapter.child.lock().await.as_ref().unwrap().id().unwrap();
+    let rpc = adapter.connection.rpc().unwrap();
 
     // Each message is 64,000 bytes: together they overflow any stdin pipe.
     let long = msg(&"\u{1f980}".repeat(crate::terminal::MAX_MESSAGE_CHARS));
@@ -724,14 +752,13 @@ async fn a_plugin_that_stops_reading_cannot_block_calls_or_shutdown() {
             );
         }
         adapter.shutdown().await;
-        while !adapter.rpc.has_ended() {
+        while !rpc.has_ended() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     });
     used.await.expect("a stuck plugin must not block the host");
 
-    assert!(adapter.child.lock().await.is_none());
-    assert!(!crate::provider_support::process::is_process_alive(pid));
+    assert_all_reaped(&installed, 1);
 }
 
 fn start_error(err: &AdapterError) -> &crate::error::StartSessionError {

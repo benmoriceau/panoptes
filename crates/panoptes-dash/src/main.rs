@@ -18,6 +18,7 @@ use bootstrap::async_runtime::AsyncRuntime;
 use bootstrap::logging::{self, LogSink};
 use clap::Parser;
 use cli::{Cli, Command};
+use panoptes_dash_core::plugin_host::OnExit;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -54,7 +55,13 @@ async fn run() -> anyhow::Result<ExitCode> {
         return commands::summary::run(args).map(|()| ExitCode::SUCCESS);
     }
 
-    let mut runtime = Runtime::start(&global).await;
+    // A command needs one answer from each plugin, and ends before a restart would help.
+    let on_plugin_exit = if dashboard {
+        OnExit::Restart
+    } else {
+        OnExit::StayStopped
+    };
+    let mut runtime = Runtime::start(&global, on_plugin_exit).await;
     if dashboard {
         // The TUI shows (and logs) its startup warnings; stderr is not visible behind it.
         runtime.warnings.extend(log_warnings);

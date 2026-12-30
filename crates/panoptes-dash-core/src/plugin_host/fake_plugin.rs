@@ -1,8 +1,8 @@
 //! Test-only plugins: POSIX `sh` scripts that answer JSON-RPC requests with canned replies.
 //!
 //! The scripts need nothing but `/bin/sh` and its `printf` builtin. Each one appends every
-//! request it receives to `<script>.requests`, so tests can check what the host sent, and
-//! creates `<script>.eof` when its stdin ends.
+//! request it receives to `<script>.requests`, so tests can check what the host sent, adds its
+//! PID to `<script>.pids` when it starts, and creates `<script>.eof` when its stdin ends.
 
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -22,6 +22,12 @@ enum Then {
     Exit,
     /// Stay alive, with stdin open, without ever reading it again.
     StopReading,
+    /// Exit with status 3.
+    Crash,
+    /// Exit with status 3, leaving a process behind that holds stdout open for a while.
+    CrashHoldingStdout,
+    /// Close stdout and stay alive.
+    CloseStdout,
 }
 
 impl Rule {
@@ -76,7 +82,10 @@ impl FakePlugin {
             "supports_push": true,
             "supports_send_message": true,
             "supports_start_session": true,
-            "supports_resume_session": true
+            "supports_resume_session": true,
+            "supports_restart_session": true,
+            "supports_model_selection": true,
+            "supports_set_title": true
         }))
     }
 
@@ -91,6 +100,42 @@ impl FakePlugin {
     pub(super) fn on_session(mut self, method: &str, session_id: &str, reply: Value) -> Self {
         let pattern = format!("*'\"method\":\"{method}\"'*'\"session_id\":\"{session_id}\"'*");
         self.rules.push(Rule::reply(pattern, &reply));
+        self
+    }
+
+    /// Exits with status 3 instead of answering `method`.
+    pub(super) fn crashes_on(self, method: &str) -> Self {
+        self.ends_on(method, Then::Crash)
+    }
+
+    /// Like [`Self::crashes_on`], with stdout held open by a process it leaves behind.
+    pub(super) fn crashes_holding_stdout_on(self, method: &str) -> Self {
+        self.ends_on(method, Then::CrashHoldingStdout)
+    }
+
+    /// Closes stdout instead of answering `method`, but never exits.
+    pub(super) fn closes_stdout_on(self, method: &str) -> Self {
+        self.ends_on(method, Then::CloseStdout)
+    }
+
+    fn ends_on(mut self, method: &str, then: Then) -> Self {
+        self.rules.push(Rule {
+            pattern: method_pattern(method),
+            lines: Vec::new(),
+            then,
+        });
+        self
+    }
+
+    /// Exits with status 3 right after the handshake.
+    pub(super) fn crashes_after_handshake(mut self) -> Self {
+        self.handshake.then = Then::Crash;
+        self
+    }
+
+    /// Reads `agent.handshake` without ever answering it.
+    pub(super) fn ignores_the_handshake(mut self) -> Self {
+        self.handshake.lines.clear();
         self
     }
 
@@ -127,6 +172,13 @@ impl FakePlugin {
         path.to_path_buf()
     }
 
+    /// Puts this plugin in the place of the one installed at `path`, for its next start. The
+    /// running one keeps its own copy of the script.
+    pub(super) fn replace(self, path: &Path) {
+        let new = self.install(&beside(path, ".new"));
+        std::fs::rename(new, path).unwrap();
+    }
+
     fn script(&self) -> String {
         let shutdown = Rule {
             then: self.on_shutdown,
@@ -141,6 +193,7 @@ impl FakePlugin {
         );
         let mut script = String::from(concat!(
             "#!/bin/sh\n",
+            "printf '%s\\n' \"$$\" >> \"$0.pids\"\n",
             "log=\"$0.requests\"\n",
             "while IFS= read -r line; do\n",
             "  printf '%s\\n' \"$line\" >> \"$log\"\n",
@@ -177,6 +230,9 @@ fn write_arm(script: &mut String, rule: &Rule) {
         Then::Exit => script.push_str("      exit 0\n"),
         // `exec`, so that killing the plugin also ends the sleep.
         Then::StopReading => script.push_str("      exec sleep 300\n"),
+        Then::Crash => script.push_str("      exit 3\n"),
+        Then::CrashHoldingStdout => script.push_str("      sleep 10 &\n      exit 3\n"),
+        Then::CloseStdout => script.push_str("      exec sleep 300 >&-\n"),
     }
     script.push_str("      ;;\n");
 }
@@ -190,6 +246,15 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 /// Whether a plugin installed at `path` has read its stdin to the end.
 pub(super) fn saw_end_of_stdin(path: &Path) -> bool {
     beside(path, ".eof").exists()
+}
+
+/// The PIDs of the processes started from the plugin at `path` so far, oldest first.
+pub(super) fn started_pids(path: &Path) -> Vec<u32> {
+    std::fs::read_to_string(beside(path, ".pids"))
+        .unwrap_or_default()
+        .lines()
+        .map(|pid| pid.parse().unwrap())
+        .collect()
 }
 
 /// The requests a plugin installed at `path` has received so far, as JSON values.
