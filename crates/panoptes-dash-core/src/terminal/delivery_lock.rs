@@ -21,7 +21,8 @@
 //! second. Platforms without `flock` do not lock either.
 
 use crate::error::SendError;
-use std::fs::{self, File, OpenOptions};
+use crate::private_files;
+use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -103,12 +104,11 @@ impl DeliveryLocks {
     /// Opens the lock file of `terminal`, creating it and its directory if needed.
     fn open(&self, terminal: &str) -> io::Result<File> {
         let dir = self.dir.as_deref().ok_or(io::ErrorKind::NotFound)?;
-        fs::create_dir_all(dir)?;
-        let mut options = OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(dir.join(lock_file_name(terminal)))
+        private_files::create_dir_all(dir)?;
+        private_files::write_options()
+            .create(true)
+            .truncate(false)
+            .open(dir.join(lock_file_name(terminal)))
     }
 }
 
@@ -184,6 +184,7 @@ fn lock_file_name(terminal: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::test_support::mode_of;
     use rstest::rstest;
     use std::io::{BufRead, BufReader, Read};
     use std::path::Path;
@@ -300,7 +301,7 @@ mod tests {
     fn delivery_goes_on_without_a_lock_when_there_is_no_place_for_it() {
         let dir = TempDir::new().unwrap();
         let file = dir.path().join("file");
-        fs::write(&file, "").unwrap();
+        std::fs::write(&file, "").unwrap();
         for locks in [
             DeliveryLocks::in_dir(file.join("locks")),
             DeliveryLocks {
@@ -314,13 +315,12 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_file_is_private_and_stays() {
-        use std::os::unix::fs::PermissionsExt;
+    fn the_lock_file_and_its_directory_are_private_and_stay() {
         let dir = TempDir::new().unwrap();
         drop(locks(&dir, 0).acquire(TTY).unwrap());
-        let file = dir.path().join("locks/%2Fdev%2Fttys005.lock");
-        let mode = fs::metadata(file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let locks = dir.path().join("locks");
+        assert_eq!(mode_of(&locks), 0o700);
+        assert_eq!(mode_of(&locks.join("%2Fdev%2Fttys005.lock")), 0o600);
     }
 
     #[rstest]

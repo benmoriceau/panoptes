@@ -292,6 +292,10 @@ saved over.
 Empty lock files in `locks/`, in the per-user state directory that also holds the
 [log file](#logging), keep messages sent at the same moment apart. They can stay there.
 
+On macOS and Linux only your user can open the files and directories Panoptes creates. A state
+file from an older Panoptes gets these permissions at its next save. A directory that already
+exists keeps its own.
+
 ### Logging
 
 | Mode | Destination | Default level |

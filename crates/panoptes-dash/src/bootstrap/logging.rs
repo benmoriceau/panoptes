@@ -8,7 +8,8 @@
 //!   for stderr.
 
 use super::paths;
-use std::fs::{File, OpenOptions};
+use panoptes_dash_core::private_files;
+use std::fs::File;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -121,20 +122,16 @@ fn build_filter(sink: &LogSink, directives: Option<&str>, warnings: &mut Vec<Str
     })
 }
 
-/// Opens `path` for appending, creating it (and its parent directories) readable by the current
-/// user only: log lines can quote session titles and paths.
+/// Opens `path` for appending, creating it (and its parent directories) for the current user
+/// only: log lines can quote session titles and paths.
 fn open_log_file(path: &Path) -> io::Result<File> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
+        private_files::create_dir_all(parent)?;
     }
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
+    private_files::write_options()
+        .create(true)
+        .append(true)
+        .open(path)
 }
 
 #[cfg(test)]
@@ -221,13 +218,15 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn log_file_is_private_to_the_user() {
+    fn log_file_and_its_new_directories_are_private_to_the_user() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("panoptes.log");
+        let path = dir.path().join("state/panoptes/panoptes.log");
         open_log_file(&path).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_of(&path), 0o600);
+        assert_eq!(mode_of(&dir.path().join("state/panoptes")), 0o700);
+        assert_eq!(mode_of(&dir.path().join("state")), 0o700);
     }
 
     #[test]

@@ -12,12 +12,15 @@
 //!
 //! Loading changes nothing on disk. Commands that only read a store leave a damaged file where
 //! the user can repair it, and any number of processes can load it at the same time.
+//!
+//! What a save writes, the backup included, is readable by the user only ([`private_files`]).
 
 use crate::clock::now_ms;
+use crate::private_files;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
-use std::fs::{self, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -284,14 +287,13 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], supported_version: u32) -> Result<T
 /// after the rename cannot leave a truncated state file.
 fn write_temp(path: &Path, bytes: &[u8]) -> Result<PathBuf, StateFileError> {
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(|source| StateFileError::CreateDir {
+        private_files::create_dir_all(dir).map_err(|source| StateFileError::CreateDir {
             path: dir.to_path_buf(),
             source,
         })?;
     }
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_file_name(format!(".panoptes-{}-{seq}.tmp", std::process::id()));
-    let written = fs::File::create(&temp).and_then(|mut file| {
+    let (temp, created) = create_temp(path);
+    let written = created.and_then(|mut file| {
         file.write_all(bytes)?;
         file.sync_all()
     });
@@ -300,6 +302,20 @@ fn write_temp(path: &Path, bytes: &[u8]) -> Result<PathBuf, StateFileError> {
         Err(source) => {
             let _ = fs::remove_file(&temp);
             Err(StateFileError::WriteTemp { path: temp, source })
+        }
+    }
+}
+
+/// Creates a file next to `path` under a name that is not taken. A file left behind by a process
+/// that crashed is not reused, because it can have other permissions.
+fn create_temp(path: &Path) -> (PathBuf, io::Result<File>) {
+    loop {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(".panoptes-{}-{seq}.tmp", std::process::id()));
+        let created = private_files::write_options().create_new(true).open(&temp);
+        match created {
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            created => return (temp, created),
         }
     }
 }
@@ -320,6 +336,12 @@ fn replace(path: &Path, temp: &Path, on_save: &mut OnSave) -> Result<(), StateFi
 /// moved it) leaves nothing to keep.
 fn move_aside(path: &Path, stamp_ms: u64) -> Result<(), StateFileError> {
     let backup = reserve_backup(path, stamp_ms)?;
+    // The rename keeps the file's mode. A save does not fail because that cannot be changed.
+    if let Err(err) = File::open(path).and_then(|file| private_files::restrict(&file))
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %err, "cannot make a damaged state file private");
+    }
     match fs::rename(path, &backup) {
         Ok(()) => {
             tracing::warn!(
@@ -351,8 +373,7 @@ fn reserve_backup(path: &Path, stamp_ms: u64) -> Result<PathBuf, StateFileError>
     let mut attempt = 1;
     loop {
         let backup = backup_path(path, stamp_ms, attempt);
-        match OpenOptions::new()
-            .write(true)
+        match private_files::write_options()
             .create_new(true)
             .open(&backup)
         {
@@ -401,6 +422,8 @@ fn display_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::test_support::{mode_of, set_mode};
     use rstest::rstest;
     use tempfile::TempDir;
 
@@ -559,13 +582,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_unreadable_file_is_left_untouched_and_saves_are_refused() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let dir = TempDir::new().unwrap();
         let file = StateFile::new(dir.path().join("state.json"));
         fs::write(file.path(), r#"{"names": ["kept"]}"#).unwrap();
-        let set_mode = |mode| fs::set_permissions(file.path(), fs::Permissions::from_mode(mode));
-        set_mode(0o000).unwrap();
+        set_mode(file.path(), 0o000);
         if fs::read(file.path()).is_ok() {
             eprintln!("skipped: running as root, which can read every file");
             return;
@@ -577,7 +597,7 @@ mod tests {
         assert!(matches!(err, StateFileError::NeverRead { .. }), "{err:?}");
 
         // Nor once it is readable: the caller still never saw what is in it.
-        set_mode(0o600).unwrap();
+        set_mode(file.path(), 0o600);
         file.clone().save(&names(&["new"])).unwrap_err();
         assert_eq!(
             files_in(&dir),
@@ -590,6 +610,51 @@ mod tests {
         // Loading it again lifts the refusal.
         load(&file).unwrap();
         file.save(&names(&["new"])).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_creates_private_files_and_directories() {
+        let dir = TempDir::new().unwrap();
+        let new_dir = dir.path().join("config");
+        let file = StateFile::new(new_dir.join("panoptes").join("state.json"));
+        file.save(&names(&["a"])).unwrap();
+        assert_eq!(mode_of(file.path()), 0o600);
+        assert_eq!(mode_of(file.path().parent().unwrap()), 0o700);
+        assert_eq!(mode_of(&new_dir), 0o700);
+
+        // Not only once it is renamed: the content is in the temporary file before that.
+        let temp = write_temp(file.path(), b"{}").unwrap();
+        assert_eq!(mode_of(&temp), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_makes_an_existing_file_private() {
+        let dir = TempDir::new().unwrap();
+        let file = StateFile::new(dir.path().join("state.json"));
+        fs::write(file.path(), r#"{"names": ["a"]}"#).unwrap();
+        set_mode(file.path(), 0o644);
+
+        load(&file).unwrap();
+        assert_eq!(mode_of(file.path()), 0o644, "loading changes nothing");
+        file.save(&names(&["b"])).unwrap();
+        assert_eq!(mode_of(file.path()), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_backup_of_a_damaged_file_is_private() {
+        let dir = TempDir::new().unwrap();
+        let file = StateFile::new(dir.path().join("state.json"));
+        fs::write(file.path(), "{damaged").unwrap();
+        set_mode(file.path(), 0o644);
+
+        let backup = announced_backup(&load(&file).unwrap_err());
+        file.save(&names(&["a"])).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "{damaged");
+        assert_eq!(mode_of(&backup), 0o600);
+        assert_eq!(mode_of(file.path()), 0o600);
     }
 
     #[test]

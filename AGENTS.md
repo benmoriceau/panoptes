@@ -100,6 +100,7 @@ the top of every module, which says what that module owns.
 | Status icons, token/cost/age formatting | `crates/panoptes-dash/src/format.rs` (shared by CLI and TUI) |
 | Measuring, truncating, wrapping text | `crates/panoptes-dash/src/text.rs` |
 | Loading and saving the JSON state files, keeping damaged ones | `crates/panoptes-dash-core/src/state_file.rs` |
+| Creating files and directories that only the user can open (use it for every one panoptes creates) | `crates/panoptes-dash-core/src/private_files.rs` |
 | Persisting the user's tab groups | `crates/panoptes-dash/src/tab_groups.rs` |
 | Anything in the dashboard UI | `crates/panoptes-dash/src/tui/` (see [TUI rules](#tui-rules)) |
 

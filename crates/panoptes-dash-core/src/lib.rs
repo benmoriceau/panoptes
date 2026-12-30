@@ -10,6 +10,7 @@ pub mod engine;
 pub mod error;
 pub mod peer_links;
 pub mod plugin_host;
+pub mod private_files;
 pub mod provider_support;
 pub mod state_file;
 pub mod terminal;

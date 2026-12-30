@@ -8,11 +8,12 @@
 //! The file is read and written through [`StateFile`], and guarded on Unix by an exclusive
 //! `flock` on `<path>.lock` so concurrent `panoptes send` processes never lose updates.
 
+use crate::private_files;
 use crate::state_file::{StateFile, StateFileError, modified_ms};
 use panoptes_dash_protocol::{LinkDirection, SessionEndpoint, SessionLink};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -271,7 +272,7 @@ impl PeerLinkStore {
             return Ok(());
         }
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| PeerLinkStoreError::Lock {
+            private_files::create_dir_all(parent).map_err(|source| PeerLinkStoreError::Lock {
                 path: parent.to_path_buf(),
                 source,
             })?;
@@ -337,15 +338,17 @@ impl Drop for LockGuard {
 #[cfg(unix)]
 fn acquire_lock(path: &Path) -> Result<LockGuard, PeerLinkStoreError> {
     let lock_path = path.with_extension("json.lock");
-    let file = OpenOptions::new()
+    let file = private_files::write_options()
         .create(true)
         .truncate(false)
-        .write(true)
         .open(&lock_path)
         .map_err(|source| PeerLinkStoreError::Lock {
             path: lock_path.clone(),
             source,
         })?;
+    // Whoever can open the file can hold the lock. Best effort: the file is empty, and not every
+    // file system has modes.
+    let _ = private_files::restrict(&file);
     rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(|err| {
         PeerLinkStoreError::Lock {
             path: lock_path,
@@ -365,6 +368,29 @@ mod tests {
     use super::*;
     use crate::test_support::endpoint;
     use tempfile::TempDir;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_links_file_its_lock_and_its_directory_are_private() {
+        use crate::test_support::{mode_of, set_mode};
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config").join("links.json");
+        let lock = path.with_extension("json.lock");
+        let record = || {
+            let (a, b) = (endpoint("ag", "a"), endpoint("ag", "b"));
+            PeerLinkStore::record_message_at(&path, &a, &b, None, 1).unwrap();
+        };
+        record();
+        assert_eq!(mode_of(path.parent().unwrap()), 0o700);
+        assert_eq!(mode_of(&path), 0o600);
+        assert_eq!(mode_of(&lock), 0o600);
+
+        // One created before panoptes chose the mode.
+        set_mode(&lock, 0o644);
+        record();
+        assert_eq!(mode_of(&lock), 0o600);
+    }
 
     #[test]
     fn round_trips_and_upgrades_to_bidirectional_cross_agent_link() {

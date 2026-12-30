@@ -11,6 +11,8 @@ use panoptes_dash_protocol::{
     SessionLink, SessionSnapshot, SessionStatus, StartSessionParams, StartSessionResult,
 };
 use std::collections::{BTreeMap, HashMap};
+#[cfg(unix)]
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -43,6 +45,20 @@ impl Clock for ManualClock {
     fn now_ms(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
     }
+}
+
+/// The permission bits of `path`.
+#[cfg(unix)]
+pub(crate) fn mode_of(path: &Path) -> u32 {
+    let permissions = std::fs::metadata(path).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::mode(&permissions) & 0o777
+}
+
+/// Sets the permission bits of `path`.
+#[cfg(unix)]
+pub(crate) fn set_mode(path: &Path, mode: u32) {
+    let permissions: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    std::fs::set_permissions(path, permissions).unwrap();
 }
 
 /// Builds an endpoint.
