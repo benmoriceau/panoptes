@@ -2,18 +2,23 @@
 //! show, which are those of each provider's last successful check.
 
 use super::display;
-use crate::adapter::AdapterRegistry;
+use crate::adapter::{AdapterRegistry, AgentAdapter};
 use crate::error::error_chain;
 use panoptes_dash_protocol::{ProviderQuota, QuotaWindow};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 
-/// How often remaining provider quotas are refreshed in the background.
+/// How often the quotas of each provider are refreshed in the background.
 const QUOTA_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
-/// How long one adapter's quota check may take before it is skipped for this cycle.
-const QUOTA_POLL_TIMEOUT: Duration = Duration::from_secs(12);
+/// How long [`check_all`] waits for the providers.
+const SINGLE_REFRESH_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// How many finished checks may wait for the engine; when full, the providers' tasks wait.
+pub(super) const CHECKS_CAPACITY: usize = 8;
 
 /// The age from which quotas should be shown as old: two checks in a row brought nothing new,
 /// counting the time a slow one may take.
@@ -82,63 +87,72 @@ fn usable_at(quota: &ProviderQuota, now: u64) -> Option<ProviderQuota> {
     (!nothing_left || !(session_reset || weekly_reset)).then_some(quota)
 }
 
-/// Checks every adapter once, concurrently, and returns the checks that succeeded. Failures and
-/// timeouts are logged at debug level, so missing tools never surface as dashboard errors.
-pub(super) async fn check_all(registry: &AdapterRegistry) -> Vec<QuotaCheck> {
-    let tasks: Vec<(String, _)> = registry
-        .adapters()
-        .iter()
-        .map(|adapter| {
-            let agent_id = adapter.manifest().agent_id;
-            let adapter = Arc::clone(adapter);
-            let task = tokio::spawn(async move {
-                tokio::time::timeout(QUOTA_POLL_TIMEOUT, adapter.poll_quota()).await
-            });
-            (agent_id, task)
-        })
-        .collect();
-
-    let mut checks = Vec::new();
-    for (provider, (agent_id, task)) in tasks.into_iter().enumerate() {
-        match task.await {
-            Ok(Ok(Ok(quotas))) => checks.push(QuotaCheck {
-                provider,
-                quotas: display::clean_quotas(quotas),
-            }),
-            Ok(Ok(Err(err))) => {
-                tracing::debug!(agent_id, error = %error_chain(&err), "quota check failed");
-            }
-            Ok(Err(_elapsed)) => tracing::debug!(agent_id, "quota check timed out"),
-            Err(err) => tracing::debug!(agent_id, error = %err, "quota check panicked"),
+/// Checks the provider of `adapter`. A failure or a panic is logged at debug level and gives
+/// `None`, so missing tools never surface as dashboard errors.
+async fn check(provider: usize, adapter: &Arc<dyn AgentAdapter>) -> Option<QuotaCheck> {
+    let agent_id = adapter.manifest().agent_id;
+    let adapter = Arc::clone(adapter);
+    // A task of its own confines a panic. Dropping the set aborts the task.
+    let mut task = JoinSet::new();
+    task.spawn(async move { adapter.poll_quota().await });
+    match task.join_next().await? {
+        Ok(Ok(quotas)) => Some(QuotaCheck {
+            provider,
+            quotas: display::clean_quotas(quotas),
+        }),
+        Ok(Err(err)) => {
+            tracing::debug!(agent_id, error = %error_chain(&err), "quota check failed");
+            None
         }
+        Err(err) => {
+            tracing::debug!(agent_id, error = %err, "quota check panicked");
+            None
+        }
+    }
+}
+
+/// Checks every provider once, concurrently, and returns the checks that succeeded within
+/// [`SINGLE_REFRESH_TIMEOUT`].
+pub(super) async fn check_all(registry: &AdapterRegistry) -> Vec<QuotaCheck> {
+    let deadline = Instant::now() + SINGLE_REFRESH_TIMEOUT;
+    let mut tasks = JoinSet::new();
+    for (provider, adapter) in registry.adapters().iter().cloned().enumerate() {
+        tasks.spawn(async move { check(provider, &adapter).await });
+    }
+    let mut checks = Vec::new();
+    while let Ok(Some(finished)) = timeout_at(deadline, tasks.join_next()).await {
+        checks.extend(finished.ok().flatten());
     }
     checks
 }
 
-/// Periodically refreshes provider quotas in the background without slowing session polls.
-pub(super) fn spawn_poller(
-    registry: AdapterRegistry,
-    mut shutdown_rx: watch::Receiver<bool>,
-    checks_tx: mpsc::Sender<Vec<QuotaCheck>>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(QUOTA_POLL_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                _ = ticker.tick() => {
-                    if checks_tx.send(check_all(&registry).await).await.is_err() {
-                        break;
-                    }
-                }
-                res = shutdown_rx.changed() => {
-                    if res.is_err() || *shutdown_rx.borrow() {
-                        break;
-                    }
+/// Checks every provider now and then every [`QUOTA_POLL_INTERVAL`], sending each successful
+/// check to `checks_tx` as soon as it is done. Dropping the returned set stops the checks.
+///
+/// Every provider is checked in a task of its own, one check after the other: a slow one delays
+/// only its own figures, and never has two checks running. There is no timeout, because it
+/// could not stop a check on the blocking pool; the commands that providers run have theirs.
+pub(super) fn spawn_pollers(
+    registry: &AdapterRegistry,
+    checks_tx: &mpsc::Sender<QuotaCheck>,
+) -> JoinSet<()> {
+    let mut pollers = JoinSet::new();
+    for (provider, adapter) in registry.adapters().iter().cloned().enumerate() {
+        let checks_tx = checks_tx.clone();
+        pollers.spawn(async move {
+            let mut ticker = tokio::time::interval(QUOTA_POLL_INTERVAL);
+            ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                if let Some(checked) = check(provider, &adapter).await
+                    && checks_tx.send(checked).await.is_err()
+                {
+                    break;
                 }
             }
-        }
-    })
+        });
+    }
+    pollers
 }
 
 #[cfg(test)]
@@ -149,8 +163,10 @@ mod tests {
     use crate::test_support::{FakeAdapter, lock};
     use panoptes_dash_protocol::DashboardState;
     use rstest::rstest;
+    use std::sync::atomic::Ordering;
+    use tokio::sync::watch;
     use tokio::task::JoinHandle;
-    use tokio::time::{Instant, sleep_until};
+    use tokio::time::sleep_until;
 
     fn quota(agent_id: &str, remaining_percent: f64) -> ProviderQuota {
         ProviderQuota {
@@ -226,14 +242,86 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_check_that_times_out_keeps_the_last_quotas() {
+    async fn a_slow_provider_does_not_hold_the_others_back() {
+        let (slow, fast) = (adapter("slow"), adapter("fast"));
+        *lock(&slow.quota_delay) = Some(Duration::from_secs(11));
+        let dashboard = Dashboard::run(engine_with(&[&slow, &fast]));
+
+        assert_eq!(dashboard.shown_at(100).await, ["fast"]);
+        // In registration order, whichever answered first.
+        assert_eq!(dashboard.shown_at(11_100).await, ["slow", "fast"]);
+        assert_eq!(dashboard.shown_at(31_000).await, ["slow", "fast"]);
+        dashboard.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_never_has_two_checks_running() {
+        let (slow, fast) = (adapter("slow"), adapter("fast"));
+        *lock(&slow.quota_delay) = Some(Duration::from_secs(70));
+        let dashboard = Dashboard::run(engine_with(&[&slow, &fast]));
+
+        assert_eq!(dashboard.shown_at(69_000).await, ["fast"]);
+        assert_eq!(slow.quota_polls.started(), 1);
+        // The answer is used, however late it comes.
+        assert_eq!(dashboard.shown_at(71_000).await, ["slow", "fast"]);
+
+        dashboard.shown_at(100_000).await;
+        assert_eq!(slow.quota_polls.started(), 2);
+        assert_eq!(slow.quota_polls.most_running(), 1);
+        assert_eq!(fast.quota_polls.started(), 4);
+        dashboard.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicked_check_keeps_the_last_quotas_and_the_next_one_still_runs() {
+        let flaky = adapter("flaky");
+        let dashboard = Dashboard::run(engine_with(&[&flaky]));
+        assert_eq!(dashboard.shown_at(1_000).await, ["flaky"]);
+
+        flaky.quota_panics.store(true, Ordering::SeqCst);
+        assert_eq!(dashboard.shown_at(31_000).await, ["flaky"]);
+        assert!(!flaky.quota_panics.load(Ordering::SeqCst));
+
+        flaky.set_quotas(Vec::new());
+        assert!(dashboard.shown_at(61_000).await.is_empty());
+        dashboard.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_does_not_wait_for_a_running_check() {
+        let slow = adapter("slow");
+        *lock(&slow.quota_delay) = Some(Duration::from_secs(3_600));
+        let dashboard = Dashboard::run(engine_with(&[&slow]));
+        dashboard.shown_at(1_500).await;
+
+        let asked = Instant::now();
+        dashboard.stop().await;
+        assert_eq!(asked.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_that_hangs_keeps_the_last_quotas() {
         let slow = adapter("slow");
         let dashboard = Dashboard::run(engine_with(&[&slow]));
         assert_eq!(dashboard.shown_at(1_000).await, ["slow"]);
 
-        *lock(&slow.quota_delay) = Some(Duration::from_secs(600));
-        assert_eq!(dashboard.shown_at(50_000).await, ["slow"]);
+        *lock(&slow.quota_delay) = Some(Duration::from_secs(3_600));
+        assert_eq!(dashboard.shown_at(100_000).await, ["slow"]);
+        assert_eq!(slow.quota_polls.started(), 2);
         dashboard.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_single_refresh_gives_up_on_a_provider_that_hangs() {
+        let (slow, fast) = (adapter("slow"), adapter("fast"));
+        *lock(&slow.quota_delay) = Some(Duration::from_secs(3_600));
+        let started = Instant::now();
+
+        let state = engine_with(&[&slow, &fast]).refresh_quotas_once().await;
+
+        assert_eq!(started.elapsed(), SINGLE_REFRESH_TIMEOUT);
+        assert_eq!(state.quotas.len(), 1);
+        assert_eq!(state.quotas[0].agent_id, "fast");
     }
 
     #[tokio::test(start_paused = true)]

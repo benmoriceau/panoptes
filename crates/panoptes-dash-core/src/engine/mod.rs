@@ -40,7 +40,7 @@ use panoptes_dash_protocol::{
     DashboardState, PluginNotification, SessionEndpoint, SessionLink, StatusCounts,
 };
 use poll::AdapterPolls;
-use quotas::{QuotaBoard, QuotaCheck};
+use quotas::QuotaBoard;
 use send::SendTargets;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -227,16 +227,10 @@ impl DashboardEngine {
     /// Polls every adapter for remaining account quotas once and publishes the updated state,
     /// whatever [`Self::with_quota_polling`] says about the background refresh.
     pub async fn refresh_quotas_once(&mut self) -> DashboardState {
-        let checks = quotas::check_all(&self.registry).await;
-        self.record_quotas(checks);
-        self.publish()
-    }
-
-    fn record_quotas(&mut self, checks: Vec<QuotaCheck>) {
-        let now = now_ms();
-        for check in checks {
-            self.quotas.record(check, now);
+        for check in quotas::check_all(&self.registry).await {
+            self.quotas.record(check, now_ms());
         }
+        self.publish()
     }
 
     /// Runs the engine loop until `shutdown_rx` turns `true` or closes, then shuts every
@@ -245,11 +239,12 @@ impl DashboardEngine {
     /// Everything that arrives (poll results, pushes, dismissals, quotas) is an event of its
     /// own here, so nothing waits for a slow adapter.
     pub async fn run(mut self, mut shutdown_rx: watch::Receiver<bool>) {
-        let (quota_tx, mut quota_rx) = mpsc::channel::<Vec<QuotaCheck>>(2);
-        // With polling off, `quota_tx` is dropped here and the `quota_rx` branch never fires.
-        let quota_task = self
+        let (quota_tx, mut quota_rx) = mpsc::channel(quotas::CHECKS_CAPACITY);
+        let quota_pollers = self
             .quota_polling
-            .then(|| quotas::spawn_poller(self.registry.clone(), shutdown_rx.clone(), quota_tx));
+            .then(|| quotas::spawn_pollers(&self.registry, &quota_tx));
+        // The pollers hold the only senders left: with polling off, `quota_rx` stays silent.
+        drop(quota_tx);
 
         // The first tick is immediate.
         let mut ticker = tokio::time::interval(self.interval);
@@ -265,8 +260,8 @@ impl DashboardEngine {
                     self.apply_polled(polled).await;
                     self.publish();
                 }
-                Some(checks) = quota_rx.recv() => {
-                    self.record_quotas(checks);
+                Some(check) = quota_rx.recv() => {
+                    self.quotas.record(check, now_ms());
                     self.publish();
                 }
                 Some(notification) = self.ingest_rx.recv() => {
@@ -287,9 +282,8 @@ impl DashboardEngine {
             }
         }
 
-        if let Some(task) = quota_task {
-            task.abort();
-        }
+        // Gives up on the checks and polls that are still running.
+        drop(quota_pollers);
         drop(self.polls);
         // Refuse further notifications first: a plugin waiting for room in the queue is
         // released, so it can still answer `agent.shutdown`.
