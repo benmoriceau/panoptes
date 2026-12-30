@@ -119,6 +119,9 @@ impl Widget for DashboardScreen<'_> {
         });
         Footer {
             hints: &footer_hints,
+            quotas: &state.quotas,
+            quotas_updated_at_ms: state.quotas_updated_at_ms,
+            clock,
             notice: app.notice.as_ref(),
             errors: &state.errors,
             startup_warnings: &app.info.startup_warnings,
@@ -800,6 +803,53 @@ mod tests {
                 "• 2febb52f: working — Register worker session with control plane",
                 "• bca9c5e6: working — Register with panoptes control plane",
                 "• Idle: none",
+            ],
+        );
+    }
+
+    #[test]
+    fn footer_renders_remaining_quotas_alongside_shortcuts_when_available() {
+        use panoptes_dash_protocol::{ProviderQuota, QuotaWindow};
+
+        let mut state = sample_dashboard();
+        state.quotas_updated_at_ms = Some(FIXED_NOW_MS);
+        state.quotas = vec![
+            ProviderQuota {
+                agent_id: "claude-code".into(),
+                label: "Claude".into(),
+                session: Some(QuotaWindow {
+                    remaining_percent: 91.0,
+                    resets_at_ms: None,
+                }),
+                weekly: Some(QuotaWindow {
+                    remaining_percent: 74.0,
+                    resets_at_ms: None,
+                }),
+            },
+            ProviderQuota {
+                agent_id: "antigravity".into(),
+                label: "Antigravity (Gemini)".into(),
+                session: Some(QuotaWindow {
+                    remaining_percent: 99.0,
+                    resets_at_ms: None,
+                }),
+                weekly: Some(QuotaWindow {
+                    remaining_percent: 95.0,
+                    resets_at_ms: None,
+                }),
+            },
+        ];
+        let mut app = app_with(state, TabGroupStore::new_in_memory());
+        let rendered = render_screen(&mut app, 120, 32);
+        assert_contains_all(
+            &rendered,
+            &[
+                "Quota",
+                "Claude: Session █████ 91% · Weekly ████░ 74%",
+                "Antigravity (Gemini): Session █████ 99% · Weekly █████ 95%",
+                "Updated 22:15:00",
+                "q: Quit",
+                "hjkl: Move",
             ],
         );
     }

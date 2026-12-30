@@ -30,8 +30,9 @@ use panoptes_dash_core::terminal::{
     CommandRunner, LaunchCommand, SanitizedMessage, SystemRunner, sanitize_message,
 };
 use panoptes_dash_protocol::{
-    ModelOption, RestartSessionResult, ResumeSessionResult, SendMessageResult, SessionConversation,
-    SessionLink, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
+    ModelOption, ProviderQuota, RestartSessionResult, ResumeSessionResult, SendMessageResult,
+    SessionConversation, SessionLink, SessionSnapshot, SetModelResult, StartSessionParams,
+    StartSessionResult,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -104,6 +105,17 @@ impl ClaudeState {
     /// The current time, in ms since the Unix epoch.
     pub fn now_ms(&self) -> u64 {
         self.env.clock.now_ms()
+    }
+
+    /// Fetches remaining session and weekly quotas when `claude` is installed and credentials
+    /// are available.
+    pub fn poll_quota(&self) -> Vec<ProviderQuota> {
+        super::quota::poll_quota(
+            &self.claude_dir,
+            self.env.runner.as_ref(),
+            self.now_ms(),
+            super::quota::claude_binary_available(),
+        )
     }
 
     pub fn sessions_dir(&self) -> PathBuf {

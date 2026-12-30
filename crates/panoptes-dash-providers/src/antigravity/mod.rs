@@ -23,6 +23,7 @@ mod annotations;
 mod conversation;
 mod discovery;
 mod peers;
+mod quota;
 mod resume;
 mod send;
 mod snapshot;
@@ -44,9 +45,9 @@ use panoptes_dash_core::error::{
 use panoptes_dash_core::provider_support::run_blocking;
 use panoptes_dash_core::terminal::SanitizedMessage;
 use panoptes_dash_protocol::{
-    ModelOption, PROTOCOL_VERSION, ProviderManifest, RestartSessionResult, ResumeSessionResult,
-    SendMessageResult, SessionConversation, SessionLink, SessionSnapshot, SetModelResult,
-    StartSessionParams, StartSessionResult,
+    ModelOption, PROTOCOL_VERSION, ProviderManifest, ProviderQuota, RestartSessionResult,
+    ResumeSessionResult, SendMessageResult, SessionConversation, SessionLink, SessionSnapshot,
+    SetModelResult, StartSessionParams, StartSessionResult,
 };
 use state::{AntigravityEnv, AntigravityState};
 use std::path::PathBuf;
@@ -122,6 +123,14 @@ impl AgentAdapter for AntigravityAdapter {
         let sessions = sessions.to_vec();
         run_blocking(AGENT_DISPLAY_NAME, "link poll", move || {
             Ok(state.poll_links(&sessions))
+        })
+        .await
+    }
+
+    async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
+        let state = Arc::clone(&self.state);
+        run_blocking(AGENT_DISPLAY_NAME, "quota poll", move || {
+            Ok(state.poll_quota())
         })
         .await
     }
