@@ -11,11 +11,21 @@ use std::io::Write;
 
 /// Dispatches `panoptes title set|get|clear`.
 pub async fn run(runtime: Runtime, args: &TitleArgs) -> Result<()> {
+    print_warnings(&runtime.warnings);
     match &args.command {
         TitleCommand::Set(set) => run_set(runtime, set).await,
         TitleCommand::Get(get) => run_get(runtime, get).await,
         TitleCommand::Clear(clear) => run_clear(runtime, clear).await,
     }
+}
+
+/// The stored titles. Warns when they cannot be read.
+fn load_titles() -> SessionTitleStore {
+    let (store, warning) = SessionTitleStore::load_default();
+    if let Some(warning) = warning {
+        print_warnings(&[warning.to_string()]);
+    }
+    store
 }
 
 async fn run_set(mut runtime: Runtime, args: &TitleSetArgs) -> Result<()> {
@@ -49,17 +59,13 @@ async fn run_set(mut runtime: Runtime, args: &TitleSetArgs) -> Result<()> {
         }
     };
 
-    let (mut store, warning) = SessionTitleStore::load_default();
-    if let Some(err) = warning {
-        runtime.warnings.push(err.to_string());
-    }
+    let mut store = load_titles();
     store.set(&endpoint, &clean_title)?;
     store.save()?;
 
     if args.json {
         write_stdout(|w| write_json(w, &result))
     } else {
-        print_warnings(&runtime.warnings);
         write_stdout(|w| {
             writeln!(
                 w,
@@ -72,10 +78,7 @@ async fn run_set(mut runtime: Runtime, args: &TitleSetArgs) -> Result<()> {
 
 async fn run_get(mut runtime: Runtime, args: &TitleGetArgs) -> Result<()> {
     let mut state = poll_sessions(&mut runtime.engine).await;
-    let (store, warning) = SessionTitleStore::load_default();
-    if let Some(err) = warning {
-        runtime.warnings.push(err.to_string());
-    }
+    let store = load_titles();
     store.apply_to_sessions(&mut state.sessions);
     let session = resolve_session(&state.sessions, &args.session_id)?;
 
@@ -91,7 +94,6 @@ async fn run_get(mut runtime: Runtime, args: &TitleGetArgs) -> Result<()> {
             )
         })
     } else {
-        print_warnings(&runtime.warnings);
         write_stdout(|w| writeln!(w, "{}", session.title))
     }
 }
@@ -104,10 +106,7 @@ async fn run_clear(mut runtime: Runtime, args: &TitleClearArgs) -> Result<()> {
         session_id: session.session_id.clone(),
     };
 
-    let (mut store, warning) = SessionTitleStore::load_default();
-    if let Some(err) = warning {
-        runtime.warnings.push(err.to_string());
-    }
+    let mut store = load_titles();
     let cleared = store.clear(&endpoint);
     if cleared {
         store.save()?;
@@ -126,7 +125,6 @@ async fn run_clear(mut runtime: Runtime, args: &TitleClearArgs) -> Result<()> {
             )
         })
     } else {
-        print_warnings(&runtime.warnings);
         if cleared {
             write_stdout(|w| writeln!(w, "Cleared title override for {}", session.session_id))
         } else {

@@ -27,14 +27,40 @@ pub fn install(path: &Path, send_reply: &Value) -> PathBuf {
 /// `agent.start_session` with `start_reply`.
 #[allow(dead_code)]
 pub fn install_with_start(path: &Path, send_reply: &Value, start_reply: Option<&Value>) -> PathBuf {
-    let manifest = json!({
-        "agent_id": PLUGIN_AGENT,
-        "display_name": "Fake Agent",
-        "protocol_version": panoptes_dash_protocol::PROTOCOL_VERSION,
-        "supports_poll": true,
+    let mut arms = vec![("agent.send_message", reply_fields(send_reply), "")];
+    if let Some(reply) = start_reply {
+        arms.push(("agent.start_session", reply_fields(reply), ""));
+    }
+    let features = json!({
         "supports_send_message": true,
         "supports_start_session": start_reply.is_some()
     });
+    install_single_session(path, features, arms)
+}
+
+/// Like [`install`], for a plugin that titles its sessions itself: it answers `agent.set_title`
+/// with `title_reply`.
+#[allow(dead_code)]
+pub fn install_titled(path: &Path, title_reply: &Value) -> PathBuf {
+    let arms = vec![("agent.set_title", reply_fields(title_reply), "")];
+    install_single_session(path, json!({ "supports_set_title": true }), arms)
+}
+
+/// Writes a plugin script at `path` that reports [`PLUGIN_SESSION`] and answers `arms`, which its
+/// manifest announces with `features`.
+fn install_single_session(
+    path: &Path,
+    features: Value,
+    arms: Vec<(&str, String, &str)>,
+) -> PathBuf {
+    let mut manifest = json!({
+        "agent_id": PLUGIN_AGENT,
+        "display_name": "Fake Agent",
+        "protocol_version": panoptes_dash_protocol::PROTOCOL_VERSION,
+        "supports_poll": true
+    });
+    let features = features.as_object().expect("features is an object");
+    manifest.as_object_mut().unwrap().extend(features.clone());
     let sessions = json!({
         "sessions": [{
             "session_id": PLUGIN_SESSION,
@@ -45,7 +71,7 @@ pub fn install_with_start(path: &Path, send_reply: &Value, start_reply: Option<&
             "updated_at_ms": 1_764_590_000_000u64
         }]
     });
-    let mut arms = vec![
+    let mut all = vec![
         (
             "agent.handshake",
             reply_fields(&json!({ "result": manifest })),
@@ -56,17 +82,14 @@ pub fn install_with_start(path: &Path, send_reply: &Value, start_reply: Option<&
             reply_fields(&json!({ "result": sessions })),
             "",
         ),
-        ("agent.send_message", reply_fields(send_reply), ""),
     ];
-    if let Some(reply) = start_reply {
-        arms.push(("agent.start_session", reply_fields(reply), ""));
-    }
-    arms.push((
+    all.extend(arms);
+    all.push((
         "agent.shutdown",
         reply_fields(&json!({ "result": { "ok": true } })),
         "exit 0",
     ));
-    write_script(path, &arms)
+    write_script(path, &all)
 }
 
 /// Writes a plugin script at `path` that starts, but answers `agent.list_sessions` with an error.
