@@ -203,6 +203,11 @@ Resuming runs the agent CLI's own resume command in a new tab, pane or window of
 
 ### Exit codes
 
+`list` and the commands that look a session up wait for every provider, up to 10 seconds: the
+first read of a large session history can take a while. If a provider fails or needs longer,
+`list` still exits with status `0`, but says that the list is incomplete and names the provider
+(with `--json`, see `errors`).
+
 `send` accepts `--from <session-id>` (or `PANOPTES_SESSION_ID`) to identify the sending
 session for cross-session peer messaging; when omitted, Panoptes checks ancestor PIDs
 automatically. Self-sends are refused. `send` exits with status `1` and prints `Error: …` on

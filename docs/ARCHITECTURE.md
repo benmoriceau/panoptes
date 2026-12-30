@@ -110,7 +110,7 @@ flowchart TD
 | `RpcClient` outbox | `tokio::sync::mpsc` (`16`, `OUTBOX_CAPACITY`) | `RpcClient::call` → `write_loop` | Complete request lines. When a plugin stops reading, the outbox fills and further calls wait for room inside their own timeout. A line that has been started is always finished, even if its caller is cancelled; a line whose caller stopped waiting before its first byte was written is dropped, so a message reported as failed is not sent later from the queue. |
 | `Pending` map | `std::sync::Mutex<Option<HashMap<u64, oneshot::Sender>>>` | `RpcClient::call` ↔ `read_loop` | Matches replies by `id`. An entry is removed when its call returns or is cancelled (a drop guard), so late replies find nothing and are dropped; `stdout` EOF closes the map and wakes all callers with `TransportError::Closed`. |
 | `plugin_tx` / `plugin_rx` | `tokio::sync::mpsc` (`1024`) | `StdioPluginAdapter` (`read_loop`) → `forward_notifications` | Awaits room when full; stalls `read_loop` rather than dropping plugin notifications. |
-| `ingest_tx` / `ingest_rx` | `tokio::sync::mpsc` (`1024`, `INGEST_CAPACITY`) | `forward_notifications` → `DashboardEngine` | Relay awaits room (`send`), which pauses the plugin's `read_loop`. Engine also drains `ingest_rx` during `poll_while_ingesting()`. |
+| `ingest_tx` / `ingest_rx` | `tokio::sync::mpsc` (`1024`, `INGEST_CAPACITY`) | `forward_notifications` → `DashboardEngine` | Relay awaits room (`send`), which pauses the plugin's `read_loop`. The engine keeps draining `ingest_rx` while adapters are being polled. |
 | `dismiss_tx` / `dismiss_rx` | `tokio::sync::mpsc::unbounded` | TUI `EffectRunner` → `DashboardEngine` | Drained immediately after `ingest_rx` so user dismissals win over simultaneous pushes. |
 | `quota_tx` / `quota_rx` | `tokio::sync::mpsc` (`2`) | quota poller task → `DashboardEngine::run` | Hands over each background quota refresh. The poller is not spawned when quota polling is off. |
 | `shutdown_tx` / `shutdown_rx` | `tokio::sync::watch<bool>` | `EngineTask::stop` → `DashboardEngine::run` | Triggers clean shutdown: closes `ingest_rx` first, then calls `shutdown()` on every registered adapter. |
@@ -136,13 +136,15 @@ sequenceDiagram
 
     alt Periodic tick (default 1000ms)
         Tick->>Eng: "ticker.tick()"
-        Eng->>Store: "drain ingest_rx, then dismiss_rx"
-        par Concurrent adapter poll (850ms timeout each)
+        par Every adapter with no poll running
             Eng->>Ad: "poll_sessions(&ctx) then poll_links(&ctx, &sessions)"
-            Ad-->>Eng: "sessions, then links (either may fail or time out)"
+            Ad-->>Eng: "sessions, then links (either may fail)"
         and Keep draining ingest_rx
             Eng->>Store: "apply_notification(notification)"
         end
+        Eng->>Store: "all done, or 850ms passed: apply_polls(polls, now)"
+    else A poll that took longer than its tick finishes
+        Ad-->>Eng: "sessions or links"
         Eng->>Store: "apply_polls(polls, now)"
     else Immediate push or dismissal
         Tick->>Eng: "ingest_rx / dismiss_rx ready"
@@ -154,7 +156,11 @@ sequenceDiagram
     Eng->>Watch: "state_tx.send_replace(state)"
 ```
 
-Draining `ingest_rx` inside `poll_while_ingesting()` is essential for stdio plugins: a plugin shares a single `stdout` pipe for both async notifications and RPC poll replies. If `ingest_rx` filled up while `RpcClient::read_loop` waited to forward a notification, the plugin's poll reply behind it would stall. Consuming `ingest_rx` concurrently during the poll guarantees forward progress.
+**Slow polls.** An adapter never has two session polls, or two link polls, running at once (`engine/poll.rs`). Built-in providers poll on Tokio's blocking pool, where a started poll cannot be cancelled: it keeps its thread and its provider's cache lock until it is done, and a second poll would only queue behind it. So when the 850 ms of a tick (`ADAPTER_POLL_TIMEOUT`) are over, the engine publishes what the other adapters answered and leaves the slow poll running. `DashboardState::errors` then says `<agent_id>: still loading sessions` (or `links`), the provider's sessions stay as they were, later ticks skip it, and its result is applied and published as soon as it arrives. A poll that panics is reported and frees its adapter for the next tick. In `run`, poll results, pushes, dismissals and quotas are separate events of one `select!`, so none of them waits for a slow adapter; neither does shutdown.
+
+`tick_once`, which the one-shot subcommands use, waits for every adapter up to 10 s (`ONE_SHOT_POLL_TIMEOUT`): its caller gets a single answer, in which a missing session looks like one that does not exist. `DashboardEngine::providers_without_answer` names the providers that failed or needed longer. `list` prints them below its table, and the subcommands that look a session up print the poll errors as warnings.
+
+Draining `ingest_rx` while adapters are polled is essential for stdio plugins: a plugin shares a single `stdout` pipe for both async notifications and RPC poll replies. If `ingest_rx` filled up while `RpcClient::read_loop` waited to forward a notification, the plugin's poll reply behind it would stall. Consuming `ingest_rx` concurrently during the poll guarantees forward progress.
 
 ### 3.2 Verified Message Delivery & Trust Policy
 
@@ -310,7 +316,7 @@ sequenceDiagram
 | Mode | Engine Lifecycle | Primary I/O |
 |---|---|---|
 | **Dashboard** (no subcommand) | `EngineTask::spawn` background loop, plus the quota poller unless `--no-quota` is given | Full-screen `ratatui` TUI on TTY; logs to `panoptes.log` (`info` default) |
-| **`list`** | Single `engine.tick_once().await` | Table or `DashboardState` JSON on stdout; warnings/logs on stderr |
+| **`list`** | Single `engine.tick_once().await` | Table or `DashboardState` JSON on stdout; warnings/logs on stderr; exit `0` even if a provider did not answer (the table and `errors` say so) |
 | **`show`** | Single `engine.tick_once().await` + `get_conversation` | Transcript or `SessionConversation` JSON on stdout; warnings/logs on stderr |
 | **`send`** | Single `engine.tick_once().await` + `send_message` | Receipt or `SendMessageResult` JSON on stdout; errors on stderr, exit `1` on failure |
 | **`start`** | Direct `start_session` via registered provider | Receipt or `StartSessionResult` JSON on stdout; errors on stderr, exit `1` on failure |
@@ -332,7 +338,7 @@ Startup order in `Runtime::start`:
   - Maintains `sessions` (merged display view), `verified` (provider-polled copies only), `pushed` (endpoints written by push notifications not yet observed in a poll), `dismissed` (ignored for the remainder of the run), `arrival_seq` (monotonically increasing sequence assigned when each endpoint first enters `sessions`), `polled_links`, and `pushed_links`.
   - Within one arrival batch (`apply_polls` or `SessionsSnapshot`), new endpoints are ordered closed-before-open, then older `started_at_ms` (fallback `updated_at_ms`) before newer (tie-breaking on endpoint reversed) before assigning sequences, matching the initial screen layout. Once assigned, an endpoint keeps its arrival sequence across status/timestamp updates and close/resume until `dismiss`.
   - When a `supports_poll` provider stops reporting a previously open non-pushed session, `SessionStore` retains it with `status = SessionStatus::Close`, `pid = None`, and `status_detail = Some("session closed")`.
-  - Sessions that arrived are applied even when the links of their provider fail or miss the deadline. The provider then keeps its previous links, and the problem is reported in `DashboardState::errors`.
+  - Sessions are applied even when the links of their provider fail or are late. The provider then keeps its previous links, and the problem is reported in `DashboardState::errors`.
   - Polled sessions with an empty `agent_id` inherit the adapter's `agent_id`; sessions claiming another `agent_id` are dropped and reported in `DashboardState::errors`.
   - `SessionUpsert` with `updated_at_ms == 0` is stamped with the engine's current clock (`now_ms()`).
 - **Display Text (`display.rs`, on top of `display_text.rs`)**:
@@ -342,7 +348,7 @@ Startup order in `Runtime::start`:
   - `cwd` is cleaned in `sessions` only. `verified` keeps it exactly as reported, because sessions are resumed and restarted in it.
 - **Peer Link Store (`peer_links.rs`)**:
   - Confirmed sends with a sender endpoint (`panoptes send --from ...` / `PANOPTES_SESSION_ID` / ancestor-PID auto-detection) are wrapped in `[Panoptes Peer from <agent_id>/<session_id>]` and persisted atomically to `<config_dir>/panoptes/links.json` (through `StateFile`, guarded on Unix by `flock` on `links.json.lock`).
-  - `DashboardEngine::tick_once` reloads `links.json` off the Tokio runtime (cached by `(len, mtime_ms)`) so cross-agent links between built-in providers and plugins appear live without polling agent-specific transports.
+  - `DashboardEngine` reloads `links.json` whenever it applies poll results, off the Tokio runtime (cached by `(len, mtime_ms)`) so cross-agent links between built-in providers and plugins appear live without polling agent-specific transports.
 - **Quota Polling (`mod.rs`)**:
   - `DashboardEngine::run` spawns a background task that calls `AgentAdapter::poll_quota` on every adapter when the engine starts, then every 30 s (`QUOTA_POLL_INTERVAL`, with a 12 s timeout per adapter), in a task of its own rather than as part of the session polls. Results are published as `DashboardState::quotas` and shown in the TUI footer. Failures are logged at `debug` level only.
   - `DashboardEngine::with_quota_polling(false)` (the CLI's `--no-quota`) leaves that task out, so `poll_quota` is never called: no credential is read and no lookup command runs. The one-shot subcommands use `tick_once` or no poll at all, and never look quotas up.

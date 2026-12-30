@@ -22,12 +22,14 @@ const SHORT_ID_CHARS: usize = 8;
 /// Polls once and prints the dashboard as a table or, with `--json`, as `DashboardState`.
 ///
 /// Startup warnings are appended to `state.errors`: they are part of the JSON output and are
-/// printed to stderr in table mode.
+/// printed to stderr in table mode. A provider that did not answer does not fail the command,
+/// but the table says that it is missing.
 ///
 /// # Errors
 /// Writing to stdout failed.
 pub async fn run(mut runtime: Runtime, args: &ListArgs) -> Result<()> {
     let mut state = runtime.engine.tick_once().await;
+    let unanswered = runtime.engine.providers_without_answer();
     let (title_store, title_warning) = SessionTitleStore::load_default();
     if let Some(err) = title_warning {
         runtime.warnings.push(err.to_string());
@@ -42,7 +44,7 @@ pub async fn run(mut runtime: Runtime, args: &ListArgs) -> Result<()> {
         write_stdout(|w| write_json(w, &state))
     } else {
         print_warnings(&state.errors);
-        write_stdout(|w| write_list_table(w, &state))
+        write_stdout(|w| write_list_table(w, &state, &unanswered))
     }
 }
 
@@ -66,16 +68,29 @@ pub fn status_icon(status: SessionStatus) -> &'static str {
     }
 }
 
-/// Renders the plain-text session table.
+/// Renders the plain-text session table. `unanswered` names the providers whose sessions are
+/// missing from `state`.
 ///
 /// # Errors
 /// Write failure.
-pub fn write_list_table<W: Write>(w: &mut W, state: &DashboardState) -> io::Result<()> {
+pub fn write_list_table<W: Write>(
+    w: &mut W,
+    state: &DashboardState,
+    unanswered: &[String],
+) -> io::Result<()> {
     write_summary(w, state)?;
     writeln!(w, "{}", "-".repeat(RULE_WIDTH))?;
 
+    let missing = unanswered.join(", ");
     if state.sessions.is_empty() {
-        return writeln!(w, "No sessions found.");
+        return if missing.is_empty() {
+            writeln!(w, "No sessions found.")
+        } else {
+            writeln!(
+                w,
+                "No sessions found, but the list is incomplete: no answer from {missing}."
+            )
+        };
     }
 
     if !state.groups.is_empty() {
@@ -88,6 +103,9 @@ pub fn write_list_table<W: Write>(w: &mut W, state: &DashboardState) -> io::Resu
 
     for session in &state.sessions {
         write_session(w, state, session)?;
+    }
+    if !missing.is_empty() {
+        writeln!(w, "The list is incomplete: no answer from {missing}.")?;
     }
     Ok(())
 }
@@ -293,7 +311,7 @@ mod tests {
 
     fn render(state: &DashboardState) -> String {
         let mut buf = Vec::new();
-        write_list_table(&mut buf, state).unwrap();
+        write_list_table(&mut buf, state, &[]).unwrap();
         String::from_utf8(buf).unwrap()
     }
 
@@ -342,6 +360,25 @@ mod tests {
                 "-".repeat(RULE_WIDTH)
             )
         );
+    }
+
+    #[rstest]
+    #[case::without_sessions(
+        DashboardState::default(),
+        "No sessions found, but the list is incomplete: no answer from ag, other.\n"
+    )]
+    #[case::with_sessions(
+        cluster_state(),
+        "\nThe list is incomplete: no answer from ag, other.\n"
+    )]
+    fn providers_that_did_not_answer_are_named_at_the_end(
+        #[case] state: DashboardState,
+        #[case] expected: &str,
+    ) {
+        let mut buf = Vec::new();
+        write_list_table(&mut buf, &state, &["ag".into(), "other".into()]).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.ends_with(expected), "{out}");
     }
 
     #[test]
@@ -522,7 +559,7 @@ mod tests {
             vec![],
         );
         let mut buf = Vec::new();
-        write_clean(&mut buf, |w| write_list_table(w, &state)).unwrap();
+        write_clean(&mut buf, |w| write_list_table(w, &state, &[])).unwrap();
         let out = String::from_utf8(buf).unwrap();
         assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
         assert!(out.contains("(approval)]"), "{out}");

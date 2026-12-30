@@ -194,6 +194,41 @@ pub(crate) struct SentMessage {
     pub(crate) from: Option<SessionEndpoint>,
 }
 
+/// Counts the calls of one adapter method, and how many ran at once.
+#[derive(Debug, Default)]
+pub(crate) struct CallGauge {
+    started: AtomicUsize,
+    running: AtomicUsize,
+    most_running: AtomicUsize,
+}
+
+impl CallGauge {
+    /// Runs a call that takes `delay`. A delayed call runs in a task of its own, like the
+    /// blocking work of a real provider: giving up on the call does not stop the work.
+    async fn call(self: &Arc<Self>, delay: Option<Duration>) {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        let Some(delay) = delay else { return };
+        let gauge = Arc::clone(self);
+        let work = tokio::spawn(async move {
+            let running = gauge.running.fetch_add(1, Ordering::SeqCst) + 1;
+            gauge.most_running.fetch_max(running, Ordering::SeqCst);
+            tokio::time::sleep(delay).await;
+            gauge.running.fetch_sub(1, Ordering::SeqCst);
+        });
+        work.await.expect("the delay does not panic");
+    }
+
+    /// How many calls were made.
+    pub(crate) fn started(&self) -> usize {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// The most delayed calls whose work ran at the same time.
+    pub(crate) fn most_running(&self) -> usize {
+        self.most_running.load(Ordering::SeqCst)
+    }
+}
+
 /// Configurable in-memory adapter.
 pub(crate) struct FakeAdapter {
     agent_id: String,
@@ -214,9 +249,16 @@ pub(crate) struct FakeAdapter {
     pub(crate) poll_error: Mutex<Option<String>>,
     pub(crate) links_error: Mutex<Option<String>>,
     pub(crate) conversation_error: Mutex<Option<String>>,
+    /// How long `poll_sessions` takes.
     pub(crate) poll_delay: Mutex<Option<Duration>>,
+    /// Calls of `poll_sessions`.
+    pub(crate) session_polls: Arc<CallGauge>,
+    /// When set, the next `poll_sessions` panics.
+    pub(crate) poll_panics: AtomicBool,
     /// How long `poll_links` takes.
     pub(crate) links_delay: Mutex<Option<Duration>>,
+    /// Calls of `poll_links`.
+    pub(crate) link_polls: Arc<CallGauge>,
     /// When set, `poll_sessions` waits for this to be notified first.
     pub(crate) poll_gate: Mutex<Option<Arc<Notify>>>,
     pub(crate) send_failure: Mutex<Option<SendFailure>>,
@@ -259,7 +301,10 @@ impl FakeAdapter {
             links_error: Mutex::new(None),
             conversation_error: Mutex::new(None),
             poll_delay: Mutex::new(None),
+            session_polls: Arc::default(),
+            poll_panics: AtomicBool::new(false),
             links_delay: Mutex::new(None),
+            link_polls: Arc::default(),
             poll_gate: Mutex::new(None),
             send_failure: Mutex::new(None),
             sent: Mutex::new(Vec::new()),
@@ -420,9 +465,11 @@ impl AgentAdapter for FakeAdapter {
 
     async fn poll_sessions(&self, _ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>> {
         let delay = *lock(&self.poll_delay);
-        if let Some(delay) = delay {
-            tokio::time::sleep(delay).await;
-        }
+        self.session_polls.call(delay).await;
+        assert!(
+            !self.poll_panics.swap(false, Ordering::SeqCst),
+            "scripted panic"
+        );
         let gate = lock(&self.poll_gate).clone();
         if let Some(gate) = gate {
             gate.notified().await;
@@ -439,9 +486,7 @@ impl AgentAdapter for FakeAdapter {
         _sessions: &[SessionSnapshot],
     ) -> AdapterResult<Vec<SessionLink>> {
         let delay = *lock(&self.links_delay);
-        if let Some(delay) = delay {
-            tokio::time::sleep(delay).await;
-        }
+        self.link_polls.call(delay).await;
         if let Some(err) = lock(&self.links_error).clone() {
             return Err(AdapterError::other(err));
         }

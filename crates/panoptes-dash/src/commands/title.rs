@@ -2,7 +2,7 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::{TitleArgs, TitleClearArgs, TitleCommand, TitleGetArgs, TitleSetArgs};
-use crate::commands::{print_warnings, resolve_session, write_json, write_stdout};
+use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
 use crate::session_titles::SessionTitleStore;
 use anyhow::{Context, Result, bail};
 use panoptes_dash_protocol::title::validate_session_title;
@@ -23,7 +23,7 @@ async fn run_set(mut runtime: Runtime, args: &TitleSetArgs) -> Result<()> {
     let clean_title = validate_session_title(&raw_title)
         .map_err(|reason| anyhow::anyhow!("invalid title: {reason}"))?;
 
-    let state = runtime.engine.tick_once().await;
+    let state = poll_sessions(&mut runtime.engine).await;
     let session = resolve_session(&state.sessions, &args.session_id)?;
     let endpoint = SessionEndpoint {
         agent_id: session.agent_id.clone(),
@@ -71,7 +71,7 @@ async fn run_set(mut runtime: Runtime, args: &TitleSetArgs) -> Result<()> {
 }
 
 async fn run_get(mut runtime: Runtime, args: &TitleGetArgs) -> Result<()> {
-    let mut state = runtime.engine.tick_once().await;
+    let mut state = poll_sessions(&mut runtime.engine).await;
     let (store, warning) = SessionTitleStore::load_default();
     if let Some(err) = warning {
         runtime.warnings.push(err.to_string());
@@ -97,7 +97,7 @@ async fn run_get(mut runtime: Runtime, args: &TitleGetArgs) -> Result<()> {
 }
 
 async fn run_clear(mut runtime: Runtime, args: &TitleClearArgs) -> Result<()> {
-    let state = runtime.engine.tick_once().await;
+    let state = poll_sessions(&mut runtime.engine).await;
     let session = resolve_session(&state.sessions, &args.session_id)?;
     let endpoint = SessionEndpoint {
         agent_id: session.agent_id.clone(),

@@ -2,7 +2,7 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::RestartArgs;
-use crate::commands::{print_warnings, resolve_session, write_json, write_stdout};
+use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
 use panoptes_dash_protocol::{RestartSessionResult, SessionEndpoint, SessionSnapshot};
@@ -31,7 +31,7 @@ pub struct BulkRestartEntry {
 /// Exits non-zero if a single restart fails or if any session in `--all` fails.
 pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
-    let state = runtime.engine.tick_once().await;
+    let state = poll_sessions(&mut runtime.engine).await;
     let svc = runtime.engine.conversation_service();
 
     if !args.all {

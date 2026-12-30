@@ -2,7 +2,7 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::SendArgs;
-use crate::commands::{print_warnings, resolve_session, write_json, write_stdout};
+use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
 use anyhow::{Result, bail};
 use panoptes_dash_core::terminal::{CommandRunner, CommandSpec, SystemRunner};
 use panoptes_dash_protocol::{SendMessageResult, SessionEndpoint, SessionSnapshot};
@@ -28,7 +28,7 @@ const MAX_ANCESTOR_HOPS: usize = 8;
 /// stdout failed.
 pub async fn run(mut runtime: Runtime, args: &SendArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
-    let state = runtime.engine.tick_once().await;
+    let state = poll_sessions(&mut runtime.engine).await;
     let session = resolve_session(&state.sessions, &args.session_id)?;
     let env_from = std::env::var("PANOPTES_SESSION_ID").ok();
     let from = resolve_sender(

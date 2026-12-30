@@ -1,6 +1,7 @@
 //! Polling coordinator that merges polled and pushed agent sessions, retains closed sessions
 //! during the dashboard lifetime, and publishes live state updates.
 //!
+//! - `poll`: the session and link polls, at most one of each running per adapter.
 //! - `store`: the merged session view, closing, dismissal, provider-verified copies.
 //! - `links` and `clustering`: link merging, communication clusters, published order.
 //! - `conversation`: [`ConversationService`], transcripts, sending, starting and resuming
@@ -17,6 +18,7 @@ mod conversation;
 mod display;
 mod links;
 mod model;
+mod poll;
 mod restart;
 mod resume;
 mod send;
@@ -26,27 +28,31 @@ mod title;
 
 pub use conversation::ConversationService;
 
-use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, PollContext};
+use crate::adapter::{AdapterRegistry, PollContext};
 use crate::clock::now_ms;
 use crate::display_text::clean_line_in_place;
 use crate::error::error_chain;
 use crate::peer_links::{FileStamp, reload_if_changed};
 use conversation::PushedConversations;
 use panoptes_dash_protocol::{
-    DashboardState, PluginNotification, ProviderManifest, ProviderQuota, SessionEndpoint,
-    SessionLink, SessionSnapshot, StatusCounts,
+    DashboardState, PluginNotification, ProviderQuota, SessionEndpoint, SessionLink, StatusCounts,
 };
+use poll::AdapterPolls;
 use send::SendTargets;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use store::{PolledAgent, SessionStore};
 use tokio::sync::{mpsc, watch};
-use tokio::time::{Instant, timeout_at};
 
-/// How long one adapter's poll (its sessions, then their links) may take before what is
-/// missing is reported as timed out for this tick.
+/// How long a tick of [`DashboardEngine::run`] waits for the adapters it polls. What is still
+/// missing then is reported as loading, and applied when it arrives.
 const ADAPTER_POLL_TIMEOUT: Duration = Duration::from_millis(850);
+
+/// How long [`DashboardEngine::tick_once`] waits for the adapters it polls. Its caller gets a
+/// single answer, where a missing session looks like one that does not exist, and the first
+/// poll of a large history can take seconds.
+const ONE_SHOT_POLL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How often remaining provider quotas are refreshed in the background.
 const QUOTA_POLL_INTERVAL: Duration = Duration::from_secs(30);
@@ -61,7 +67,7 @@ pub const INGEST_CAPACITY: usize = 1024;
 /// Coordinates periodic polling (default every 1s) and asynchronous push updates.
 pub struct DashboardEngine {
     registry: AdapterRegistry,
-    poll_ctx: PollContext,
+    polls: AdapterPolls,
     interval: Duration,
     state_tx: watch::Sender<DashboardState>,
     targets_tx: watch::Sender<Arc<SendTargets>>,
@@ -74,7 +80,6 @@ pub struct DashboardEngine {
     quota_polling: bool,
     quotas: Vec<ProviderQuota>,
     quotas_updated_at_ms: Option<u64>,
-    last_errors: Vec<String>,
     link_store_path: Option<PathBuf>,
     persisted_links: Vec<SessionLink>,
     link_store_stamp: Option<FileStamp>,
@@ -101,8 +106,8 @@ impl DashboardEngine {
         let pushed_conversations = PushedConversations::default();
 
         Self {
+            polls: AdapterPolls::new(&registry, poll_ctx),
             registry,
-            poll_ctx,
             interval,
             state_tx,
             targets_tx,
@@ -115,7 +120,6 @@ impl DashboardEngine {
             quota_polling: true,
             quotas: Vec::new(),
             quotas_updated_at_ms: None,
-            last_errors: Vec::new(),
             link_store_path: None,
             persisted_links: Vec::new(),
             link_store_stamp: None,
@@ -131,8 +135,10 @@ impl DashboardEngine {
 
     /// Whether [`Self::run`] refreshes provider quotas in the background (on by default).
     ///
-    /// When off, [`Self::run`] never calls [`AgentAdapter::poll_quota`], so nothing a provider
-    /// does to look its quotas up (reading credentials, contacting a service) happens at all.
+    /// When off, [`Self::run`] never calls
+    /// [`AgentAdapter::poll_quota`](crate::adapter::AgentAdapter::poll_quota), so nothing a
+    /// provider does to look its quotas up (reading credentials, contacting a service) happens
+    /// at all.
     pub fn with_quota_polling(mut self, enabled: bool) -> Self {
         self.quota_polling = enabled;
         self
@@ -169,14 +175,39 @@ impl DashboardEngine {
 
     /// Applies queued notifications and dismissals, polls every adapter once, and publishes
     /// the resulting `DashboardState`.
+    ///
+    /// For callers that need one complete answer: returns as soon as every adapter has
+    /// answered, and waits up to 10 s for the slow ones. An adapter that needs longer is
+    /// reported in the state's `errors`, and by [`Self::providers_without_answer`].
     pub async fn tick_once(&mut self) -> DashboardState {
         self.drain_queues();
-        let (polls, mut errors) = self.poll_while_ingesting().await;
-        errors.extend(self.store.apply_polls(polls, now_ms()));
-        self.refresh_persisted_links().await;
-        errors.iter_mut().for_each(clean_line_in_place);
-        self.last_errors = errors;
+        self.polls.start_round(ONE_SHOT_POLL_TIMEOUT);
+        // A plugin's stdout carries both its notifications and its poll replies, and the
+        // plugin host waits for room in the ingest queue before reading on. Consuming the
+        // queue during the poll keeps a full queue from holding back the very replies the
+        // poll waits for.
+        let polled = loop {
+            tokio::select! {
+                biased;
+                polled = self.polls.next_batch() => break polled,
+                Some(notification) = self.ingest_rx.recv() => {
+                    self.store.apply_notification(notification, now_ms());
+                }
+            }
+        };
+        self.apply_polled(polled).await;
         self.publish()
+    }
+
+    /// The `agent_id` of every provider whose last session poll failed or has not finished in
+    /// time. Its sessions may be missing from the published state, or out of date.
+    pub fn providers_without_answer(&self) -> Vec<String> {
+        self.polls.without_answer().map(str::to_string).collect()
+    }
+
+    async fn apply_polled(&mut self, polled: Vec<PolledAgent>) {
+        self.store.apply_polls(polled, now_ms());
+        self.refresh_persisted_links().await;
     }
 
     async fn refresh_persisted_links(&mut self) {
@@ -198,25 +229,6 @@ impl DashboardEngine {
         }
     }
 
-    /// Polls every adapter, applying the notifications that arrive meanwhile.
-    ///
-    /// A plugin's stdout carries both its notifications and its poll replies, and the plugin
-    /// host waits for room in the ingest queue before reading on. Consuming the queue during
-    /// the poll keeps a full queue from holding back the very replies the poll waits for.
-    async fn poll_while_ingesting(&mut self) -> (Vec<PolledAgent>, Vec<String>) {
-        let poll = poll_all(&self.registry, self.poll_ctx);
-        tokio::pin!(poll);
-        loop {
-            tokio::select! {
-                biased;
-                outcome = &mut poll => return outcome,
-                Some(notification) = self.ingest_rx.recv() => {
-                    self.store.apply_notification(notification, now_ms());
-                }
-            }
-        }
-    }
-
     /// Polls every adapter for remaining account quotas once and publishes the updated state,
     /// whatever [`Self::with_quota_polling`] says about the background refresh.
     pub async fn refresh_quotas_once(&mut self) -> DashboardState {
@@ -228,26 +240,30 @@ impl DashboardEngine {
     }
 
     /// Runs the engine loop until `shutdown_rx` turns `true` or closes, then shuts every
-    /// adapter down.
+    /// adapter down. Polls that are still running then are not waited for.
+    ///
+    /// Everything that arrives (poll results, pushes, dismissals, quotas) is an event of its
+    /// own here, so nothing waits for a slow adapter.
     pub async fn run(mut self, mut shutdown_rx: watch::Receiver<bool>) {
-        // Immediate initial poll so callers see data right away
-        self.tick_once().await;
-
         let (quota_tx, mut quota_rx) = mpsc::channel::<Vec<ProviderQuota>>(2);
         // With polling off, `quota_tx` is dropped here and the `quota_rx` branch never fires.
         let quota_task = self
             .quota_polling
             .then(|| spawn_quota_poller(self.registry.clone(), shutdown_rx.clone(), quota_tx));
 
+        // The first tick is immediate.
         let mut ticker = tokio::time::interval(self.interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // Consume the immediate first tick since we already polled above
-        ticker.tick().await;
 
         loop {
             tokio::select! {
-                _ = ticker.tick() => {
-                    self.tick_once().await;
+                _ = ticker.tick(), if !self.polls.in_round() => {
+                    self.polls.start_round(ADAPTER_POLL_TIMEOUT);
+                }
+                polled = self.polls.next_batch() => {
+                    self.drain_queues();
+                    self.apply_polled(polled).await;
+                    self.publish();
                 }
                 Some(quotas) = quota_rx.recv() => {
                     let changed = self.quotas != quotas;
@@ -281,6 +297,7 @@ impl DashboardEngine {
         if let Some(task) = quota_task {
             task.abort();
         }
+        drop(self.polls);
         // Refuse further notifications first: a plugin waiting for room in the queue is
         // released, so it can still answer `agent.shutdown`.
         self.ingest_rx.close();
@@ -321,6 +338,8 @@ impl DashboardEngine {
         let arrival_seq = self.store.arrival_seq();
         let groups = clustering::build_clusters(&mut sessions, &links, arrival_seq);
         let sessions = clustering::order_sessions(sessions, &groups, arrival_seq);
+        let mut errors: Vec<String> = self.polls.problems().chain(self.store.refused()).collect();
+        errors.iter_mut().for_each(clean_line_in_place);
         DashboardState {
             generated_at_ms: now,
             counts: StatusCounts::from_sessions(&sessions),
@@ -330,92 +349,9 @@ impl DashboardEngine {
             groups,
             quotas: self.quotas.clone(),
             quotas_updated_at_ms: self.quotas_updated_at_ms,
-            errors: self.last_errors.clone(),
+            errors,
         }
     }
-}
-
-/// What polling one adapter produced.
-enum PollOutcome {
-    Polled {
-        sessions: Vec<SessionSnapshot>,
-        links: LinkOutcome,
-    },
-    Failed(AdapterError),
-    TimedOut,
-}
-
-/// What asking an adapter for the links between its sessions produced.
-enum LinkOutcome {
-    Links(Vec<SessionLink>),
-    Failed(AdapterError),
-    TimedOut,
-}
-
-/// Polls the sessions of `adapter`, then the links between them, in at most
-/// [`ADAPTER_POLL_TIMEOUT`] together. Sessions that arrived are returned whatever becomes of
-/// the links.
-async fn poll_adapter(adapter: Arc<dyn AgentAdapter>, ctx: PollContext) -> PollOutcome {
-    let deadline = Instant::now() + ADAPTER_POLL_TIMEOUT;
-    let sessions = match timeout_at(deadline, adapter.poll_sessions(&ctx)).await {
-        Ok(Ok(sessions)) => sessions,
-        Ok(Err(err)) => return PollOutcome::Failed(err),
-        Err(_elapsed) => return PollOutcome::TimedOut,
-    };
-    let links = match timeout_at(deadline, adapter.poll_links(&ctx, &sessions)).await {
-        Ok(Ok(links)) => LinkOutcome::Links(links),
-        Ok(Err(err)) => LinkOutcome::Failed(err),
-        Err(_elapsed) => LinkOutcome::TimedOut,
-    };
-    PollOutcome::Polled { sessions, links }
-}
-
-/// Polls every adapter concurrently. Returns the successful polls and one message per failure.
-async fn poll_all(registry: &AdapterRegistry, ctx: PollContext) -> (Vec<PolledAgent>, Vec<String>) {
-    let tasks: Vec<(ProviderManifest, _)> = registry
-        .adapters()
-        .iter()
-        .map(|adapter| {
-            let task = tokio::spawn(poll_adapter(Arc::clone(adapter), ctx));
-            (adapter.manifest(), task)
-        })
-        .collect();
-
-    let mut polls = Vec::with_capacity(tasks.len());
-    let mut errors = Vec::new();
-    for (manifest, task) in tasks {
-        let agent_id = manifest.agent_id;
-        match task.await {
-            Ok(PollOutcome::Polled { sessions, links }) => {
-                let links = match links {
-                    LinkOutcome::Links(links) => Some(links),
-                    LinkOutcome::Failed(err) => {
-                        errors.push(format!(
-                            "{agent_id}: link poll failed: {}",
-                            error_chain(&err)
-                        ));
-                        None
-                    }
-                    LinkOutcome::TimedOut => {
-                        errors.push(format!("{agent_id}: link poll timed out"));
-                        None
-                    }
-                };
-                polls.push(PolledAgent {
-                    agent_id,
-                    supports_poll: manifest.supports_poll,
-                    sessions,
-                    links,
-                });
-            }
-            Ok(PollOutcome::Failed(err)) => {
-                errors.push(format!("{agent_id}: {}", error_chain(&err)));
-            }
-            Ok(PollOutcome::TimedOut) => errors.push(format!("{agent_id}: poll timed out")),
-            Err(err) => errors.push(format!("{agent_id}: adapter task panicked: {err}")),
-        }
-    }
-    (polls, errors)
 }
 
 /// Polls every adapter for remaining quotas concurrently. Failures and timeouts are logged at
@@ -597,21 +533,6 @@ mod tests {
         assert!(state.sessions[0].status.is_open());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn slow_adapter_times_out_and_its_sessions_stay_open() {
-        let adapter = Arc::new(
-            FakeAdapter::new("slow-agent")
-                .with_sessions(vec![session("slow-agent", "sl1").build()]),
-        );
-        let mut engine = engine_with([adapter.clone()]);
-        engine.tick_once().await;
-
-        *lock(&adapter.poll_delay) = Some(ADAPTER_POLL_TIMEOUT * 2);
-        let state = engine.tick_once().await;
-        assert_eq!(state.errors, vec!["slow-agent: poll timed out"]);
-        assert!(state.sessions[0].status.is_open());
-    }
-
     #[tokio::test]
     async fn failing_link_poll_is_reported_and_sessions_still_update() {
         let adapter =
@@ -620,35 +541,6 @@ mod tests {
         let state = engine_with([adapter]).tick_once().await;
         assert_eq!(state.errors, vec!["ag: link poll failed: links offline"]);
         assert_eq!(ids(&state), vec!["s1"]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn slow_links_do_not_hide_the_sessions_and_keep_the_previous_links() {
-        let adapter = Arc::new(
-            FakeAdapter::new("ag")
-                .with_sessions(vec![session("ag", "a").build(), session("ag", "b").build()])
-                .with_links(vec![
-                    link("ag", "a", "b", LinkDirection::Bidirectional).build(),
-                ]),
-        );
-        let mut engine = engine_with([adapter.clone()]);
-        assert_eq!(engine.tick_once().await.links.len(), 1);
-
-        *lock(&adapter.links_delay) = Some(Duration::from_secs(2));
-        adapter.set_links(Vec::new());
-        adapter.set_sessions(vec![
-            session("ag", "a").status(SessionStatus::Working).build(),
-            session("ag", "b").build(),
-            session("ag", "new").build(),
-        ]);
-        let started = Instant::now();
-        let state = engine.tick_once().await;
-
-        assert_eq!(state.counts.total, 3);
-        assert_eq!(state.counts.working, 1);
-        assert_eq!(state.links.len(), 1);
-        assert_eq!(state.errors, vec!["ag: link poll timed out"]);
-        assert_eq!(started.elapsed(), ADAPTER_POLL_TIMEOUT);
     }
 
     #[tokio::test]

@@ -18,8 +18,20 @@ pub use resolve::resolve_session;
 
 use anyhow::{Context, Result};
 use panoptes_dash_core::display_text::clean_text;
+use panoptes_dash_core::engine::DashboardEngine;
+use panoptes_dash_protocol::DashboardState;
 use serde::Serialize;
 use std::io::{self, Write};
+
+/// Polls once for a command that looks sessions up. When a provider did not answer, prints the
+/// poll errors to stderr as warnings: they explain why a session of it cannot be found.
+async fn poll_sessions(engine: &mut DashboardEngine) -> DashboardState {
+    let state = engine.tick_once().await;
+    if !engine.providers_without_answer().is_empty() {
+        print_warnings(&state.errors);
+    }
+    state
+}
 
 /// Writes what `render` produces to stdout, without terminal control codes.
 ///
@@ -70,7 +82,7 @@ pub fn write_json<W: Write, T: Serialize>(w: &mut W, value: &T) -> io::Result<()
     writeln!(w, "{rest}")
 }
 
-/// Prints each startup warning to stderr as `warning: <text>`.
+/// Prints each warning to stderr as `warning: <text>`.
 pub fn print_warnings(warnings: &[String]) {
     // Nothing to do when stderr is closed.
     let _ = write_warnings(&mut io::stderr().lock(), warnings);

@@ -43,6 +43,7 @@ Useful `panoptes list --json` queries:
 - Counts & status breakdown: `.counts` (`waiting_for_input`, `working`, `idle`, `close`)
 - Sessions blocked on user confirmation or waiting for an answer: `.sessions[]` where `status == "waiting for input"` (check `status_detail`, e.g. `"permission prompt"`, and `pending_question` for unanswered questions)
 - Open vs closed sessions: filter `status != "close"`
+- Completeness: `list` exits `0` even when a provider fails or needs longer than 10 s. Check `.errors` (e.g. `"claude-code: still loading sessions"`), or the table's last line (`The list is incomplete: no answer from ...`), before concluding that a session does not exist. `show`, `send`, `resume`, `restart`, `model` and `title` print such errors as `warning: ...` on stderr
 
 ### Inspect a Session's Full Conversation
 
