@@ -2,7 +2,9 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::ModelArgs;
-use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
+use crate::commands::{
+    poll_sessions, print_warnings, require_provider, resolve_session, write_json, write_stdout,
+};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
 use panoptes_dash_protocol::{ModelOption, SessionEndpoint, SessionSnapshot, SetModelResult};
@@ -32,6 +34,12 @@ pub struct BulkModelEntry {
 pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
     let svc = runtime.engine.conversation_service();
+    if let Some(agent_id) = args.list.as_ref().or(args.agent.as_ref()) {
+        require_provider(
+            &runtime.engine.state_receiver().borrow().providers,
+            agent_id,
+        )?;
+    }
 
     if let Some(agent_id) = &args.list {
         let models = svc.list_models(agent_id).await?;

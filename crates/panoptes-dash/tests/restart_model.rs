@@ -138,6 +138,15 @@ impl Rig {
         cmd
     }
 
+    /// The `agent_id` of every provider, as an error lists them.
+    fn providers(&self) -> String {
+        let state = json_stdout(&mut self.cmd(&["list", "--json"]));
+        let providers = state["providers"].as_array().unwrap().iter();
+        let ids: Vec<&str> = providers.map(|p| p["agent_id"].as_str().unwrap()).collect();
+        assert!(ids.contains(&AGENT), "{ids:?}");
+        ids.join(", ")
+    }
+
     /// Runs `way` with `args`, asserts that it fails with status 1 and prints nothing but
     /// `Error: <error>`, and that the plugin was not asked to do anything.
     fn assert_refused(&self, way: Way, args: &[&str], error: &str) {
@@ -455,6 +464,24 @@ fn an_unknown_group_is_refused() {
             "Group 'Backand' does not exist",
         );
     }
+}
+
+/// A mistyped agent must not look like an agent without open sessions.
+#[test]
+fn an_unknown_agent_is_refused() {
+    let rig = Rig::new(&[(IDLE, "idle")], &[]);
+    let error = format!(
+        "Provider 'controll' does not exist (available: {})",
+        rig.providers()
+    );
+    for way in Way::ALL {
+        rig.assert_refused(way, &["--all", "--agent", "controll"], &error);
+    }
+    rig.cmd(&["model", "--list", "controll", "--json"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(format!("Error: {error}\n"));
 }
 
 /// One session fails, another waits on a prompt: the others are still acted on, every outcome is

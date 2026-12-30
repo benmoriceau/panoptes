@@ -2,7 +2,9 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::RestartArgs;
-use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
+use crate::commands::{
+    poll_sessions, print_warnings, require_provider, resolve_session, write_json, write_stdout,
+};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
 use panoptes_dash_protocol::{RestartSessionResult, SessionEndpoint, SessionSnapshot};
@@ -29,9 +31,15 @@ pub struct BulkRestartEntry {
 /// Restarts one session or all eligible open sessions (filtered by `--agent` / `--group`).
 ///
 /// Exits non-zero if a single restart fails, if any session in `--all` fails, or if there is no
-/// such `--group`.
+/// such `--agent` or `--group`.
 pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
+    if let Some(agent_id) = &args.agent {
+        require_provider(
+            &runtime.engine.state_receiver().borrow().providers,
+            agent_id,
+        )?;
+    }
     let state = poll_sessions(&mut runtime.engine).await;
     let svc = runtime.engine.conversation_service();
 

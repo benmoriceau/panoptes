@@ -16,10 +16,10 @@ mod resolve;
 
 pub use resolve::resolve_session;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use panoptes_dash_core::display_text::{clean_text, is_deceptive};
 use panoptes_dash_core::engine::DashboardEngine;
-use panoptes_dash_protocol::DashboardState;
+use panoptes_dash_protocol::{DashboardState, ProviderManifest};
 use serde::Serialize;
 use std::io::{self, Write};
 
@@ -31,6 +31,19 @@ async fn poll_sessions(engine: &mut DashboardEngine) -> DashboardState {
         print_warnings(&state.errors);
     }
     state
+}
+
+/// Checks that one of `providers` is the one named `agent_id`: a mistyped name must not look like
+/// a provider that has nothing to show.
+fn require_provider(providers: &[ProviderManifest], agent_id: &str) -> Result<()> {
+    if providers.iter().any(|p| p.agent_id == agent_id) {
+        return Ok(());
+    }
+    let known: Vec<&str> = providers.iter().map(|p| p.agent_id.as_str()).collect();
+    bail!(
+        "Provider '{agent_id}' does not exist (available: {})",
+        known.join(", ")
+    );
 }
 
 /// Writes what `render` produces to stdout, without terminal control codes.
