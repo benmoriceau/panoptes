@@ -1,7 +1,8 @@
 //! Test-only plugins: POSIX `sh` scripts that answer JSON-RPC requests with canned replies.
 //!
 //! The scripts need nothing but `/bin/sh` and its `printf` builtin. Each one appends every
-//! request it receives to `<script>.requests`, so tests can check what the host sent.
+//! request it receives to `<script>.requests`, so tests can check what the host sent, and
+//! creates `<script>.eof` when its stdin ends.
 
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -11,7 +12,16 @@ use std::path::{Path, PathBuf};
 struct Rule {
     pattern: String,
     lines: Vec<Line>,
-    exit: bool,
+    then: Then,
+}
+
+/// What the plugin does after printing the lines of a [`Rule`].
+#[derive(Clone, Copy)]
+enum Then {
+    ReadOn,
+    Exit,
+    /// Stay alive, with stdin open, without ever reading it again.
+    StopReading,
 }
 
 impl Rule {
@@ -19,7 +29,7 @@ impl Rule {
         Self {
             pattern,
             lines: vec![Line::Reply(reply_fields(reply))],
-            exit: false,
+            then: Then::ReadOn,
         }
     }
 }
@@ -35,6 +45,7 @@ enum Line {
 pub(super) struct FakePlugin {
     handshake: Rule,
     rules: Vec<Rule>,
+    on_shutdown: Then,
 }
 
 impl FakePlugin {
@@ -48,6 +59,7 @@ impl FakePlugin {
                 &json!({ "result": manifest }),
             ),
             rules: Vec::new(),
+            on_shutdown: Then::Exit,
         }
     }
 
@@ -85,6 +97,18 @@ impl FakePlugin {
         self
     }
 
+    /// Answers the handshake, then never reads stdin again.
+    pub(super) fn stops_reading_after_handshake(mut self) -> Self {
+        self.handshake.then = Then::StopReading;
+        self
+    }
+
+    /// Answers `agent.shutdown` but only exits at the end of stdin; see [`saw_end_of_stdin`].
+    pub(super) fn exits_at_end_of_stdin(mut self) -> Self {
+        self.on_shutdown = Then::ReadOn;
+        self
+    }
+
     /// Writes the script as an executable file at `path` (parent directories are created).
     pub(super) fn install(self, path: &Path) -> PathBuf {
         std::fs::create_dir_all(path.parent().expect("script path has a parent")).unwrap();
@@ -94,7 +118,7 @@ impl FakePlugin {
 
     fn script(&self) -> String {
         let shutdown = Rule {
-            exit: true,
+            then: self.on_shutdown,
             ..Rule::reply(
                 method_pattern("agent.shutdown"),
                 &json!({ "result": { "ok": true } }),
@@ -119,7 +143,7 @@ impl FakePlugin {
         for rule in arms {
             write_arm(&mut script, rule);
         }
-        script.push_str("  esac\ndone\n");
+        script.push_str("  esac\ndone\n: > \"$0.eof\"\n");
         script
     }
 }
@@ -137,17 +161,29 @@ fn write_arm(script: &mut String, rule: &Rule) {
         }
         .unwrap();
     }
-    if rule.exit {
-        script.push_str("      exit 0\n");
+    match rule.then {
+        Then::ReadOn => {}
+        Then::Exit => script.push_str("      exit 0\n"),
+        // `exec`, so that killing the plugin also ends the sleep.
+        Then::StopReading => script.push_str("      exec sleep 300\n"),
     }
     script.push_str("      ;;\n");
 }
 
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut file = path.as_os_str().to_owned();
+    file.push(suffix);
+    file.into()
+}
+
+/// Whether a plugin installed at `path` has read its stdin to the end.
+pub(super) fn saw_end_of_stdin(path: &Path) -> bool {
+    beside(path, ".eof").exists()
+}
+
 /// The requests a plugin installed at `path` has received so far, as JSON values.
 pub(super) fn received_requests(path: &Path) -> Vec<Value> {
-    let mut log = path.as_os_str().to_owned();
-    log.push(".requests");
-    std::fs::read_to_string(log)
+    std::fs::read_to_string(beside(path, ".requests"))
         .unwrap_or_default()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

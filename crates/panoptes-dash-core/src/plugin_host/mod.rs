@@ -23,6 +23,12 @@
 //!   `agent.resume_session` are called only when the manifest sets `supports_start_session`
 //!   or `supports_resume_session`; a `-32601` reply is [`StartSessionError::Unsupported`] or
 //!   [`ResumeSessionError::Unsupported`].
+//! * **Slow plugins cannot block the host.** A call's timeout includes the time the plugin
+//!   takes to read the request, so a plugin that stops reading its stdin makes calls time out
+//!   and no more. A request that has not started to reach the plugin when its call times out or
+//!   is cancelled is never sent.
+//! * **Shutdown is `agent.shutdown`, then the end of stdin.** A plugin that has not exited
+//!   shortly after that is killed.
 //! * **stderr is discarded**, so plugin logs cannot corrupt the TUI.
 //!
 //! Starting a plugin fails with a [`PluginHostError`]. Adapter calls fail with an
@@ -516,11 +522,7 @@ impl AgentAdapter for StdioPluginAdapter {
     }
 
     async fn shutdown(&self) {
-        if let Err(err) = self
-            .rpc
-            .call(methods::SHUTDOWN, None, self.timeouts.shutdown)
-            .await
-        {
+        if let Err(err) = self.rpc.shutdown(self.timeouts.shutdown).await {
             debug!(plugin = %self.label, error = %error_chain(&err), "shutdown not acknowledged");
         }
         let Some(mut child) = self.child.lock().await.take() else {
@@ -535,5 +537,6 @@ impl AgentAdapter for StdioPluginAdapter {
                 }
             }
         }
+        self.rpc.disconnect();
     }
 }

@@ -56,7 +56,7 @@ flowchart TD
 
     subgraph Providers["Providers & Plugin Host"]
         Builtins["Built-in AgentAdapters (blocking work via spawn_blocking)"]
-        Plugin["StdioPluginAdapter + RpcClient (stdin Mutex writer + stdout read_loop)"]
+        Plugin["StdioPluginAdapter + RpcClient (stdin write_loop + stdout read_loop)"]
         Relay["forward_notifications task"]
     end
 
@@ -106,7 +106,8 @@ flowchart TD
 
 | Mechanism | Type & Capacity | Producer(s) → Consumer(s) | Semantics & Backpressure |
 |---|---|---|---|
-| Plugin pipe (`stdin` / `stdout`) | OS pipes (UTF-8 NDJSON) | `RpcClient` ↔ child plugin | `RpcClient` serializes writes with `tokio::sync::Mutex`; a dedicated `read_loop` task splits `stdout` on `\n`. `stderr` goes to `/dev/null`. |
+| Plugin pipe (`stdin` / `stdout`) | OS pipes (UTF-8 NDJSON) | `RpcClient` ↔ child plugin | A dedicated `write_loop` task owns `stdin` and writes whole lines, one at a time; a dedicated `read_loop` task splits `stdout` on `\n`. `stderr` goes to `/dev/null`. |
+| `RpcClient` outbox | `tokio::sync::mpsc` (`16`, `OUTBOX_CAPACITY`) | `RpcClient::call` → `write_loop` | Complete request lines. When a plugin stops reading, the outbox fills and further calls wait for room inside their own timeout. A line that has been started is always finished, even if its caller is cancelled; a line whose caller stopped waiting before its first byte was written is dropped, so a message reported as failed is not sent later from the queue. |
 | `Pending` map | `std::sync::Mutex<Option<HashMap<u64, oneshot::Sender>>>` | `RpcClient::call` ↔ `read_loop` | Matches replies by `id`. Timeouts remove the entry; `stdout` EOF closes the map and wakes all callers with `TransportError::Closed`. |
 | `plugin_tx` / `plugin_rx` | `tokio::sync::mpsc` (`1024`) | `StdioPluginAdapter` (`read_loop`) → `forward_notifications` | Awaits room when full; stalls `read_loop` rather than dropping plugin notifications. |
 | `ingest_tx` / `ingest_rx` | `tokio::sync::mpsc` (`1024`, `INGEST_CAPACITY`) | `forward_notifications` → `DashboardEngine` | Relay awaits room (`send`), which pauses the plugin's `read_loop`. Engine also drains `ingest_rx` during `poll_while_ingesting()`. |
@@ -295,7 +296,7 @@ sequenceDiagram
     Eng->>Eng: "ingest_rx.close() (unblock waiting plugins)"
     loop For each registered adapter
         Eng->>Plug: "adapter.shutdown()"
-        Plug->>Plug: "agent.shutdown RPC (250ms) -> wait (250ms) -> kill()"
+        Plug->>Plug: "agent.shutdown RPC (250ms) -> close stdin -> wait (250ms) -> kill()"
     end
     EngTask-->>Loop: "engine task joined"
 ```
@@ -376,8 +377,8 @@ See the module-level `//!` docs inside `crates/panoptes-dash-providers/src/` for
 
 - `discovery.rs`: scans `<config dir>/panoptes/plugins/` for executable regular files.
 - `process.rs`: spawns discovered executables directly (`PluginCommand::Executable`, no shell) and spawns whitespace `--plugin` strings via `sh -c` (`PluginCommand::Shell`). Pipes `stdin`/`stdout`, sets `stderr` to `/dev/null`, and enables `kill_on_drop(true)`.
-- `rpc.rs`: `RpcClient` assigns monotonically increasing `u64` request IDs, enforces per-call timeouts, matches responses by `id`, logs/skips malformed `stdout` lines, drops late replies, and forwards `PluginNotification`s to the bounded `plugin_tx` channel. Plugin error messages and logged lines lose their terminal control codes here.
-- `mod.rs`: `StdioPluginAdapter` implements `AgentAdapter`, performs `agent.handshake` on startup (refusing an `agent_id` with control characters), maps `-32601` (*Method not found*) on optional methods to empty results / `SendError::Unsupported` / `StartSessionError::Unsupported` / `ResumeSessionError::Unsupported`, forwards `agent.start_session` and `agent.resume_session` when `supports_start_session` / `supports_resume_session` are set, and handles `agent.shutdown` + `child.kill()` fallback.
+- `rpc.rs`: `RpcClient` assigns monotonically increasing `u64` request IDs, enforces per-call timeouts that cover queueing, writing and waiting for the reply, matches responses by `id`, logs/skips malformed `stdout` lines, drops late replies, and forwards `PluginNotification`s to the bounded `plugin_tx` channel. Plugin error messages and logged lines lose their terminal control codes here.
+- `mod.rs`: `StdioPluginAdapter` implements `AgentAdapter`, performs `agent.handshake` on startup (refusing an `agent_id` with control characters), maps `-32601` (*Method not found*) on optional methods to empty results / `SendError::Unsupported` / `StartSessionError::Unsupported` / `ResumeSessionError::Unsupported`, forwards `agent.start_session` and `agent.resume_session` when `supports_start_session` / `supports_resume_session` are set, and shuts a plugin down with `agent.shutdown`, the end of `stdin`, and a `child.kill()` fallback. Each of the first two steps has its own timeout, so a stuck plugin cannot keep `panoptes` from quitting.
 
 ### 5.4 Terminal Interaction Layer (`crates/panoptes-dash-core/src/terminal/`)
 

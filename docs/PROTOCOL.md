@@ -330,6 +330,7 @@ sequenceDiagram
 
     Core->>Plug: "agent.shutdown (250ms timeout)"
     Plug-->>Core: "{ok: true}"
+    Core->>Plug: "end of stdin"
     Note over Plug: "Plugin exits (250ms wait before SIGKILL)"
 ```
 
@@ -342,7 +343,9 @@ sequenceDiagram
 | `agent.send_message` | `3 s` | Only invoked if `supports_send_message` is `true` and the session is verified in the plugin's own poll. |
 | `agent.start_session` | `5 s` | Only invoked if `supports_start_session` is `true`. |
 | `agent.resume_session` | `5 s` | Only invoked if `supports_resume_session` is `true`, for a closed session from the plugin's own poll. |
-| `agent.shutdown` | `250 ms` RPC + `250 ms` exit wait | Process is killed (`SIGKILL`) if it does not exit in time; `kill_on_drop(true)` also cleans up on drop. |
+| `agent.shutdown` | `250 ms` RPC + `250 ms` exit wait | The core closes the plugin's `stdin` after the RPC. Process is killed (`SIGKILL`) if it does not exit in time; `kill_on_drop(true)` also cleans up on drop. |
+
+Each timeout starts when the core makes the call, so it includes the time the plugin takes to read the request from `stdin`.
 
 ### 3.4 Core → Plugin Request Reference
 
@@ -357,7 +360,7 @@ All method string constants live in `panoptes_dash_protocol::methods`.
 | `agent.send_message` | `supports_send_message` | Required `{"session_id": string, "message": string, "from"?: SessionEndpoint}` | `SendMessageResult` | Mapped to `SendError::Unsupported`. |
 | `agent.start_session` | `supports_start_session` | Optional `{"cwd"?: string, "prompt"?: string}` | `StartSessionResult` | Mapped to `StartSessionError::Unsupported`. |
 | `agent.resume_session` | `supports_resume_session` | Required `{"session_id": string}` | `ResumeSessionResult` | Mapped to `ResumeSessionError::Unsupported`. |
-| `agent.shutdown` | Always called | None | `{"ok": true}` | Ignored; host still waits `250 ms` then kills process. |
+| `agent.shutdown` | Always called | None | `{"ok": true}` | Ignored; host still closes `stdin`, waits `250 ms`, then kills process. |
 
 Behavioral rules:
 - **Agent ID enforcement (`agent.list_sessions`)**: sessions with an empty `agent_id` inherit the plugin manifest's `agent_id`. Sessions claiming a different `agent_id` are ignored and reported in `DashboardState::errors`.
@@ -403,9 +406,10 @@ Standard JSON-RPC 2.0 error codes (`panoptes_dash_protocol::error_codes`):
 | `-32603` | `INTERNAL_ERROR` | Internal plugin error (e.g. failed to encode response). |
 | `-32000`…`-32099` | `SERVER_ERROR` (`-32000`) | Implementation-defined plugin handler failure. |
 
-Host behavior on plugin output:
+Host behavior on plugin input and output:
 - **Malformed lines**: non-UTF-8, non-JSON, invalid response objects, or unknown notifications written to `stdout` are logged at `warn` level and skipped without crashing the plugin.
 - **Late replies**: responses arriving after their call's timeout are dropped.
+- **Slow readers**: requests always arrive as whole lines. If the plugin stops reading `stdin`, calls time out as usual. When it reads again it gets what was already in the pipe, but not the requests that were still waiting in the core when their call timed out or was cancelled, so request `id`s can skip numbers.
 - **Backpressure**: notifications go through a bounded channel (`INGEST_CAPACITY = 1024`). When full, `RpcClient` pauses reading `stdout` until the engine drains room (notifications are never dropped, and the engine continues draining `ingest_rx` during polls so replies are not deadlocked).
 - **EOF**: when the plugin closes `stdout`, all waiting calls immediately fail with `TransportError::Closed`.
 
