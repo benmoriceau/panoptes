@@ -166,10 +166,13 @@ fn tui_detail_view_and_compose_message_delivers_to_simulated_claude_and_shows_re
     // Simulated Claude receives via fake `tmux send-keys` and appends the echo reply.
     tui.wait_for_text("echo: hello from tui e2e", WAIT);
 
-    // Close detail view (`Esc`) and quit (`q`). Wait for the grid's own footer in between: the
-    // title is on screen in both views, and `Esc` directly followed by `q` reads as `Alt+q`.
+    // Close detail view (`Esc`) and quit (`q`), but not before the conversation is off the screen:
+    // `Esc` directly followed by `q` reads as `Alt+q`. The footer of the grid tells nothing, as it
+    // stays visible under the detail view.
     tui.send_key(Key::Esc);
-    tui.wait_for_text("q: Quit", WAIT);
+    tui.wait_for_predicate("the detail view to close", WAIT, |screen| {
+        !screen.contains("echo: hello from tui e2e")
+    });
     tui.quit_and_wait();
 }
 
