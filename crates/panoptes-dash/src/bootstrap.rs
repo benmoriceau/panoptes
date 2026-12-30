@@ -6,6 +6,7 @@
 pub mod async_runtime;
 pub mod logging;
 pub mod paths;
+pub mod signals;
 
 use crate::cli::GlobalArgs;
 use anyhow::{Context, Result};

@@ -9,6 +9,7 @@
 use super::screen::{DEFAULT_COLS, DEFAULT_ROWS, Screen};
 use rustix::fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
 use std::fs::{self, File};
@@ -67,12 +68,7 @@ impl PtySession {
         )
         .expect("open PTY slave");
 
-        let winsize = Winsize {
-            ws_row: u16::try_from(rows).expect("rows fit in u16"),
-            ws_col: u16::try_from(cols).expect("cols fit in u16"),
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
+        let winsize = winsize(cols, rows);
         tcsetwinsize(&master, winsize).expect("tcsetwinsize on master");
         tcsetwinsize(&slave, winsize).expect("tcsetwinsize on slave");
 
@@ -163,6 +159,42 @@ impl PtySession {
         }
     }
 
+    /// Sends `signal` to the running dashboard.
+    pub fn signal(&self, signal: Signal) {
+        let child = self.child.as_ref().expect("child still running");
+        kill_process(Pid::from_child(child), signal).expect("signal panoptes");
+    }
+
+    /// Whether the dashboard currently shows the terminal's cursor.
+    pub fn cursor_visible(&self) -> bool {
+        self.screen.lock().expect("screen lock").cursor_visible()
+    }
+
+    /// Changes the size of the terminal, which the dashboard redraws completely.
+    pub fn resize(&self, cols: usize, rows: usize) {
+        let master = self.master_write.as_ref().expect("PTY master still open");
+        tcsetwinsize(master, winsize(cols, rows)).expect("tcsetwinsize on master");
+    }
+
+    /// Stops taking the dashboard's output, as a stalled remote connection does: its writes block
+    /// once the kernel's buffer is full.
+    pub fn stop_reading(&mut self) {
+        self.stop_reader.store(true, Ordering::Relaxed);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+
+    /// Takes the terminal away, as closing its window does, sends `SIGHUP`, and returns how the
+    /// dashboard exits.
+    pub fn hang_up(mut self, timeout: Duration) -> ExitStatus {
+        // The reader has the only other descriptor of the PTY master.
+        self.stop_reading();
+        self.master_write.take();
+        self.signal(Signal::HUP);
+        self.wait_exit(timeout)
+    }
+
     /// Snapshot of the current rendered screen text.
     pub fn screen_text(&self) -> String {
         self.screen.lock().expect("screen lock").text()
@@ -211,9 +243,12 @@ impl PtySession {
 
     /// Sends `q` to quit the dashboard, asserts exit status 0, and verifies that the alternate
     /// screen was entered and cleanly left.
+    ///
+    /// The time limit is generous: quitting first finishes an action in progress, and macOS can
+    /// take seconds to check each new script that the action runs.
     pub fn quit_and_wait(mut self) {
         self.send_key(Key::Char('q'));
-        let (status, screen) = self.wait_closed(Duration::from_secs(5));
+        let (status, screen) = self.wait_closed(Duration::from_secs(20));
         assert!(
             status.success(),
             "panoptes did not exit cleanly after 'q': {status}\n--- SCREEN ---\n{}\n--- END SCREEN ---",
@@ -233,11 +268,8 @@ impl PtySession {
             }
             thread::sleep(Duration::from_millis(10));
         }
-        self.stop_reader.store(true, Ordering::Relaxed);
         self.master_write.take();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        self.stop_reading();
         let screen = self.screen.lock().expect("screen lock").clone();
         assert!(
             screen.entered_alt_screen(),
@@ -250,7 +282,8 @@ impl PtySession {
         (status, screen)
     }
 
-    fn wait_exit(&mut self, timeout: Duration) -> ExitStatus {
+    /// Waits for the dashboard to exit on its own.
+    pub fn wait_exit(&mut self, timeout: Duration) -> ExitStatus {
         let child = self.child.as_mut().expect("child still running");
         let deadline = Instant::now() + timeout;
         loop {
@@ -279,11 +312,17 @@ impl Drop for PtySession {
             let _ = child.kill();
             let _ = child.wait();
         }
-        self.stop_reader.store(true, Ordering::Relaxed);
         self.master_write.take();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        self.stop_reading();
+    }
+}
+
+fn winsize(cols: usize, rows: usize) -> Winsize {
+    Winsize {
+        ws_row: u16::try_from(rows).expect("rows fit in u16"),
+        ws_col: u16::try_from(cols).expect("cols fit in u16"),
+        ws_xpixel: 0,
+        ws_ypixel: 0,
     }
 }
 

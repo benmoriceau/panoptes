@@ -203,6 +203,12 @@ Resuming runs the agent CLI's own resume command in a new tab, pane or window of
 
 ### Exit codes
 
+The dashboard exits with status `0` when you quit it and `1` on an error. `SIGTERM`, `SIGHUP`
+(closing its terminal window) and `SIGINT` also restore the terminal and shut the plugins down
+first, then give the usual status of 128 plus the signal number: `143`, `129` and `130`. A second
+signal ends it at once. The subcommands do not handle signals: one that is interrupted stops where
+it is.
+
 `list` and the commands that look a session up wait for every provider, up to 10 seconds: the
 first read of a large session history can take a while. If a provider fails or needs longer,
 `list` still exits with status `0`, but says that the list is incomplete and names the provider

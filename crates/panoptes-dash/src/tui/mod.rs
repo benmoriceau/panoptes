@@ -28,3 +28,4 @@ pub(crate) mod widgets;
 
 pub use crate::format::{format_usage_plain, format_usd, shorten_home_path};
 pub use event_loop::{DashboardStores, run_tui};
+pub use terminal::restore_within;
