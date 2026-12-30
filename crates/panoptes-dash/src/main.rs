@@ -17,9 +17,20 @@ use bootstrap::Runtime;
 use bootstrap::logging::{self, LogSink};
 use clap::Parser;
 use cli::{Cli, Command};
+use std::process::ExitCode;
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            commands::print_error(&err);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> anyhow::Result<()> {
     let Cli { command, global } = Cli::parse();
 
     let dashboard = command.is_none();

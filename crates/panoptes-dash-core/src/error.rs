@@ -15,6 +15,7 @@
 //! Each error's `Display` describes only its own level; the underlying cause is available
 //! through [`std::error::Error::source`] (`anyhow`'s `{:#}` prints the whole chain).
 
+use crate::display_text::clean_line_in_place;
 use crate::plugin_host::CallError;
 use std::error::Error as StdError;
 use std::fmt::Write as _;
@@ -322,7 +323,8 @@ impl AdapterError {
 /// Result of an [`AgentAdapter`](crate::adapter::AgentAdapter) call.
 pub type AdapterResult<T> = Result<T, AdapterError>;
 
-/// `err` followed by each of its sources, separated by `": "`.
+/// `err` followed by each of its sources, separated by `": "`, cleaned for display: a cause can
+/// quote a plugin or an external command.
 pub(crate) fn error_chain(err: &(dyn StdError + 'static)) -> String {
     let mut text = err.to_string();
     let mut source = err.source();
@@ -331,6 +333,7 @@ pub(crate) fn error_chain(err: &(dyn StdError + 'static)) -> String {
         let _ = write!(text, ": {cause}");
         source = cause.source();
     }
+    clean_line_in_place(&mut text);
     text
 }
 

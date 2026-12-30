@@ -330,6 +330,11 @@ Startup order in `Runtime::start`:
   - When a `supports_poll` provider stops reporting a previously open non-pushed session, `SessionStore` retains it with `status = SessionStatus::Close`, `pid = None`, and `status_detail = Some("session closed")`.
   - Polled sessions with an empty `agent_id` inherit the adapter's `agent_id`; sessions claiming another `agent_id` are dropped and reported in `DashboardState::errors`.
   - `SessionUpsert` with `updated_at_ms == 0` is stamped with the engine's current clock (`now_ms()`).
+- **Display Text (`display.rs`, on top of `display_text.rs`)**:
+  - Every displayed string is stripped of terminal control codes once, as it enters the engine: polled and pushed sessions, link summaries (including `links.json`), pushed transcripts, quotas, poll errors, model names, and the receipts and failure reasons of actions. Whole escape sequences go, not only their `ESC` byte; an unterminated one loses only its introducer, so it cannot hide the text after it.
+  - Polled transcripts are cleaned in `get_conversation`, on the blocking pool. Text that is already clean is scanned but not copied.
+  - `agent_id` and `session_id` are never altered: a session, pushed transcript or quota whose id contains a control character is ignored (reported in `DashboardState::errors` when polled, logged when pushed).
+  - `cwd` is cleaned in `sessions` only. `verified` keeps it exactly as reported, because sessions are resumed and restarted in it.
 - **Peer Link Store (`peer_links.rs`)**:
   - Confirmed sends with a sender endpoint (`panoptes send --from ...` / `PANOPTES_SESSION_ID` / ancestor-PID auto-detection) are wrapped in `[Panoptes Peer from <agent_id>/<session_id>]` and persisted atomically to `<config_dir>/panoptes/links.json` (guarded on Unix by `flock` on `links.json.lock`).
   - `DashboardEngine::tick_once` reloads `links.json` off the Tokio runtime (cached by `(len, mtime_ms)`) so cross-agent links between built-in providers and plugins appear live without polling agent-specific transports.
@@ -364,8 +369,8 @@ See the module-level `//!` docs inside `crates/panoptes-dash-providers/src/` for
 
 - `discovery.rs`: scans `<config dir>/panoptes/plugins/` for executable regular files.
 - `process.rs`: spawns discovered executables directly (`PluginCommand::Executable`, no shell) and spawns whitespace `--plugin` strings via `sh -c` (`PluginCommand::Shell`). Pipes `stdin`/`stdout`, sets `stderr` to `/dev/null`, and enables `kill_on_drop(true)`.
-- `rpc.rs`: `RpcClient` assigns monotonically increasing `u64` request IDs, enforces per-call timeouts, matches responses by `id`, logs/skips malformed `stdout` lines, drops late replies, and forwards `PluginNotification`s to the bounded `plugin_tx` channel.
-- `mod.rs`: `StdioPluginAdapter` implements `AgentAdapter`, performs `agent.handshake` on startup, maps `-32601` (*Method not found*) on optional methods to empty results / `SendError::Unsupported` / `StartSessionError::Unsupported` / `ResumeSessionError::Unsupported`, forwards `agent.start_session` and `agent.resume_session` when `supports_start_session` / `supports_resume_session` are set, and handles `agent.shutdown` + `child.kill()` fallback.
+- `rpc.rs`: `RpcClient` assigns monotonically increasing `u64` request IDs, enforces per-call timeouts, matches responses by `id`, logs/skips malformed `stdout` lines, drops late replies, and forwards `PluginNotification`s to the bounded `plugin_tx` channel. Plugin error messages and logged lines lose their terminal control codes here.
+- `mod.rs`: `StdioPluginAdapter` implements `AgentAdapter`, performs `agent.handshake` on startup (refusing an `agent_id` with control characters), maps `-32601` (*Method not found*) on optional methods to empty results / `SendError::Unsupported` / `StartSessionError::Unsupported` / `ResumeSessionError::Unsupported`, forwards `agent.start_session` and `agent.resume_session` when `supports_start_session` / `supports_resume_session` are set, and handles `agent.shutdown` + `child.kill()` fallback.
 
 ### 5.4 Terminal Interaction Layer (`crates/panoptes-dash-core/src/terminal/`)
 
@@ -461,6 +466,7 @@ For the complete end-to-end playbook (discovery, protocol mapping, templates, te
 - **No unverified terminal injection**: messages sent via the TUI or CLI only reach sessions reported by a `supports_send_message` provider's own poll. Pushed sessions are display-only, and plugin sessions are never typed into by the core. Session launches validate working directories against control characters, sanitize prompts, and route strictly through providers declaring `supports_start_session`.
 - **Verified resumes**: only closed sessions reported by a `supports_resume_session` provider's own poll can be resumed, through that provider, which re-checks the session on disk before launching anything. Pushed sessions are never resumed.
 - **Restarts never lose a session to a refusal**: the same rules apply to restarts through a `supports_restart_session` provider, which stops a live process only after checking that the session can be reopened.
+- **No terminal control codes from content**: transcripts, plugins and external commands are untrusted text, so no C0 control (`ESC` included), DEL or C1 control from them reaches the terminal; only newlines and tabs keep their meaning in multi-line text. The engine cleans displayed text and refuses ids with control characters (see [5.1](#51-dashboard-engine-cratespanoptes-dash-coresrcengine)). As a second barrier, the CLI cleans everything it prints (text, warnings and errors), `--json` output escapes DEL and C1 as `\u00XX`, and the TUI blanks any control character left in a rendered frame (`widgets/control_guard.rs`).
 - **PID & prompt safety**: built-in providers re-verify process liveness, PID ownership (against PID reuse), and prompt status before typing `SanitizedMessage` without stealing focus.
 
 ### Platform Runtime Files

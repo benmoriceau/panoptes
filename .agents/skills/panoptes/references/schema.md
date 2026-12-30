@@ -2,6 +2,8 @@
 
 Reference schemas matching `crates/panoptes-dash-protocol/src/lib.rs` printed by `panoptes list --json`, `panoptes show <id> --json`, `panoptes send --json`, `panoptes start --json`, and `panoptes resume --json`.
 
+Text fields carry no terminal escape sequences or control characters, except newlines and tabs in message `content`. `metadata` is passed through as the provider reported it.
+
 ## `DashboardState` (`list --json`)
 
 ```json

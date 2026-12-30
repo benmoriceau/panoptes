@@ -26,6 +26,18 @@ use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
+/// Checks that `output` holds no control character other than newlines.
+pub fn assert_no_control_chars(output: &str) {
+    let found: Vec<char> = output
+        .chars()
+        .filter(|c| c.is_control() && *c != '\n')
+        .collect();
+    assert!(
+        found.is_empty(),
+        "control characters {found:?} in {output:?}"
+    );
+}
+
 /// Closed session with tool calls and usage.
 pub const ALPHA: &str = "aaaa1111-0000-4000-8000-000000000001";
 /// Second closed session sharing the `aaaa` prefix with [`ALPHA`].

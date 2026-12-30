@@ -21,6 +21,8 @@ For internal system architecture and how components communicate inside `panoptes
 
 Every type below is defined in [`crates/panoptes-dash-protocol/src/lib.rs`](../crates/panoptes-dash-protocol/src/lib.rs).
 
+Displayed strings may contain anything, but the core removes terminal escape sequences and control characters from them. Newlines and tabs are kept in `ConversationMessage::content` and become spaces in one-line fields such as `title`. Identifiers are never altered, so they must not contain control characters: a plugin whose `agent_id` does is refused at the handshake, and sessions and transcripts whose `agent_id` or `session_id` does are ignored.
+
 ### 2.1 `ProviderManifest`
 
 Identifies an agent provider (returned by `agent.handshake`, and listed in `DashboardState::providers`).

@@ -5,6 +5,7 @@
 
 pub mod adapter;
 pub mod clock;
+pub mod display_text;
 pub mod engine;
 pub mod error;
 pub mod peer_links;

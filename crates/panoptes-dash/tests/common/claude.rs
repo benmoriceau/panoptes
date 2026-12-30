@@ -31,6 +31,40 @@ pub fn project_dir_name(cwd: &Path) -> String {
 /// it) and last working in `later_cwd`, as when Claude `cd`s into a subdirectory. Its process
 /// is gone unless a pid file is written too.
 pub fn write_transcript(fixture: &Fixture, project: &Path, later_cwd: &Path) -> PathBuf {
+    write_exchange(
+        fixture,
+        project,
+        later_cwd,
+        "Fix the flaky resume test",
+        "Fixed.",
+    )
+}
+
+/// Writes a transcript of [`CLAUDE_SESSION`] whose text carries terminal control codes: an OSC 0
+/// (window title) and colors in the prompt, which becomes the session title, and an OSC 52
+/// (clipboard write), an 8-bit CSI and a DEL in the reply.
+pub fn write_hostile_transcript(fixture: &Fixture, project: &Path) -> PathBuf {
+    write_exchange(
+        fixture,
+        project,
+        project,
+        "Fix\x1b]0;OWNED\x07 the \x1b[31mflaky\x1b[0m test",
+        "Fixed.\x1b]52;c;ZXZpbA==\x07\nAll \u{9b}32mgreen\x7f.",
+    )
+}
+
+/// What a terminal shows of the title and reply of [`write_hostile_transcript`].
+pub const HOSTILE_TITLE: &str = "Fix the flaky test";
+/// See [`HOSTILE_TITLE`].
+pub const HOSTILE_REPLY: &str = "Fixed.\nAll green.";
+
+fn write_exchange(
+    fixture: &Fixture,
+    project: &Path,
+    later_cwd: &Path,
+    prompt: &str,
+    reply: &str,
+) -> PathBuf {
     let line = |cwd: &Path, message: serde_json::Value| {
         json!({
             "type": message["role"],
@@ -42,13 +76,10 @@ pub fn write_transcript(fixture: &Fixture, project: &Path, later_cwd: &Path) -> 
         .to_string()
     };
     let lines = [
-        line(
-            project,
-            json!({ "role": "user", "content": "Fix the flaky resume test" }),
-        ),
+        line(project, json!({ "role": "user", "content": prompt })),
         line(
             later_cwd,
-            json!({ "id": "msg-1", "role": "assistant", "content": "Fixed." }),
+            json!({ "id": "msg-1", "role": "assistant", "content": reply }),
         ),
     ];
     let dir = claude_dir(fixture)

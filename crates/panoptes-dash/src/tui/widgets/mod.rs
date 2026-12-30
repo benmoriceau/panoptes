@@ -4,6 +4,7 @@
 //! [`Widget`]: ratatui::widgets::Widget
 
 pub mod cluster_frame;
+pub mod control_guard;
 pub mod detail;
 pub mod empty_state;
 pub mod footer;

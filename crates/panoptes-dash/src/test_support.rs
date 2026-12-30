@@ -65,6 +65,11 @@ pub fn session(id: &str) -> SessionBuilder {
 pub struct SessionBuilder(SessionSnapshot);
 
 impl SessionBuilder {
+    pub fn title(mut self, title: &str) -> Self {
+        self.0.title = title.into();
+        self
+    }
+
     pub fn status(mut self, status: SessionStatus) -> Self {
         self.0.status = status;
         self

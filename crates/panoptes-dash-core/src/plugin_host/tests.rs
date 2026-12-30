@@ -206,6 +206,42 @@ async fn start_fails_for_an_invalid_manifest() {
 }
 
 #[tokio::test]
+async fn start_refuses_an_agent_id_with_control_characters() {
+    let installed = install(FakePlugin::capable("fake\u{1b}]0;OWNED\u{7}"));
+    let (result, _) = start(via_sh(&installed)).await;
+    let err = result.err().expect("hostile agent id must fail");
+    assert!(
+        matches!(err, PluginHostError::InvalidAgentId { .. }),
+        "{err:?}"
+    );
+    assert!(!err.to_string().chars().any(char::is_control), "{err:?}");
+}
+
+#[tokio::test]
+async fn manifest_text_and_rpc_errors_lose_their_control_codes() {
+    let plugin = FakePlugin::new(json!({
+        "agent_id": "fake",
+        "display_name": "\u{1b}[1mFake\u{1b}[0m Agent\u{1b}]52;c;ZXZpbA==\u{7}",
+        "protocol_version": "0.1.0\u{9b}2J",
+        "supports_poll": true,
+        "supports_push": true
+    }))
+    .on(
+        methods::LIST_SESSIONS,
+        error_reply(error_codes::SERVER_ERROR, "sessions\u{1b}[2J broken\u{7}"),
+    );
+    let (adapter, _plugin) = spawn_plugin(plugin).await;
+    assert_eq!(adapter.manifest().display_name, "Fake Agent");
+    assert_eq!(adapter.manifest().protocol_version, "0.1.0");
+
+    let err = adapter
+        .poll_sessions(&PollContext::default())
+        .await
+        .unwrap_err();
+    assert_eq!(rpc_error(&err).message, "sessions broken");
+}
+
+#[tokio::test]
 async fn noise_on_stdout_does_not_break_the_plugin() {
     let plugin = FakePlugin::capable("fake")
         .after_handshake("not-json-noise")

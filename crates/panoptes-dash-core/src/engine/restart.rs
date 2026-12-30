@@ -12,6 +12,7 @@
 //!   provider.
 
 use super::clustering::SessionMap;
+use super::display;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions};
 use crate::error::{RestartSessionError, error_chain};
 use crate::provider_support::process::validate_model_name;
@@ -41,10 +42,11 @@ pub(super) async fn restart(
                 .unwrap_or_else(|| "interactive confirmation".to_string()),
         });
     }
-    let result = adapter
+    let mut result = adapter
         .restart_session(target, model.as_deref(), options)
         .await
         .map_err(into_restart_error)?;
+    display::clean_note(&mut result.launch);
     if !result.ok {
         let reason = result
             .launch

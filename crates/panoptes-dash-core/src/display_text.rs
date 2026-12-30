@@ -1,0 +1,361 @@
+//! Strips terminal control codes from text that will be shown in a terminal.
+//!
+//! Transcripts, plugins and external commands produce text `panoptes` does not control: web
+//! pages, files and command output that agents read. Printed raw, an escape sequence in it can
+//! write the clipboard (OSC 52), rename the window (OSC 0) or redraw the screen. The engine
+//! cleans every displayed string with this module as it enters; see `engine/display.rs`.
+//!
+//! - [`clean_text`] keeps newlines and tabs, for multi-line text such as messages.
+//! - [`clean_line`] turns them into spaces, for text shown on one line such as titles.
+//! - [`has_control_chars`] finds identifiers that cannot be shown and must not be altered.
+//!
+//! Whole escape sequences are removed, not only their ESC byte: colored `ok` becomes `ok`, not
+//! `[32mok[0m`. Text that is already clean is borrowed, not copied: transcripts can be tens of
+//! megabytes.
+
+use std::borrow::Cow;
+
+/// Longest OSC, DCS, SOS, PM or APC sequence removed together with its payload, in bytes.
+///
+/// It fits the 4096-byte payload chunks of the kitty graphics protocol. A longer sequence, or
+/// one that is never terminated, only loses its introducer: its payload stays visible instead
+/// of silently taking the rest of the message with it.
+const MAX_STRING_SEQUENCE: usize = 8 * 1024;
+
+/// Longest CSI sequence removed together with its parameters, in bytes.
+const MAX_CSI: usize = 64;
+
+/// How many bytes [`first_dirty`] checks at a time.
+const SCAN_CHUNK: usize = 64;
+
+/// What newlines and tabs mean in the text being cleaned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// They are kept; CRLF and lone CR become a newline.
+    MultiLine,
+    /// They become a space, as do CRLF and lone CR.
+    SingleLine,
+}
+
+/// `text` without terminal escape sequences or control characters other than `\n` and `\t`.
+///
+/// CRLF and lone CR become `\n`.
+pub fn clean_text(text: &str) -> Cow<'_, str> {
+    clean(text, Layout::MultiLine)
+}
+
+/// `text` without terminal escape sequences or control characters, on a single line: newlines
+/// and tabs become spaces.
+pub fn clean_line(text: &str) -> Cow<'_, str> {
+    clean(text, Layout::SingleLine)
+}
+
+/// Replaces `text` with [`clean_text`] of it, without touching it when it is already clean.
+pub fn clean_text_in_place(text: &mut String) {
+    if let Cow::Owned(cleaned) = clean_text(text) {
+        *text = cleaned;
+    }
+}
+
+/// Replaces `text` with [`clean_line`] of it, without touching it when it is already clean.
+pub fn clean_line_in_place(text: &mut String) {
+    if let Cow::Owned(cleaned) = clean_line(text) {
+        *text = cleaned;
+    }
+}
+
+/// Whether `text` contains any control character, newlines and tabs included.
+///
+/// For identifiers, which are compared and passed on verbatim: one with control characters is
+/// refused instead of cleaned, because cleaning could make it equal to another identifier.
+pub fn has_control_chars(text: &str) -> bool {
+    first_dirty(text, Layout::SingleLine).is_some()
+}
+
+fn clean(text: &str, layout: Layout) -> Cow<'_, str> {
+    let Some(mut at) = first_dirty(text, layout) else {
+        return Cow::Borrowed(text);
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (consumed, replacement) = strip_leading_control(rest, layout);
+        out.extend(replacement);
+        rest = &rest[consumed..];
+        match first_dirty(rest, layout) {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// Byte offset of the first character [`clean`] would remove or replace.
+///
+/// C0 controls and DEL are single bytes; C1 controls (U+0080 to U+009F) are `0xC2` followed by
+/// `0x80..=0x9F`. The per-chunk test has no early exit so that the compiler can vectorize it.
+fn first_dirty(text: &str, layout: Layout) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let keeps_breaks = layout == Layout::MultiLine;
+    let is_suspect = |b: u8| {
+        let kept = keeps_breaks & ((b == b'\n') | (b == b'\t'));
+        ((b < 0x20) & !kept) | (b == 0x7F) | (b == 0xC2)
+    };
+    for (index, chunk) in bytes.chunks(SCAN_CHUNK).enumerate() {
+        if !chunk.iter().fold(false, |any, &b| any | is_suspect(b)) {
+            continue;
+        }
+        let start = index * SCAN_CHUNK;
+        let found = (start..start + chunk.len()).find(|&i| {
+            is_suspect(bytes[i])
+                && (bytes[i] != 0xC2 || bytes.get(i + 1).is_some_and(|next| *next < 0xA0))
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// How many bytes to drop from the start of `text`, which begins with a character reported by
+/// [`first_dirty`], and what to put in their place.
+fn strip_leading_control(text: &str, layout: Layout) -> (usize, Option<char>) {
+    let line_break = match layout {
+        Layout::MultiLine => '\n',
+        Layout::SingleLine => ' ',
+    };
+    let bytes = text.as_bytes();
+    let consumed = match (bytes[0], bytes.get(1)) {
+        (b'\r', Some(b'\n')) => return (2, Some(line_break)),
+        (b'\r' | b'\n', _) => return (1, Some(line_break)),
+        (b'\t', _) => return (1, Some(' ')),
+        (0x1B, Some(b'[')) => csi(bytes),
+        (0x1B, Some(b']' | b'P' | b'X' | b'^' | b'_')) => string_sequence(bytes),
+        (0x1B, Some(0x20..=0x2F)) => short_escape_with_intermediates(bytes),
+        (0x1B, Some(0x30..=0x7E)) => 2,
+        (0xC2, Some(0x9B)) => csi(bytes),
+        (0xC2, Some(0x90 | 0x98 | 0x9D..=0x9F)) => string_sequence(bytes),
+        // Any other C1 control takes two bytes.
+        (0xC2, _) => 2,
+        // Any other C0 control, DEL, or an ESC that introduces nothing.
+        _ => 1,
+    };
+    (consumed, None)
+}
+
+/// Length of the CSI sequence starting `bytes` with a two-byte introducer: parameters,
+/// intermediates, and a final byte. Without a final byte, the malformed part is dropped.
+fn csi(bytes: &[u8]) -> usize {
+    let body = &bytes[2..];
+    let is_param = |b: &u8| matches!(b, 0x30..=0x3F);
+    let is_intermediate = |b: &u8| matches!(b, 0x20..=0x2F);
+    let limit = body.len().min(MAX_CSI);
+    let params = body[..limit].iter().take_while(|b| is_param(b)).count();
+    let intermediates = body[params..limit]
+        .iter()
+        .take_while(|b| is_intermediate(b))
+        .count();
+    let len = params + intermediates;
+    match body.get(len) {
+        _ if len == MAX_CSI => 2,
+        Some(0x40..=0x7E) => 2 + len + 1,
+        _ => 2 + len,
+    }
+}
+
+/// Length of the OSC, DCS, SOS, PM or APC sequence starting `bytes` with a two-byte introducer,
+/// up to and including its terminator: BEL or ST (`ESC \` or U+009C).
+///
+/// The payload holds no other control character, so one that comes first means the sequence was
+/// never terminated. Then, and past [`MAX_STRING_SEQUENCE`], only the introducer is dropped.
+fn string_sequence(bytes: &[u8]) -> usize {
+    let end = bytes.len().min(MAX_STRING_SEQUENCE);
+    let terminator = (2..end).find(|&i| {
+        bytes[i] < 0x20
+            || bytes[i] == 0x7F
+            || (bytes[i] == 0xC2 && bytes.get(i + 1).is_some_and(|next| *next < 0xA0))
+    });
+    match terminator.map(|i| (i, bytes[i], bytes.get(i + 1))) {
+        Some((i, 0x07, _)) => i + 1,
+        Some((i, 0x1B, Some(b'\\')) | (i, 0xC2, Some(0x9C))) => i + 2,
+        _ => 2,
+    }
+}
+
+/// Length of an escape such as `ESC ( B` (select charset): ESC, intermediates, a final byte.
+/// Without a final byte, only the ESC is dropped.
+fn short_escape_with_intermediates(bytes: &[u8]) -> usize {
+    let intermediates = bytes[1..]
+        .iter()
+        .take(MAX_CSI)
+        .take_while(|b| matches!(b, 0x20..=0x2F))
+        .count();
+    match bytes.get(1 + intermediates) {
+        Some(0x30..=0x7E) => 1 + intermediates + 1,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::plain("hello", "hello")]
+    #[case::empty("", "")]
+    #[case::multi_line("a\n\tb", "a\n\tb")]
+    #[case::unicode("héllo « 日本語 » 🔗 \u{a0}", "héllo « 日本語 » 🔗 \u{a0}")]
+    #[case::colour("\x1b[32mok\x1b[0m", "ok")]
+    #[case::colour_256("\x1b[38;5;196;1mred\x1b[m", "red")]
+    #[case::colour_subparameters("\x1b[38:2::1:2:3mred", "red")]
+    #[case::private_mode("\x1b[?1049hx\x1b[?25l", "x")]
+    #[case::bracketed_paste("\x1b[201~x", "x")]
+    #[case::csi_with_intermediate("\x1b[2 qx", "x")]
+    #[case::osc_52_bel("a\x1b]52;c;ZXZpbA==\x07b", "ab")]
+    #[case::osc_0_st("a\x1b]0;OWNED\x1b\\b", "ab")]
+    #[case::osc_8_link("\x1b]8;;https://e.x\x1b\\text\x1b]8;;\x1b\\", "text")]
+    #[case::osc_unicode_payload("\x1b]0;é日\x07x", "x")]
+    #[case::dcs("a\x1bP1$r0m\x1b\\b", "ab")]
+    #[case::sos_pm_apc("\x1bXa\x1b\\\x1b^b\x1b\\\x1b_c\x1b\\x", "x")]
+    #[case::two_byte_escapes("\x1b7a\x1b8\x1bcb\x1b=", "ab")]
+    #[case::charset("\x1b(Bx\x1b)0y", "xy")]
+    #[case::c1_csi("\u{9b}31mred\u{9b}0m", "red")]
+    #[case::c1_osc_c1_st("a\u{9d}52;c;eA==\u{9c}b", "ab")]
+    #[case::c1_osc_bel("a\u{9d}0;t\x07b", "ab")]
+    #[case::c1_dcs("a\u{90}q\u{9c}b", "ab")]
+    #[case::other_c1("a\u{80}\u{85}\u{84}\u{9c}b", "ab")]
+    #[case::bare_controls("a\0\x07\x08\x0b\x0c\x7fb", "ab")]
+    #[case::crlf("a\r\nb\rc", "a\nb\nc")]
+    #[case::trailing_escape("a\x1b", "a")]
+    #[case::doubled_escape("\x1b\x1b[31mred", "red")]
+    #[case::escape_before_unicode("\x1bé", "é")]
+    #[case::unterminated_osc_keeps_the_text("a\x1b]0;title and text", "a0;title and text")]
+    #[case::unterminated_osc_stops_at_newline("\x1b]0;x\ny\x07z", "0;x\nyz")]
+    #[case::unterminated_osc_before_a_colour("\x1b]0;x\x1b[1my", "0;xy")]
+    #[case::truncated_csi("a\x1b[31", "a")]
+    #[case::csi_cut_by_newline("a\x1b[31\nb", "a\nb")]
+    #[case::csi_cut_by_unicode("a\x1b[31…", "a…")]
+    #[case::charset_without_final("a\x1b(", "a(")]
+    #[case::nested_tmux_passthrough("\x1bPtmux;\x1b\x1b]52;c;eA==\x07\x1b\\x", "tmux;x")]
+    fn clean_text_cases(#[case] raw: &str, #[case] expected: &str) {
+        assert_eq!(clean_text(raw), expected);
+    }
+
+    #[rstest]
+    #[case::plain("Fix the bug", "Fix the bug")]
+    #[case::osc_0("Fix\x1b]0;OWNED\x07 it", "Fix it")]
+    #[case::newline("one\ntwo", "one two")]
+    #[case::crlf_is_one_space("one\r\ntwo\rthree", "one two three")]
+    #[case::tab("one\ttwo", "one two")]
+    fn clean_line_cases(#[case] raw: &str, #[case] expected: &str) {
+        assert_eq!(clean_line(raw), expected);
+    }
+
+    #[rstest]
+    #[case::plain("0a1b-é«", false)]
+    #[case::escape("a\x1b", true)]
+    #[case::newline("a\nb", true)]
+    #[case::tab("a\tb", true)]
+    #[case::delete("a\x7f", true)]
+    #[case::c1("a\u{9b}", true)]
+    #[case::nbsp_is_not_a_control("a\u{a0}b", false)]
+    fn has_control_chars_cases(#[case] text: &str, #[case] expected: bool) {
+        assert_eq!(has_control_chars(text), expected);
+    }
+
+    #[test]
+    fn an_overlong_osc_loses_only_its_introducer() {
+        let payload = "x".repeat(MAX_STRING_SEQUENCE);
+        let raw = format!("a\x1b]{payload}\x07b");
+        assert_eq!(clean_text(&raw), format!("a{payload}b"));
+    }
+
+    #[test]
+    fn overlong_csi_parameters_stay_visible() {
+        let digits = "1".repeat(MAX_CSI * 4);
+        assert_eq!(clean_text(&format!("\x1b[{digits}m")), format!("{digits}m"));
+    }
+
+    #[test]
+    fn a_control_is_found_wherever_it_falls_in_a_scan_chunk() {
+        for control in ["\x1b", "\x07", "\x7f", "\u{80}", "\u{9f}"] {
+            for before in 0..SCAN_CHUNK * 2 + 2 {
+                let raw = format!("{}{control}", "a".repeat(before));
+                assert_eq!(
+                    clean_text(&raw),
+                    "a".repeat(before),
+                    "{control:?} at {before}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn in_place_cleaning_keeps_the_allocation_of_clean_text() {
+        let mut text = String::from("line one\nline two");
+        let before = text.as_ptr();
+        clean_text_in_place(&mut text);
+        assert_eq!(text.as_ptr(), before);
+
+        let mut dirty = String::from("a\x1b[1mb\nc");
+        clean_text_in_place(&mut dirty);
+        assert_eq!(dirty, "ab\nc");
+        clean_line_in_place(&mut dirty);
+        assert_eq!(dirty, "ab c");
+    }
+
+    /// Text dense in escape sequences, their pieces, and multi-byte characters.
+    fn hostile_text() -> impl Strategy<Value = String> {
+        let piece = prop_oneof![
+            Just("\x1b".to_string()),
+            Just("\x1b[".to_string()),
+            Just("\x1b]52;c;".to_string()),
+            Just("\x1b\\".to_string()),
+            Just("\x07".to_string()),
+            Just("\u{9b}".to_string()),
+            Just("\u{9d}".to_string()),
+            Just("\u{9c}".to_string()),
+            Just("\r".to_string()),
+            Just("\n".to_string()),
+            Just("\t".to_string()),
+            Just("©".to_string()),
+            "[ -~]{0,6}",
+            any::<char>().prop_map(String::from),
+        ];
+        proptest::collection::vec(piece, 0..40).prop_map(|pieces| pieces.concat())
+    }
+
+    proptest! {
+        #[test]
+        fn output_has_no_control_character(raw in hostile_text()) {
+            let text = clean_text(&raw);
+            prop_assert!(!text.chars().any(|c| c.is_control() && c != '\n' && c != '\t'), "{text:?}");
+            let line = clean_line(&raw);
+            prop_assert!(!line.chars().any(char::is_control), "{line:?}");
+        }
+
+        #[test]
+        fn cleaning_is_idempotent_and_borrows_clean_text(raw in hostile_text()) {
+            let text = clean_text(&raw).into_owned();
+            prop_assert!(matches!(clean_text(&text), Cow::Borrowed(same) if same == text));
+            let line = clean_line(&raw).into_owned();
+            prop_assert!(matches!(clean_line(&line), Cow::Borrowed(same) if same == line));
+        }
+
+        #[test]
+        fn text_without_controls_is_unchanged(raw in "[^\\p{Cc}]{0,200}") {
+            prop_assert!(matches!(clean_text(&raw), Cow::Borrowed(same) if same == raw));
+            prop_assert!(matches!(clean_line(&raw), Cow::Borrowed(same) if same == raw));
+        }
+
+        #[test]
+        fn has_control_chars_agrees_with_char_is_control(raw in hostile_text()) {
+            prop_assert_eq!(has_control_chars(&raw), raw.chars().any(char::is_control));
+        }
+    }
+}

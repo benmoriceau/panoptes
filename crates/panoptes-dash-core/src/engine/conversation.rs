@@ -2,7 +2,7 @@
 //! resuming closed ones.
 
 use super::send::{self, SendTargets};
-use super::{model, restart, resume, start, title};
+use super::{display, model, restart, resume, start, title};
 use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions};
 use crate::clock::now_ms;
 use crate::error::{
@@ -10,6 +10,7 @@ use crate::error::{
     StartSessionError,
 };
 use crate::peer_links::PeerLinkStore;
+use crate::provider_support::run_blocking;
 use panoptes_dash_protocol::peer::peer_message_summary;
 use panoptes_dash_protocol::{
     ModelOption, RestartSessionResult, ResumeSessionResult, SendMessageResult, SessionConversation,
@@ -80,7 +81,8 @@ impl ConversationService {
     /// Returns the transcript of `agent_id/session_id`.
     ///
     /// Asks the session's polling provider first; when it has no messages, falls back to a
-    /// pushed `ConversationSnapshot`; otherwise returns an empty conversation.
+    /// pushed `ConversationSnapshot`; otherwise returns an empty conversation. Terminal control
+    /// codes are removed from every message (pushed ones were cleaned when they arrived).
     ///
     /// # Errors
     /// The provider's [`AdapterError`] when it fails to read the transcript.
@@ -92,9 +94,14 @@ impl ConversationService {
         if let Some(adapter) = self.registry.find(agent_id)
             && adapter.manifest().supports_poll
         {
-            let conversation = adapter.get_conversation(session_id).await?;
+            let mut conversation = adapter.get_conversation(session_id).await?;
             if !conversation.messages.is_empty() {
-                return Ok(conversation);
+                // Off the runtime: a transcript can be tens of megabytes.
+                return run_blocking("engine", "transcript cleaning", move || {
+                    display::clean_conversation(&mut conversation);
+                    Ok(conversation)
+                })
+                .await;
             }
         }
 
@@ -421,5 +428,24 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("boom"));
+    }
+
+    #[tokio::test]
+    async fn provider_transcripts_are_returned_without_control_codes() {
+        let mut hostile = conversation(
+            "poller",
+            "s1",
+            "\x1b[32mok\x1b[0m\r\n\tdone\x1b]52;c;ZXZpbA==\x07",
+        );
+        hostile.messages[0].label = Some("Read\u{9b}2J\nfile".into());
+        let adapter = Arc::new(FakeAdapter::new("poller").with_conversation(hostile));
+        let conv = engine_with(vec![adapter])
+            .await
+            .conversation_service()
+            .get_conversation("poller", "s1")
+            .await
+            .unwrap();
+        assert_eq!(conv.messages[0].content, "ok\n\tdone");
+        assert_eq!(conv.messages[0].label.as_deref(), Some("Read file"));
     }
 }

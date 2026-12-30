@@ -5,6 +5,7 @@
 //! forwards it to the registered provider when its manifest declares `supports_set_title`.
 
 use super::clustering::SessionMap;
+use super::display;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
 use crate::error::{SetTitleError, error_chain};
 use panoptes_dash_protocol::title::validate_session_title;
@@ -22,10 +23,11 @@ pub(super) async fn set_title(
     let clean = validate_session_title(title).map_err(SetTitleError::InvalidTitle)?;
     let adapter = title_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(SetTitleError::NotFound)?;
-    let result = adapter
+    let mut result = adapter
         .set_title(target, &clean)
         .await
         .map_err(into_set_title_error)?;
+    display::clean_note(&mut result.detail);
     if !result.ok {
         let reason = result
             .detail
