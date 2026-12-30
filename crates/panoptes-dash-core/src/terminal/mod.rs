@@ -13,7 +13,8 @@
 //! - Orchestration: [`focus_session`] brings a session's tab to the front;
 //!   [`deliver_message`] validates a message ([`sanitize_message`], [`ensure_sendable`]) and
 //!   types it into the session without stealing focus; [`launch_in_terminal`] opens a new
-//!   terminal tab/pane/window running a coding-agent CLI.
+//!   terminal tab/pane/window running a coding-agent CLI, and [`check_launch_in_terminal`]
+//!   tells beforehand whether there is a terminal to open it in.
 
 pub mod backends;
 mod deliver;
@@ -32,7 +33,10 @@ pub use backends::{SessionTarget, TerminalBackend};
 pub use deliver::{deliver_message, deliver_message_with};
 pub use error::TerminalError;
 pub use focus::{SwitchOutcome, focus_session, focus_session_with};
-pub use launch::{LaunchCommand, launch_in_terminal, launch_in_terminal_with};
+pub use launch::{
+    LaunchCommand, check_launch_in_terminal, check_launch_in_terminal_with, launch_in_terminal,
+    launch_in_terminal_with,
+};
 pub use message::{MAX_MESSAGE_CHARS, SanitizedMessage, ensure_sendable, sanitize_message};
 pub use runner::{
     CommandOutput, CommandRunner, CommandSpec, DEFAULT_COMMAND_TIMEOUT, RunError, SystemRunner,

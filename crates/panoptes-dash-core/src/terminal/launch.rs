@@ -185,13 +185,11 @@ pub fn launch_in_terminal_with(
     host_pid: u32,
     cmd: &LaunchCommand,
 ) -> Result<String, StartSessionError> {
-    let cwd = cmd.cwd.to_str().ok_or_else(|| {
-        StartSessionError::InvalidCwd("working directory is not valid UTF-8".into())
-    })?;
+    let cwd = utf8_cwd(cmd)?;
 
     let mut colocate_note: Option<&'static str> = None;
     if let Some(anchor_pid) = cmd.anchor_pid {
-        match try_colocated_launch(env, anchor_pid, cwd, cmd) {
+        match anchor_place(env, anchor_pid).and_then(|place| place.open(env, cwd, cmd)) {
             Ok(launched) => return Ok(launched),
             Err(err) => {
                 if is_terminal_app_accessibility_error(&err) {
@@ -206,44 +204,115 @@ pub fn launch_in_terminal_with(
         }
     }
 
+    let launched = host_place(env, host_pid)?
+        .open(env, cwd, cmd)
+        .map_err(|err| StartSessionError::Launch(err.to_string()))?;
+
+    Ok(match colocate_note {
+        Some(note) => format!("{launched}; {note}"),
+        None => launched,
+    })
+}
+
+/// Checks that [`launch_in_terminal`] has a terminal to launch `cmd` in, without opening
+/// anything: only processes, and the panes and windows of running terminals, are listed.
+///
+/// Success does not guarantee the launch, which can still fail in the terminal itself.
+///
+/// # Errors
+/// Those [`launch_in_terminal`] would refuse `cmd` with: [`StartSessionError::InvalidCwd`] if
+/// `cmd.cwd` is not valid UTF-8, or [`StartSessionError::Launch`] if no supported terminal is
+/// available.
+pub fn check_launch_in_terminal(cmd: &LaunchCommand) -> Result<(), StartSessionError> {
+    check_launch_in_terminal_with(&TerminalEnv::system(), std::process::id(), cmd)
+}
+
+/// Checks a launch of `cmd` using `env` and inspecting `host_pid` to identify the host terminal.
+///
+/// # Errors
+/// As [`check_launch_in_terminal`].
+pub fn check_launch_in_terminal_with(
+    env: &TerminalEnv<'_>,
+    host_pid: u32,
+    cmd: &LaunchCommand,
+) -> Result<(), StartSessionError> {
+    utf8_cwd(cmd)?;
+    host_place(env, host_pid).map(drop).or_else(|refusal| {
+        match cmd.anchor_pid.map(|pid| anchor_place(env, pid)) {
+            Some(Ok(_)) => Ok(()),
+            _ => Err(refusal),
+        }
+    })
+}
+
+fn utf8_cwd(cmd: &LaunchCommand) -> Result<&str, StartSessionError> {
+    cmd.cwd
+        .to_str()
+        .ok_or_else(|| StartSessionError::InvalidCwd("working directory is not valid UTF-8".into()))
+}
+
+/// Where a command is launched: a terminal, and optionally the tmux session, window or tab to
+/// open it beside.
+enum LaunchPlace {
+    Tmux { session: Option<String> },
+    WezTerm { window_id: Option<u64> },
+    Kitty { window_id: Option<u64> },
+    ITerm2 { beside_tty: Option<String> },
+    TerminalApp { beside_tty: Option<String> },
+}
+
+impl LaunchPlace {
+    /// Opens a tab, pane or window here and runs `cmd` in it.
+    fn open(
+        &self,
+        env: &TerminalEnv<'_>,
+        cwd: &str,
+        cmd: &LaunchCommand,
+    ) -> Result<String, TerminalError> {
+        match self {
+            Self::Tmux { session } => launch_tmux(env, session.as_deref(), cwd, cmd),
+            Self::WezTerm { window_id } => launch_wezterm(env, *window_id, cwd, cmd),
+            Self::Kitty { window_id } => launch_kitty(env, *window_id, cwd, cmd),
+            Self::ITerm2 { beside_tty: None } => launch_iterm2(env, cwd, cmd),
+            Self::ITerm2 {
+                beside_tty: Some(tty),
+            } => launch_iterm2_colocated(env, tty, cwd, cmd),
+            Self::TerminalApp { beside_tty: None } => launch_terminal_app(env, cwd, cmd),
+            Self::TerminalApp {
+                beside_tty: Some(tty),
+            } => launch_terminal_app_colocated(env, tty, cwd, cmd),
+        }
+    }
+}
+
+/// The terminal `host_pid` runs in, or Terminal.app on macOS when it cannot be launched into.
+fn host_place(env: &TerminalEnv<'_>, host_pid: u32) -> Result<LaunchPlace, StartSessionError> {
     let detection = process::inspect_process_chain(env, host_pid)
         .map(|chain| detect_host_terminal(&chain))
         .unwrap_or(HostDetection {
             host: HostTerminal::Unknown,
             behind_tmux: false,
         });
-
-    let launched = if detection.behind_tmux {
-        launch_tmux(env, None, cwd, cmd).map_err(launch_err)?
-    } else {
-        match detection.host {
-            HostTerminal::WezTerm { .. } => {
-                launch_wezterm(env, None, cwd, cmd).map_err(launch_err)?
-            }
-            HostTerminal::Kitty { .. } => launch_kitty(env, None, cwd, cmd).map_err(launch_err)?,
-            HostTerminal::ITerm2 if env.platform.is_macos() => {
-                launch_iterm2(env, cwd, cmd).map_err(launch_err)?
-            }
-            HostTerminal::TerminalApp if env.platform.is_macos() => {
-                launch_terminal_app(env, cwd, cmd).map_err(launch_err)?
-            }
-            HostTerminal::AppBundle { .. } | HostTerminal::Unknown if env.platform.is_macos() => {
-                launch_terminal_app(env, cwd, cmd).map_err(launch_err)?
-            }
-            _ => {
-                return Err(StartSessionError::Launch(
-                    "cannot detect a supported terminal (tmux, WezTerm, kitty, iTerm2, or Terminal.app) \
-                     to launch a new session"
-                        .into(),
-                ));
-            }
+    if detection.behind_tmux {
+        return Ok(LaunchPlace::Tmux { session: None });
+    }
+    match detection.host {
+        HostTerminal::WezTerm { .. } => Ok(LaunchPlace::WezTerm { window_id: None }),
+        HostTerminal::Kitty { .. } => Ok(LaunchPlace::Kitty { window_id: None }),
+        HostTerminal::ITerm2 if env.platform.is_macos() => {
+            Ok(LaunchPlace::ITerm2 { beside_tty: None })
         }
-    };
-
-    Ok(match colocate_note {
-        Some(note) => format!("{launched}; {note}"),
-        None => launched,
-    })
+        HostTerminal::TerminalApp | HostTerminal::AppBundle { .. } | HostTerminal::Unknown
+            if env.platform.is_macos() =>
+        {
+            Ok(LaunchPlace::TerminalApp { beside_tty: None })
+        }
+        _ => Err(StartSessionError::Launch(
+            "cannot detect a supported terminal (tmux, WezTerm, kitty, iTerm2, or Terminal.app) \
+             to launch a new session"
+                .into(),
+        )),
+    }
 }
 
 fn is_terminal_app_accessibility_error(err: &TerminalError) -> bool {
@@ -253,12 +322,8 @@ fn is_terminal_app_accessibility_error(err: &TerminalError) -> bool {
     )
 }
 
-fn try_colocated_launch(
-    env: &TerminalEnv<'_>,
-    anchor_pid: u32,
-    cwd: &str,
-    cmd: &LaunchCommand,
-) -> Result<String, TerminalError> {
+/// The terminal window or tmux session `anchor_pid` runs in, to launch beside it.
+fn anchor_place(env: &TerminalEnv<'_>, anchor_pid: u32) -> Result<LaunchPlace, TerminalError> {
     let chain = process::inspect_process_chain(env, anchor_pid)?;
     let detection = detect_host_terminal(&chain);
     let tty = process::first_tty(&chain);
@@ -268,28 +333,38 @@ fn try_colocated_launch(
         let session = tmux::find_session_for_tty(env, &tty).ok_or_else(|| {
             TerminalError::TargetNotFound(format!("no tmux pane found for {tty}"))
         })?;
-        return launch_tmux(env, Some(&session), cwd, cmd);
+        return Ok(LaunchPlace::Tmux {
+            session: Some(session),
+        });
     }
 
     match detection.host {
         HostTerminal::WezTerm { .. } => {
             let tty = tty.ok_or(TerminalError::NoTty { host: "WezTerm" })?;
             let window_id = wezterm::find_window_for_tty(env, &tty)?;
-            launch_wezterm(env, Some(window_id), cwd, cmd)
+            Ok(LaunchPlace::WezTerm {
+                window_id: Some(window_id),
+            })
         }
         HostTerminal::Kitty { .. } => {
             let window_id = kitty::find_window(env, anchor_pid)?;
-            launch_kitty(env, Some(window_id), cwd, cmd)
+            Ok(LaunchPlace::Kitty {
+                window_id: Some(window_id),
+            })
         }
         HostTerminal::ITerm2 if env.platform.is_macos() => {
             let tty = tty.ok_or(TerminalError::NoTty { host: "iTerm2" })?;
-            launch_iterm2_colocated(env, &tty, cwd, cmd)
+            Ok(LaunchPlace::ITerm2 {
+                beside_tty: Some(tty),
+            })
         }
         HostTerminal::TerminalApp if env.platform.is_macos() => {
             let tty = tty.ok_or(TerminalError::NoTty {
                 host: "Terminal.app",
             })?;
-            launch_terminal_app_colocated(env, &tty, cwd, cmd)
+            Ok(LaunchPlace::TerminalApp {
+                beside_tty: Some(tty),
+            })
         }
         HostTerminal::AppBundle { bundle_path, .. } => Err(TerminalError::Unsupported(format!(
             "cannot co-locate inside {bundle_path}"
@@ -298,10 +373,6 @@ fn try_colocated_launch(
             "anchor process is not in a supported terminal".into(),
         )),
     }
-}
-
-fn launch_err(err: TerminalError) -> StartSessionError {
-    StartSessionError::Launch(err.to_string())
 }
 
 fn launch_tmux(
@@ -674,6 +745,68 @@ mod tests {
             err.to_string()
                 .contains("cannot detect a supported terminal")
         );
+    }
+
+    #[rstest]
+    #[case::tmux(Platform::Other, "/usr/bin/tmux")]
+    #[case::wezterm(Platform::Other, "/usr/bin/wezterm-gui")]
+    #[case::kitty(Platform::Other, "kitty")]
+    #[case::iterm2(Platform::MacOs, "/Applications/iTerm.app/Contents/MacOS/iTerm2")]
+    #[case::macos_fallback(Platform::MacOs, "/sbin/launchd")]
+    fn checking_a_launch_only_inspects_processes(#[case] os: Platform, #[case] host: &str) {
+        let fake = FakeRunner::new().on_os(os).with_processes(&[
+            proc(500, 400, Some("/dev/pts/1"), "panoptes"),
+            proc(400, 1, None, host),
+        ]);
+
+        assert_eq!(
+            check_launch_in_terminal_with(&fake.env(), 500, &sample_cmd()),
+            Ok(())
+        );
+        assert!(fake.argvs().iter().all(|argv| argv[0] == "ps"));
+    }
+
+    #[test]
+    fn checking_a_launch_refuses_what_launching_refuses() {
+        let fake = FakeRunner::new()
+            .on_os(Platform::Other)
+            .with_processes(&[proc(500, 1, None, "panoptes")]);
+        let check = check_launch_in_terminal_with(&fake.env(), 500, &sample_cmd()).unwrap_err();
+        let launch = launch_in_terminal_with(&fake.env(), 500, &sample_cmd()).unwrap_err();
+        assert_eq!(check, launch);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checking_a_launch_refuses_a_directory_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let cmd = LaunchCommand {
+            cwd: std::ffi::OsString::from_vec(b"/tmp/\xff".to_vec()).into(),
+            ..sample_cmd()
+        };
+        assert!(matches!(
+            check_launch_in_terminal_with(&FakeRunner::new().env(), 500, &cmd),
+            Err(StartSessionError::InvalidCwd(_))
+        ));
+    }
+
+    /// Off macOS, a dashboard outside any supported terminal can still launch beside an anchor
+    /// that is in one, as long as the anchor's window or tmux session is found.
+    #[rstest]
+    #[case::found("/dev/pts/4\tcp-group\t1\t%7\n", true)]
+    #[case::not_found("", false)]
+    fn checking_a_launch_accepts_the_anchors_terminal(#[case] panes: &str, #[case] ok: bool) {
+        let fake = FakeRunner::new()
+            .on_os(Platform::Other)
+            .with_processes(&[
+                proc(900, 800, Some("/dev/pts/4"), "claude"),
+                proc(800, 1, None, "/usr/bin/tmux"),
+                proc(500, 1, None, "panoptes"),
+            ])
+            .on_prefix(&["tmux", "list-panes"], CommandOutput::ok(panes));
+
+        let check = check_launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900));
+        assert_eq!(check.is_ok(), ok, "{check:?}");
     }
 
     #[test]

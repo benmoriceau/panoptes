@@ -163,7 +163,8 @@ panoptes resume <session-id> [--model <model>]
 panoptes resume <session-id> --json
 
 # Restart one session (stops the live process with SIGTERM and resumes with the latest CLI)
-# or restart all open sessions (optionally filtered by --agent or --group)
+# or restart all open sessions (optionally filtered by --agent or --group). A session that
+# cannot be reopened is refused and left running.
 panoptes restart <session-id> [--model <model>]
 panoptes restart --all [--agent <agent-id>] [--group <group>] [--model <model>] [--json]
 

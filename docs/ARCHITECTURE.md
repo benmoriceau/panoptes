@@ -25,7 +25,7 @@ flowchart LR
 | Crate | Responsibility | Boundary Rules |
 |---|---|---|
 | `panoptes-dash-protocol` | Canonical data model (`DashboardState`, `SessionSnapshot`, `SessionLink`, `SessionGroup`, `SessionConversation`), JSON-RPC 2.0 envelopes, and the `sdk` module for plugin authors. | Zero internal workspace dependencies; stable external contract with 3rd-party plugins. |
-| `panoptes-dash-core` | `AgentAdapter` trait, `DashboardEngine`, `provider_support` (`jsonl`, `text`, `process`, `run_blocking`, `Deliver`, `Launch`), `StdioPluginAdapter` host, and `terminal` focus/delivery/launch layer. | Library only: no stdout/stderr printing, no `anyhow`, no CLI concerns. Returns typed `thiserror` enums (`AdapterError`, `SendError`, `StartSessionError`, `ResumeSessionError`, `PluginHostError`, `TerminalError`). |
+| `panoptes-dash-core` | `AgentAdapter` trait, `DashboardEngine`, `provider_support` (`jsonl`, `text`, `process`, `run_blocking`, `Deliver`, `Launch`, `CheckLaunch`, `Terminate`), `StdioPluginAdapter` host, and `terminal` focus/delivery/launch layer. | Library only: no stdout/stderr printing, no `anyhow`, no CLI concerns. Returns typed `thiserror` enums (`AdapterError`, `SendError`, `StartSessionError`, `ResumeSessionError`, `PluginHostError`, `TerminalError`). |
 | `panoptes-dash-providers` | Built-in `AgentAdapter` implementations plus `register_builtin_providers`. | Library only: depends on `panoptes-dash-protocol` and `panoptes-dash-core`, keeping provider-specific discovery/parsing isolated from the core engine. |
 | `panoptes-dash` | `clap` CLI (`panoptes`), startup wiring (`bootstrap`), one-shot subcommands (`list`, `show`, `send`, `start`, `resume`), `TabGroupStore`, `tracing` setup, and the interactive `ratatui` TUI. | Owns all user-facing output, process signals, and terminal raw mode. |
 
@@ -356,6 +356,7 @@ Each built-in provider follows the same architecture:
 - **Send-time target re-verification**: immediately before typing into a terminal via `panoptes_dash_core::terminal::deliver_message`, re-verifies process liveness, PID ownership, and prompt readiness so keystrokes never reach a dead, recycled, or prompt-blocked process.
 - **Terminal session launching**: providers with `supports_start_session: true` validate the requested working directory and invoke `panoptes_dash_core::terminal::launch_in_terminal`.
 - **Resume-time re-verification**: providers with `supports_resume_session: true` re-check a closed session on disk (not reopened since the last poll, still stored, of a resumable kind, workspace still present) before launching the agent CLI's resume command through the same `launch_in_terminal`.
+- **Check before stopping**: providers with `supports_restart_session: true` check everything that can refuse a restart while the session still runs (the resume checks above, except that the process about to be stopped may hold the session, plus `terminal::check_launch_in_terminal` for a usable terminal). Only then do they send `SIGTERM`, so a refused session is left running. Once the process has exited, the full resume-time re-verification runs again before launching.
 
 See the module-level `//!` docs inside `crates/panoptes-dash-providers/src/` for provider-specific discovery, usage, link-parsing, and send-verification details.
 
@@ -459,6 +460,7 @@ For the complete end-to-end playbook (discovery, protocol mapping, templates, te
 - **No network surface**: `panoptes` opens no listening socket; the only inputs are the user's keys and CLI arguments, provider state files, and the stdout of plugins the user installed or named.
 - **No unverified terminal injection**: messages sent via the TUI or CLI only reach sessions reported by a `supports_send_message` provider's own poll. Pushed sessions are display-only, and plugin sessions are never typed into by the core. Session launches validate working directories against control characters, sanitize prompts, and route strictly through providers declaring `supports_start_session`.
 - **Verified resumes**: only closed sessions reported by a `supports_resume_session` provider's own poll can be resumed, through that provider, which re-checks the session on disk before launching anything. Pushed sessions are never resumed.
+- **Restarts never lose a session to a refusal**: the same rules apply to restarts through a `supports_restart_session` provider, which stops a live process only after checking that the session can be reopened.
 - **PID & prompt safety**: built-in providers re-verify process liveness, PID ownership (against PID reuse), and prompt status before typing `SanitizedMessage` without stealing focus.
 
 ### Platform Runtime Files

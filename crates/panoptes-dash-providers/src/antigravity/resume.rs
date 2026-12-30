@@ -8,11 +8,17 @@
 //!   conversation open again, and a second one must not be started on it;
 //! - its conversation store (`conversations/<id>.db` or `.pb`) or its transcript must still
 //!   exist in one of the `<appDataDir>` roots.
+//!
+//! A live conversation passes the same checks before `agy` is stopped to restart it, except
+//! that the process about to be stopped may still hold its lock ([`verify_restart_target`]).
 
 use super::AGENT_ID;
-use super::discovery::{AppDir, is_lock_held, is_valid_session_id, transcript_path};
+use super::discovery::{
+    AppDir, is_lock_held, is_valid_session_id, query_lock_owners, transcript_path,
+};
 use super::snapshot::Surface;
 use panoptes_dash_core::error::ResumeSessionError;
+use panoptes_dash_core::terminal::CommandRunner;
 use panoptes_dash_protocol::SessionSnapshot;
 use std::path::{Path, PathBuf};
 
@@ -28,14 +34,55 @@ pub(super) fn verify_resume_target(
     app_dirs: &[AppDir],
     session: &SessionSnapshot,
 ) -> Result<(), ResumeSessionError> {
+    verify_identity(session)?;
+    if session.status.is_open() {
+        return Err(ResumeSessionError::StillOpen);
+    }
+    verify_conversation(app_dirs, session, |id| {
+        Ok(!held_locks(app_dirs, id).is_empty())
+    })
+}
+
+/// Checks that `agy` could reopen the live `session` once its verified process `stopping` has
+/// been stopped: as [`verify_resume_target`], but `stopping` may hold its presence locks.
+/// Nothing is stopped here; [`verify_resume_target`] decides again afterwards.
+///
+/// # Errors
+/// As [`verify_resume_target`], or [`ResumeSessionError::NotResumable`] when the owner of a
+/// held lock cannot be told.
+pub(super) fn verify_restart_target(
+    app_dirs: &[AppDir],
+    runner: &dyn CommandRunner,
+    session: &SessionSnapshot,
+    stopping: u32,
+) -> Result<(), ResumeSessionError> {
+    verify_identity(session)?;
+    verify_conversation(app_dirs, session, |id| {
+        let held = held_locks(app_dirs, id);
+        let owners = query_lock_owners(runner, &held).map_err(|err| {
+            ResumeSessionError::NotResumable(format!("cannot verify presence lock owner: {err}"))
+        })?;
+        Ok(held.iter().any(|lock| owners.get(lock) != Some(&stopping)))
+    })
+}
+
+fn verify_identity(session: &SessionSnapshot) -> Result<(), ResumeSessionError> {
     let id = session.session_id.as_str();
     // A leading dash could be read as an `agy` flag; real conversation ids are UUIDs.
     if session.agent_id != AGENT_ID || !is_valid_session_id(id) || id.starts_with('-') {
         return Err(ResumeSessionError::NotFound);
     }
-    if session.status.is_open() {
-        return Err(ResumeSessionError::StillOpen);
-    }
+    Ok(())
+}
+
+/// The checks shared by resuming and restarting. `is_open` tells whether a process that must
+/// not have the conversation of a given id open does.
+fn verify_conversation(
+    app_dirs: &[AppDir],
+    session: &SessionSnapshot,
+    is_open: impl Fn(&str) -> Result<bool, ResumeSessionError>,
+) -> Result<(), ResumeSessionError> {
+    let id = session.session_id.as_str();
     let surface = session.metadata.get("surface").and_then(|v| v.as_str());
     if surface != Some(Surface::Cli.surface_slug()) {
         return Err(ResumeSessionError::NotResumable(IDE_RESUME_REFUSAL.into()));
@@ -47,20 +94,14 @@ pub(super) fn verify_resume_target(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if app_dirs
-            .iter()
-            .any(|dir| is_lock_held(&presence_lock_path(&dir.path, parent_id)))
-        {
+        if is_open(parent_id)? {
             return Err(ResumeSessionError::StillOpen);
         }
         return Err(ResumeSessionError::NotResumable(
             SUBAGENT_RESUME_REFUSAL.into(),
         ));
     }
-    if app_dirs
-        .iter()
-        .any(|dir| is_lock_held(&presence_lock_path(&dir.path, id)))
-    {
+    if is_open(id)? {
         return Err(ResumeSessionError::StillOpen);
     }
     if !app_dirs
@@ -84,8 +125,13 @@ pub(super) fn resume_args(session_id: &str, model: Option<&str>) -> Vec<String> 
     args
 }
 
-fn presence_lock_path(app_dir: &Path, session_id: &str) -> PathBuf {
-    app_dir.join("presence").join(format!("{session_id}.lock"))
+/// The presence locks of conversation `session_id` that a process holds, in any `<appDataDir>`.
+fn held_locks(app_dirs: &[AppDir], session_id: &str) -> Vec<PathBuf> {
+    app_dirs
+        .iter()
+        .map(|dir| dir.path.join("presence").join(format!("{session_id}.lock")))
+        .filter(|lock| is_lock_held(lock))
+        .collect()
 }
 
 fn conversation_on_disk(app_dir: &Path, session_id: &str) -> bool {
@@ -100,7 +146,10 @@ fn conversation_on_disk(app_dir: &Path, session_id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::antigravity::discovery::AppDirKind;
-    use crate::antigravity::test_support::{AntigravityHome, session_snapshot};
+    use crate::antigravity::test_support::{
+        AntigravityHome, OTHER_LIVE_PID, live_pid, lsof_output, session_snapshot,
+    };
+    use panoptes_dash_core::terminal::testing::FakeRunner;
     use panoptes_dash_protocol::SessionStatus;
     use serde_json::{Value, json};
     use std::fs;
@@ -302,5 +351,32 @@ mod tests {
             verify_resume_target(&app_dirs(&home), &open),
             Err(ResumeSessionError::StillOpen)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_process_being_stopped_may_hold_the_lock_of_a_conversation_to_restart() {
+        let home = AntigravityHome::new();
+        write_store(&home, "antigravity-cli", &format!("{ID}.db"));
+        let lock = home.hold_lock("antigravity-cli", ID);
+        let open = SessionSnapshot {
+            status: SessionStatus::Idle,
+            ..closed("cli")
+        };
+        let verify = |runner: FakeRunner| {
+            verify_restart_target(&app_dirs(&home), &runner, &open, live_pid())
+        };
+        let owned_by =
+            |pid| FakeRunner::new().on_program("lsof", lsof_output(&[(pid, &lock.path)]));
+
+        assert_eq!(verify(owned_by(live_pid())), Ok(()));
+        assert_eq!(
+            verify(owned_by(OTHER_LIVE_PID)),
+            Err(ResumeSessionError::StillOpen)
+        );
+        assert!(matches!(
+            verify(FakeRunner::new().on_program_err("lsof", FakeRunner::timeout)),
+            Err(ResumeSessionError::NotResumable(reason)) if reason.contains("lock owner")
+        ));
     }
 }

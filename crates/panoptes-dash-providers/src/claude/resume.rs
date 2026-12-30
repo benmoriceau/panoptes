@@ -10,6 +10,9 @@
 //!   the session into subdirectories. The session is therefore resumed in the closest
 //!   ancestor of its `cwd` (itself included) whose project name is the transcript's directory
 //!   name, or in its `cwd` when none is.
+//!
+//! A live session passes the same checks before it is stopped to be restarted, except that the
+//! process about to be stopped may still run it ([`verify_restart_target`]).
 
 use super::AGENT_ID;
 use super::discovery::session_has_live_process;
@@ -40,11 +43,38 @@ pub(super) fn verify_resume_target(
     session: &SessionSnapshot,
     find_transcript: impl FnOnce(&str) -> AdapterResult<Option<PathBuf>>,
 ) -> AdapterResult<String> {
+    verify_reopen_target(sessions_dir, session, None, find_transcript)
+}
+
+/// Checks that `claude --resume` could reopen `session` once its verified live process
+/// `stopping` has been stopped, and returns the directory to run it in. Nothing is stopped
+/// here; [`verify_resume_target`] decides again afterwards.
+///
+/// # Errors
+/// As [`verify_resume_target`], with [`ResumeSessionError::StillOpen`] when a live process
+/// other than `stopping` also runs the session.
+pub(super) fn verify_restart_target(
+    sessions_dir: &Path,
+    session: &SessionSnapshot,
+    stopping: u32,
+    find_transcript: impl FnOnce(&str) -> AdapterResult<Option<PathBuf>>,
+) -> AdapterResult<String> {
+    verify_reopen_target(sessions_dir, session, Some(stopping), find_transcript)
+}
+
+/// The checks shared by resuming and restarting. No live process may run the session, except
+/// `stopping`.
+fn verify_reopen_target(
+    sessions_dir: &Path,
+    session: &SessionSnapshot,
+    stopping: Option<u32>,
+    find_transcript: impl FnOnce(&str) -> AdapterResult<Option<PathBuf>>,
+) -> AdapterResult<String> {
     let id = session.session_id.as_str();
     if session.agent_id != AGENT_ID || !is_resumable_id(id) {
         return Err(ResumeSessionError::NotFound.into());
     }
-    let running = session_has_live_process(sessions_dir, id).map_err(|err| {
+    let running = session_has_live_process(sessions_dir, id, stopping).map_err(|err| {
         AdapterError::io(
             format!("cannot check whether session {id} is still running"),
             err,
@@ -115,7 +145,9 @@ fn project_name(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::claude::test_support::{ClaudeHome, DEAD_PID, PidJson, live_pid, session_snapshot};
+    use crate::claude::test_support::{
+        ClaudeHome, DEAD_PID, OTHER_LIVE_PID, PidJson, live_pid, session_snapshot,
+    };
     use panoptes_dash_protocol::SessionStatus;
     use rstest::rstest;
     use std::fs;
@@ -200,6 +232,36 @@ mod tests {
         });
 
         assert_eq!(refusal(err), ResumeSessionError::StillOpen);
+    }
+
+    #[test]
+    fn only_the_process_being_stopped_may_run_a_session_to_restart() {
+        let home = ClaudeHome::new();
+        let path = transcript(&home, "-work-app");
+        let session = SessionSnapshot {
+            cwd: Some("/work/app".into()),
+            ..session_snapshot(ID, Some(live_pid()))
+        };
+        let verify_restart = || {
+            verify_restart_target(&home.sessions_dir(), &session, live_pid(), |_| {
+                Ok(Some(path.clone()))
+            })
+        };
+
+        home.write_pid_file(&PidJson::new(live_pid(), ID));
+        assert_eq!(verify_restart().unwrap(), "/work/app");
+        // Resuming never makes that exception.
+        assert_eq!(
+            refusal(verify_resume_target(
+                &home.sessions_dir(),
+                &session,
+                |_| Ok(Some(path.clone()))
+            )),
+            ResumeSessionError::StillOpen
+        );
+
+        home.write_pid_file(&PidJson::new(OTHER_LIVE_PID, ID).set("kind", "daemon-worker"));
+        assert_eq!(refusal(verify_restart()), ResumeSessionError::StillOpen);
     }
 
     #[test]

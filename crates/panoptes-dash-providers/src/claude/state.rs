@@ -11,7 +11,7 @@ use super::discovery::{
 use super::model_catalog::ModelCatalog;
 use super::peers::{PeerSession, compute_links};
 use super::process_start::process_start_ms;
-use super::resume::{resume_args, verify_resume_target};
+use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::verify_send_target;
 use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
 use super::transcript::TranscriptMetadata;
@@ -23,8 +23,8 @@ use panoptes_dash_core::error::{
 use panoptes_dash_core::provider_support::jsonl::{IncrementalFile, modified_ms, refresh_cached};
 use panoptes_dash_core::provider_support::process::{is_process_alive, validate_model_name};
 use panoptes_dash_core::provider_support::{
-    Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd, system_deliver,
-    system_launch, system_terminate,
+    CheckLaunch, Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd,
+    system_check_launch, system_deliver, system_launch, system_terminate,
 };
 use panoptes_dash_core::terminal::{
     CommandRunner, LaunchCommand, SanitizedMessage, SystemRunner, sanitize_message,
@@ -48,6 +48,8 @@ pub(super) struct ClaudeEnv {
     pub deliver: Deliver,
     /// Launches an interactive `claude` CLI session, new or resumed, in a terminal.
     pub launch: Launch,
+    /// Tells whether `launch` would be refused, before a session is stopped to be relaunched.
+    pub check_launch: CheckLaunch,
     /// Terminates a verified live `claude` process before restarting it.
     pub terminate: Terminate,
     /// Runs `ps` to learn when a process started.
@@ -62,6 +64,7 @@ impl ClaudeEnv {
         Self {
             deliver: system_deliver(),
             launch: system_launch(),
+            check_launch: system_check_launch(),
             terminate: system_terminate(),
             runner: Arc::new(SystemRunner::new()),
             clock: Arc::new(SystemClock),
@@ -342,14 +345,7 @@ impl ClaudeState {
     ) -> AdapterResult<ResumeSessionResult> {
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))?;
-        let cwd = resolve_launch_cwd(Some(&dir), dirs::home_dir().as_deref(), None)
-            .map_err(ResumeSessionError::from)?;
-        let cmd = LaunchCommand {
-            program: "claude".to_string(),
-            args: resume_args(&session.session_id, model),
-            cwd,
-            anchor_pid: options.anchor_pid,
-        };
+        let cmd = reopen_command(session, &dir, model, options)?;
         let launch = (self.env.launch)(&cmd).map_err(ResumeSessionError::from)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -359,6 +355,10 @@ impl ClaudeState {
 
     /// Restarts `session`: if live, re-verifies its PID file, sends `SIGTERM` and waits for
     /// exit, then reopens it via `claude --resume=<id> [--model=<model>]`.
+    ///
+    /// Whatever can refuse the restart is checked before the process is stopped, so that a
+    /// refused session is left running. That the session is closed and resumable is checked
+    /// again once it has stopped, in case something reopened it meanwhile.
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
@@ -370,6 +370,8 @@ impl ClaudeState {
             match verify_send_target(&self.sessions_dir(), session, &process_start) {
                 Ok(verified) => {
                     if let Some(pid) = verified.pid {
+                        self.check_restart(session, pid, model, options)
+                            .map_err(into_restart_refusal)?;
                         (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
                     }
                 }
@@ -385,23 +387,30 @@ impl ClaudeState {
         }
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))
-                .map_err(|err| match err {
-                    AdapterError::ResumeSession(r) => AdapterError::RestartSession(r.into()),
-                    other => other,
-                })?;
-        let cwd = resolve_launch_cwd(Some(&dir), dirs::home_dir().as_deref(), None)
-            .map_err(RestartSessionError::from)?;
-        let cmd = LaunchCommand {
-            program: "claude".to_string(),
-            args: resume_args(&session.session_id, model),
-            cwd,
-            anchor_pid: options.anchor_pid,
-        };
+                .map_err(into_restart_refusal)?;
+        let cmd = reopen_command(session, &dir, model, options).map_err(into_restart_refusal)?;
         let launch = (self.env.launch)(&cmd).map_err(RestartSessionError::from)?;
         Ok(RestartSessionResult {
             ok: true,
             launch: Some(launch),
         })
+    }
+
+    /// Checks, without side effects, that `session` can be reopened once its verified live
+    /// process `pid` has been stopped.
+    fn check_restart(
+        &self,
+        session: &SessionSnapshot,
+        pid: u32,
+        model: Option<&str>,
+        options: &LaunchOptions,
+    ) -> AdapterResult<()> {
+        let dir = verify_restart_target(&self.sessions_dir(), session, pid, |id| {
+            self.find_transcript(id)
+        })?;
+        let cmd = reopen_command(session, &dir, model, options)?;
+        (self.env.check_launch)(&cmd).map_err(ResumeSessionError::from)?;
+        Ok(())
     }
 
     /// Lists models from the cached Claude model catalog (reloading from disk so newly
@@ -429,6 +438,29 @@ impl ClaudeState {
             ok: sent.ok,
             detail: sent.delivery,
         })
+    }
+}
+
+/// The command that reopens `session` from `dir`, which must still exist.
+fn reopen_command(
+    session: &SessionSnapshot,
+    dir: &str,
+    model: Option<&str>,
+    options: &LaunchOptions,
+) -> Result<LaunchCommand, ResumeSessionError> {
+    Ok(LaunchCommand {
+        program: "claude".to_string(),
+        args: resume_args(&session.session_id, model),
+        cwd: resolve_launch_cwd(Some(dir), dirs::home_dir().as_deref(), None)?,
+        anchor_pid: options.anchor_pid,
+    })
+}
+
+/// Reports a refusal to reopen a session as a refusal to restart it.
+fn into_restart_refusal(err: impl Into<AdapterError>) -> AdapterError {
+    match err.into() {
+        AdapterError::ResumeSession(err) => RestartSessionError::from(err).into(),
+        other => other,
     }
 }
 

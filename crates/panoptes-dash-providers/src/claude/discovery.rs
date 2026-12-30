@@ -165,9 +165,9 @@ pub(super) fn read_pid_records_cached(
     Ok(records)
 }
 
-/// Whether a live process still runs `session_id`, according to the pid files in
-/// `sessions_dir`. Background processes count too: whatever runs the session, a second
-/// process must not be started on it.
+/// Whether a live process other than `except` still runs `session_id`, according to the pid
+/// files in `sessions_dir`. Background processes count too: whatever runs the session, a
+/// second process must not be started on it.
 ///
 /// A missing directory means none. Pid files that vanish or cannot be parsed while we scan
 /// are skipped (and logged).
@@ -175,13 +175,21 @@ pub(super) fn read_pid_records_cached(
 /// # Errors
 /// `sessions_dir`, or one of its pid files, cannot be read: whether the session still runs
 /// is then unknown.
-pub(super) fn session_has_live_process(sessions_dir: &Path, session_id: &str) -> io::Result<bool> {
+pub(super) fn session_has_live_process(
+    sessions_dir: &Path,
+    session_id: &str,
+    except: Option<u32>,
+) -> io::Result<bool> {
     for path in list_dir(sessions_dir)? {
         if !is_pid_session_file(&path) {
             continue;
         }
         match read_pid_file(&path) {
-            Ok(record) if record.session_id == session_id && is_process_alive(record.pid) => {
+            Ok(record)
+                if record.session_id == session_id
+                    && Some(record.pid) != except
+                    && is_process_alive(record.pid) =>
+            {
                 return Ok(true);
             }
             Ok(_) | Err(PidFileError::Missing) => {}
@@ -564,10 +572,12 @@ mod tests {
         )
         .unwrap();
 
-        assert!(session_has_live_process(dir, "bg").unwrap());
-        assert!(!session_has_live_process(dir, "exited").unwrap());
-        assert!(!session_has_live_process(dir, "s1").unwrap());
-        assert!(!session_has_live_process(&dir.join("missing"), "bg").unwrap());
+        assert!(session_has_live_process(dir, "bg", None).unwrap());
+        assert!(!session_has_live_process(dir, "bg", Some(live)).unwrap());
+        assert!(session_has_live_process(dir, "bg", Some(live + 1)).unwrap());
+        assert!(!session_has_live_process(dir, "exited", None).unwrap());
+        assert!(!session_has_live_process(dir, "s1", None).unwrap());
+        assert!(!session_has_live_process(&dir.join("missing"), "bg", None).unwrap());
     }
 
     #[test]

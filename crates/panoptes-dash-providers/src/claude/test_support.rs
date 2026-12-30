@@ -1,9 +1,12 @@
 //! Shared builders and fixtures for the Claude provider tests.
 
+use super::discovery::pid_file_path;
 use super::line::TranscriptLine;
 use super::state::ClaudeEnv;
 use super::{AGENT_DISPLAY_NAME, AGENT_ID, ClaudeAdapter};
 use panoptes_dash_core::clock::SystemClock;
+use panoptes_dash_core::error::StartSessionError;
+use panoptes_dash_core::provider_support::CheckLaunch;
 use panoptes_dash_core::provider_support::jsonl::LineSink;
 use panoptes_dash_core::terminal::testing::FakeRunner;
 use panoptes_dash_core::terminal::{CommandOutput, LaunchCommand};
@@ -20,6 +23,9 @@ use tempfile::TempDir;
 
 /// A pid that cannot belong to a running process (beyond macOS and Linux pid ranges).
 pub(super) const DEAD_PID: u32 = 999_999_999;
+
+/// `init`/`launchd`: a pid that is alive and is not the test process.
+pub(super) const OTHER_LIVE_PID: u32 = 1;
 
 /// The test process itself: a pid that is guaranteed alive.
 pub(super) fn live_pid() -> u32 {
@@ -81,6 +87,7 @@ impl ClaudeHome {
                 launch_sink.record(cmd);
                 Ok("recorded-terminal".into())
             }),
+            check_launch: Box::new(|_| Ok(())),
             terminate: Box::new(|_| Ok(())),
             runner: Arc::new(runner),
             clock: Arc::new(SystemClock),
@@ -93,8 +100,18 @@ impl ClaudeHome {
 
     /// An adapter whose launches are recorded instead of opening a real terminal.
     pub fn launching_adapter(&self) -> (ClaudeAdapter, RecordingLaunch) {
+        let (adapter, launcher, _) = self.restarting_adapter();
+        (adapter, launcher)
+    }
+
+    /// Like [`Self::launching_adapter`], also returning the recorder of stopped processes.
+    /// No process is signalled: "stopping" one removes its pid file, as if it had exited.
+    pub fn restarting_adapter(&self) -> (ClaudeAdapter, RecordingLaunch, RecordingTerminate) {
         let launcher = RecordingLaunch::default();
         let launch_sink = launcher.clone();
+        let terminator = RecordingTerminate::default();
+        let terminate_sink = terminator.clone();
+        let sessions_dir = self.sessions_dir();
         let env = ClaudeEnv {
             deliver: Box::new(|_, _| {
                 Ok(SendMessageResult {
@@ -106,13 +123,19 @@ impl ClaudeHome {
                 launch_sink.record(cmd);
                 Ok("recorded-terminal".into())
             }),
-            terminate: Box::new(|_| Ok(())),
+            check_launch: launcher.checker(),
+            terminate: Box::new(move |pid| {
+                fs::remove_file(pid_file_path(&sessions_dir, pid)).unwrap();
+                terminate_sink.record(pid);
+                Ok(())
+            }),
             runner: Arc::new(FakeRunner::new().on_program("ps", CommandOutput::failed(""))),
             clock: Arc::new(SystemClock),
         };
         (
             ClaudeAdapter::with_env(self.path().to_path_buf(), env),
             launcher,
+            terminator,
         )
     }
 
@@ -240,15 +263,55 @@ impl RecordingDelivery {
 
 /// Fake terminal launcher that records every [`LaunchCommand`].
 #[derive(Debug, Clone, Default)]
-pub(super) struct RecordingLaunch(Arc<Mutex<Vec<LaunchCommand>>>);
+pub(super) struct RecordingLaunch {
+    launched: Arc<Mutex<Vec<LaunchCommand>>>,
+    refusal: Arc<Mutex<Option<StartSessionError>>>,
+}
 
 impl RecordingLaunch {
+    /// Has the check made ahead of a launch refuse with `err` from now on.
+    pub fn refuse(&self, err: StartSessionError) {
+        *self.refusal.lock().unwrap() = Some(err);
+    }
+
+    fn checker(&self) -> CheckLaunch {
+        let refusal = Arc::clone(&self.refusal);
+        Box::new(move |_| refusal.lock().unwrap().clone().map_or(Ok(()), Err))
+    }
+
     fn record(&self, cmd: &LaunchCommand) {
-        self.0.lock().unwrap().push(cmd.clone());
+        self.launched.lock().unwrap().push(cmd.clone());
     }
 
     pub fn launched(&self) -> Vec<LaunchCommand> {
-        self.0.lock().unwrap().clone()
+        self.launched.lock().unwrap().clone()
+    }
+}
+
+type StopHook = Box<dyn FnOnce() + Send>;
+
+/// Fake process termination that records every pid it was asked to stop.
+#[derive(Clone, Default)]
+pub(super) struct RecordingTerminate {
+    stopped: Arc<Mutex<Vec<u32>>>,
+    on_stop: Arc<Mutex<Option<StopHook>>>,
+}
+
+impl RecordingTerminate {
+    /// Runs `hook` once the next process has been stopped.
+    pub fn on_stop(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.on_stop.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    fn record(&self, pid: u32) {
+        self.stopped.lock().unwrap().push(pid);
+        if let Some(hook) = self.on_stop.lock().unwrap().take() {
+            hook();
+        }
+    }
+
+    pub fn stopped(&self) -> Vec<u32> {
+        self.stopped.lock().unwrap().clone()
     }
 }
 
