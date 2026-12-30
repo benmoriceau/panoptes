@@ -2,7 +2,7 @@
 //! records, and owning processes via `lsof` and `ps`.
 
 use panoptes_dash_core::provider_support::process::is_process_alive;
-use panoptes_dash_core::terminal::{CommandRunner, CommandSpec};
+use panoptes_dash_core::terminal::{CommandRunner, CommandSpec, RunError};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -236,7 +236,7 @@ pub(super) fn is_lock_held(_path: &Path) -> bool {
 pub(super) fn query_lock_owners(
     runner: &dyn CommandRunner,
     lock_paths: &[PathBuf],
-) -> Result<HashMap<PathBuf, u32>, String> {
+) -> Result<HashMap<PathBuf, u32>, RunError> {
     if lock_paths.is_empty() {
         return Ok(HashMap::new());
     }
@@ -256,7 +256,7 @@ pub(super) fn query_lock_owners(
         spec = spec.arg(path.to_string_lossy().into_owned());
     }
 
-    let output = runner.run(&spec).map_err(|err| err.to_string())?;
+    let output = runner.run(&spec)?;
     // `lsof` exits 1 when at least one queried file has no open FD while still printing open
     // FDs for the other files on stdout.
     let stdout = output.stdout_text();
@@ -297,14 +297,14 @@ pub(super) fn inspect_process_kind(
     runner: &dyn CommandRunner,
     pid: u32,
     hub_pids: &HashSet<u32>,
-) -> Result<ProcessKind, String> {
+) -> Result<ProcessKind, RunError> {
     if hub_pids.contains(&pid) {
         return Ok(ProcessKind::AgyHub);
     }
     let spec = CommandSpec::new("ps")
         .args(["-o", "args=", "-p", &pid.to_string()])
         .timeout(CMD_TIMEOUT);
-    let output = runner.run(&spec).map_err(|err| err.to_string())?;
+    let output = runner.run(&spec)?;
     if !output.success {
         return Ok(ProcessKind::Missing);
     }

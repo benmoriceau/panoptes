@@ -392,7 +392,7 @@ impl ClaudeState {
             self.check_restart(session, pid, model, options)
                 .map_err(into_restart_refusal)?;
             if let Some(pid) = self.process_to_stop(session)? {
-                (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
+                (self.env.terminate)(pid).map_err(RestartSessionError::from)?;
             }
         }
         let dir =

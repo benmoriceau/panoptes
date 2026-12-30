@@ -829,7 +829,7 @@ impl App {
             Some(raw) => match validate_model_name(&raw) {
                 Ok(clean) => Some(clean),
                 Err(err) => {
-                    dialog.error = Some(err);
+                    dialog.error = Some(err.to_string());
                     return Vec::new();
                 }
             },
@@ -912,7 +912,7 @@ impl App {
         let model = match validate_model_name(&raw_model) {
             Ok(clean) => clean,
             Err(err) => {
-                dialog.error = Some(err);
+                dialog.error = Some(err.to_string());
                 return Vec::new();
             }
         };

@@ -5,7 +5,7 @@
 //! most 5 words) that survives restarts and updates live across all providers.
 
 use panoptes_dash_core::state_file::{StateFile, StateFileError};
-use panoptes_dash_protocol::title::validate_session_title;
+use panoptes_dash_protocol::title::{TitleError, validate_session_title};
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ fn default_version() -> u32 {
 pub enum TitleStoreError {
     /// The title failed protocol validation (empty, control characters, or > 5 words).
     #[error("invalid title: {0}")]
-    InvalidTitle(String),
+    InvalidTitle(TitleError),
 }
 
 /// Persistent map of explicit functional session titles, keyed by `<agent_id>/<session_id>`.

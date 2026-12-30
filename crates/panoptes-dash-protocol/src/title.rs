@@ -16,6 +16,7 @@
 //! - normal sessions and Control Plane sessions keep their standard title priority.
 
 use std::path::Path;
+use thiserror::Error;
 
 /// Marker line identifying the synthetic control-plane worker registration block appended or
 /// sent as the initial prompt of a worker session.
@@ -34,40 +35,67 @@ pub const MAX_TITLE_WORDS: usize = 5;
 /// Alias for [`MAX_TITLE_WORDS`] when deriving a title from a user prompt.
 pub const MAX_PROMPT_TITLE_WORDS: usize = MAX_TITLE_WORDS;
 
+/// Why [`validate_session_title`] refused a title.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum TitleError {
+    /// The title holds a control character, such as a line break.
+    #[error("title must not contain control characters")]
+    ControlCharacter,
+    /// The title is blank.
+    #[error("title must not be empty")]
+    Empty,
+    /// The title has more than [`MAX_TITLE_WORDS`] words.
+    #[error("title must be at most {MAX_TITLE_WORDS} words (got {words})")]
+    TooManyWords {
+        /// How many words it has.
+        words: usize,
+    },
+    /// The title has more than [`MAX_TITLE_CHARS`] characters.
+    #[error("title must be at most {MAX_TITLE_CHARS} characters")]
+    TooLong,
+}
+
 /// Validates and normalizes an explicit session title supplied to `agent.set_title` or
 /// `panoptes title set`.
 ///
-/// Rejects blank titles, control characters, titles exceeding [`MAX_TITLE_WORDS`] words,
-/// and titles exceeding [`MAX_TITLE_CHARS`] characters.
+/// # Errors
+/// [`TitleError`] for a blank title, or one with control characters, more than
+/// [`MAX_TITLE_WORDS`] words or more than [`MAX_TITLE_CHARS`] characters. Its message is meant
+/// for whoever supplied the title.
 ///
 /// ```
-/// use panoptes_dash_protocol::title::validate_session_title;
+/// use panoptes_dash_protocol::sdk::PluginError;
+/// use panoptes_dash_protocol::title::{TitleError, validate_session_title};
 ///
 /// assert_eq!(
 ///     validate_session_title("  Audit   JWT token refresh ").unwrap(),
 ///     "Audit JWT token refresh"
 /// );
-/// assert!(validate_session_title("").is_err());
-/// assert!(validate_session_title("one two three four five six").is_err());
+/// assert_eq!(validate_session_title(""), Err(TitleError::Empty));
+/// assert_eq!(
+///     validate_session_title("one two three four five six"),
+///     Err(TitleError::TooManyWords { words: 6 })
+/// );
+///
+/// // In a plugin's `PluginHandler::set_title`:
+/// let reply = validate_session_title("").map_err(|err| PluginError::invalid_params(err.to_string()));
+/// assert_eq!(reply.unwrap_err().message(), "title must not be empty");
 /// ```
-pub fn validate_session_title(raw: &str) -> Result<String, String> {
+pub fn validate_session_title(raw: &str) -> Result<String, TitleError> {
     if raw.chars().any(char::is_control) {
-        return Err("title must not contain control characters".to_string());
+        return Err(TitleError::ControlCharacter);
     }
     let cleaned = normalize_whitespace(raw);
     if cleaned.is_empty() {
-        return Err("title must not be empty".to_string());
+        return Err(TitleError::Empty);
     }
-    let word_count = cleaned.split_whitespace().count();
-    if word_count > MAX_TITLE_WORDS {
-        return Err(format!(
-            "title must be at most {MAX_TITLE_WORDS} words (got {word_count})"
-        ));
+    let words = cleaned.split_whitespace().count();
+    if words > MAX_TITLE_WORDS {
+        return Err(TitleError::TooManyWords { words });
     }
     if cleaned.chars().count() > MAX_TITLE_CHARS {
-        return Err(format!(
-            "title must be at most {MAX_TITLE_CHARS} characters"
-        ));
+        return Err(TitleError::TooLong);
     }
     Ok(cleaned)
 }
@@ -477,14 +505,37 @@ mod tests {
     }
 
     #[test]
-    fn validate_session_title_enforces_word_limit_and_sanitization() {
+    fn validate_session_title_normalizes_whitespace() {
         assert_eq!(
             validate_session_title("  Audit   JWT token refresh ").unwrap(),
             "Audit JWT token refresh"
         );
-        assert!(validate_session_title("   ").is_err());
-        assert!(validate_session_title("Bad\ntitle").is_err());
-        assert!(validate_session_title("one two three four five six").is_err());
+    }
+
+    #[rstest]
+    #[case::blank("   ", TitleError::Empty, "title must not be empty")]
+    #[case::control_character(
+        "Bad\ntitle",
+        TitleError::ControlCharacter,
+        "title must not contain control characters"
+    )]
+    #[case::six_words(
+        "one two three four five six",
+        TitleError::TooManyWords { words: 6 },
+        "title must be at most 5 words (got 6)"
+    )]
+    #[case::one_endless_word(
+        &"x".repeat(MAX_TITLE_CHARS + 1),
+        TitleError::TooLong,
+        "title must be at most 160 characters"
+    )]
+    fn validate_session_title_says_why_it_refuses(
+        #[case] raw: &str,
+        #[case] expected: TitleError,
+        #[case] message: &str,
+    ) {
+        assert_eq!(expected.to_string(), message);
+        assert_eq!(validate_session_title(raw), Err(expected));
     }
 
     #[test]

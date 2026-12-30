@@ -9,7 +9,7 @@ pub mod process;
 pub mod text;
 
 use crate::adapter::{AdapterError, AdapterResult};
-use crate::error::{SendError, StartSessionError};
+use crate::error::{SendError, StartSessionError, TerminateError};
 use crate::terminal::{self, LaunchCommand, SanitizedMessage, VerifyTarget};
 use panoptes_dash_protocol::SendMessageResult;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ pub fn system_check_launch() -> CheckLaunch {
 /// Callback that sends `SIGTERM` to a verified process PID and waits briefly for it to exit.
 ///
 /// Production providers use [`system_terminate`]; tests substitute an in-memory recorder.
-pub type Terminate = Box<dyn Fn(u32) -> Result<(), String> + Send + Sync>;
+pub type Terminate = Box<dyn Fn(u32) -> Result<(), TerminateError> + Send + Sync>;
 
 /// Default [`Terminate`] implementation backed by [`process::terminate_and_wait`] (5s timeout).
 pub fn system_terminate() -> Terminate {

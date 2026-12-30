@@ -8,6 +8,8 @@
 //! - [`ResumeSessionError`]: why a closed session could not be resumed.
 //! - [`RestartSessionError`]: why a session could not be restarted.
 //! - [`SetModelError`]: why a session's model could not be changed.
+//! - [`ModelNameError`] and [`TitleError`]: why a model name or a session title was refused.
+//! - [`TerminateError`]: why a session's process could not be stopped.
 //! - [`QuotaError`]: why a provider's remaining account quotas could not be read.
 //! - [`AdapterError`]: why an [`AgentAdapter`](crate::adapter::AgentAdapter) call failed.
 //! - [`PluginHostError`](crate::plugin_host::PluginHostError): why a stdio plugin did not
@@ -18,11 +20,63 @@
 
 use crate::display_text::clean_line_in_place;
 use crate::plugin_host::CallError;
+use crate::provider_support::process::MAX_MODEL_NAME_LEN;
 use crate::terminal::RunError;
+use panoptes_dash_protocol::title::TitleError;
 use std::error::Error as StdError;
 use std::fmt::Write as _;
 use std::io;
+use std::time::Duration;
 use thiserror::Error;
+
+/// Why a model identifier or alias was refused (see
+/// [`validate_model_name`](crate::provider_support::process::validate_model_name)).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum ModelNameError {
+    /// The name is blank.
+    #[error("model name cannot be empty")]
+    Empty,
+    /// The name is longer than [`MAX_MODEL_NAME_LEN`].
+    #[error("model name is too long (max {MAX_MODEL_NAME_LEN} characters)")]
+    TooLong,
+    /// The name starts with `-`, so an agent's CLI could read it as an option.
+    #[error("model name must not start with '-'")]
+    LeadingDash,
+    /// The name holds whitespace, a control character, or an invisible one that disguises it.
+    #[error("model name must not contain whitespace, control or invisible characters")]
+    ForbiddenCharacter,
+}
+
+/// Why a session's process could not be stopped (see
+/// [`terminate_and_wait`](crate::provider_support::process::terminate_and_wait)).
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum TerminateError {
+    /// The number cannot be the PID of a process.
+    #[error("invalid pid {0}")]
+    InvalidPid(u32),
+    /// The operating system refused to signal the process.
+    #[error("SIGTERM to pid {pid} failed: {source}")]
+    Signal {
+        /// The process that was signalled.
+        pid: u32,
+        /// The OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// The process was signalled, but still runs.
+    #[error("process {pid} did not exit within {}s", .timeout.as_secs())]
+    StillRunning {
+        /// The process that was signalled.
+        pid: u32,
+        /// How long it was given to exit.
+        timeout: Duration,
+    },
+    /// This platform has no way to ask a process to exit.
+    #[error("stopping a running session is not supported on this platform")]
+    Unsupported,
+}
 
 /// Why a message could not be delivered to a session.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -86,7 +140,7 @@ pub enum StartSessionError {
     InvalidPrompt(String),
     /// The requested model identifier is invalid.
     #[error("invalid model: {0}")]
-    InvalidModel(String),
+    InvalidModel(ModelNameError),
     /// No registered provider for `agent_id` supports starting new sessions.
     #[error("provider '{agent_id}' does not support starting sessions")]
     Unsupported {
@@ -120,7 +174,7 @@ pub enum ResumeSessionError {
     NotResumable(String),
     /// The requested model identifier is invalid.
     #[error("invalid model: {0}")]
-    InvalidModel(String),
+    InvalidModel(ModelNameError),
     /// Reopening the session was attempted and failed.
     #[error("resume failed: {0}")]
     Launch(String),
@@ -150,7 +204,7 @@ pub enum RestartSessionError {
     NotRestartable(String),
     /// The requested model identifier is invalid.
     #[error("invalid model: {0}")]
-    InvalidModel(String),
+    InvalidModel(ModelNameError),
     /// Stopping the running process failed or timed out.
     #[error("failed to stop running session: {0}")]
     StopFailed(String),
@@ -187,6 +241,12 @@ impl From<StartSessionError> for RestartSessionError {
     }
 }
 
+impl From<TerminateError> for RestartSessionError {
+    fn from(err: TerminateError) -> Self {
+        Self::StopFailed(err.to_string())
+    }
+}
+
 /// Why a session's model could not be changed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
@@ -205,7 +265,7 @@ pub enum SetModelError {
     },
     /// The requested model identifier is invalid.
     #[error("invalid model: {0}")]
-    InvalidModel(String),
+    InvalidModel(ModelNameError),
     /// The session's provider cannot change models on live sessions.
     #[error("provider '{agent_id}' does not support selecting models")]
     Unsupported {
@@ -226,7 +286,7 @@ pub enum SetTitleError {
     NotFound,
     /// The requested title is invalid (blank, contains control characters, or exceeds 5 words).
     #[error("invalid title: {0}")]
-    InvalidTitle(String),
+    InvalidTitle(TitleError),
     /// The session's provider does not implement `agent.set_title`.
     #[error("provider '{agent_id}' does not support setting session titles")]
     Unsupported {
@@ -288,9 +348,10 @@ impl From<SendError> for SetModelError {
             SendError::NotFound => Self::NotFound,
             SendError::Closed => Self::Closed,
             SendError::WaitingForInput { detail } => Self::WaitingForInput { detail },
-            SendError::InvalidMessage(reason) => Self::InvalidModel(reason),
             SendError::Unsupported { agent_id } => Self::Unsupported { agent_id },
-            SendError::SelfSend
+            // The model name was validated, so an invalid message is not about the model.
+            SendError::InvalidMessage(_)
+            | SendError::SelfSend
             | SendError::Busy
             | SendError::Unverified(_)
             | SendError::Command { .. } => Self::Failed(err.to_string()),
@@ -457,6 +518,18 @@ mod tests {
         assert_eq!(
             ResumeSessionError::from(StartSessionError::InvalidPrompt("too long".into())),
             ResumeSessionError::Launch("invalid prompt: too long".into())
+        );
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_stopped_fails_the_restart() {
+        let refused = TerminateError::Signal {
+            pid: 42,
+            source: io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+        };
+        assert_eq!(
+            RestartSessionError::from(refused),
+            RestartSessionError::StopFailed("SIGTERM to pid 42 failed: denied".into())
         );
     }
 

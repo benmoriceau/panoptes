@@ -372,7 +372,8 @@ impl PluginHandler for MockCustomAgent {
     }
 
     fn set_title(&mut self, params: SetTitleParams) -> Result<SetTitleResult, PluginError> {
-        let clean = validate_session_title(&params.title).map_err(PluginError::invalid_params)?;
+        let clean = validate_session_title(&params.title)
+            .map_err(|err| PluginError::invalid_params(err.to_string()))?;
         if let Some(session) = self
             .started_sessions
             .iter_mut()

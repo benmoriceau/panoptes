@@ -579,7 +579,7 @@ impl AntigravityState {
             verify_restart_target(&app_dirs, runner, session, pid)?;
             (self.env.check_launch)(&reopen_command(session, model, options)?)?;
             if let Some((pid, _)) = unless_exited(verify_owner(&app_dirs, runner, session))? {
-                (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
+                (self.env.terminate)(pid).map_err(RestartSessionError::from)?;
             }
         }
         let closed = SessionSnapshot {
