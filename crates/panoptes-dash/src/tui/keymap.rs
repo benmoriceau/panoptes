@@ -28,27 +28,39 @@ pub struct KeySpec {
     forbid: KeyModifiers,
 }
 
+/// Modifiers that make another chord of a key. `Shift` is not one of them: terminals report `D`,
+/// `?` and `+` with it.
+const CHORD_MODIFIERS: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);
+
 impl KeySpec {
-    /// A key code, with any modifiers.
+    /// A key code, without `Ctrl` or `Alt`.
     pub const fn key(code: KeyCode) -> Self {
         Self {
             matcher: KeyMatch::Code(code),
             require: KeyModifiers::NONE,
-            forbid: KeyModifiers::NONE,
+            forbid: CHORD_MODIFIERS,
         }
     }
 
-    /// A character key, with any modifiers.
+    /// A key code in a dialog with a text input, with any modifiers: `Ctrl+Enter` submits there,
+    /// and `Alt+Bksp` deletes.
+    pub const fn edit(code: KeyCode) -> Self {
+        Self {
+            forbid: KeyModifiers::NONE,
+            ..Self::key(code)
+        }
+    }
+
+    /// A character key, without `Ctrl` or `Alt`.
     pub const fn ch(c: char) -> Self {
         Self::key(KeyCode::Char(c))
     }
 
-    /// A letter in either case, with any modifiers.
+    /// A letter in either case, without `Ctrl` or `Alt`.
     pub const fn any_case(c: char) -> Self {
         Self {
             matcher: KeyMatch::AnyCase(c),
-            require: KeyModifiers::NONE,
-            forbid: KeyModifiers::NONE,
+            ..Self::ch(c)
         }
     }
 
@@ -56,7 +68,7 @@ impl KeySpec {
     pub const fn ctrl(c: char) -> Self {
         Self {
             require: KeyModifiers::CONTROL,
-            ..Self::ch(c)
+            ..Self::edit(KeyCode::Char(c))
         }
     }
 
@@ -64,7 +76,7 @@ impl KeySpec {
     pub const fn shift(code: KeyCode) -> Self {
         Self {
             require: KeyModifiers::SHIFT,
-            ..Self::key(code)
+            ..Self::edit(code)
         }
     }
 
@@ -72,23 +84,22 @@ impl KeySpec {
     pub const fn alt(code: KeyCode) -> Self {
         Self {
             require: KeyModifiers::ALT,
-            ..Self::key(code)
+            ..Self::edit(code)
         }
     }
 
-    /// Any digit between `first` and `last` (inclusive), with any modifiers.
+    /// Any digit between `first` and `last` (inclusive), without `Ctrl` or `Alt`.
     pub const fn digits(first: char, last: char) -> Self {
         Self {
             matcher: KeyMatch::Range(first, last),
-            require: KeyModifiers::NONE,
-            forbid: KeyModifiers::NONE,
+            ..Self::ch(first)
         }
     }
 
-    /// The same chord, but not matching while any of `modifiers` is held.
+    /// The same chord, but not matching either while any of `modifiers` is held.
     pub const fn without(self, modifiers: KeyModifiers) -> Self {
         Self {
-            forbid: modifiers,
+            forbid: self.forbid.union(modifiers),
             ..self
         }
     }
@@ -513,12 +524,9 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         .hint("Tabs")
         .show_keys(2)
         .placement(Placement::TabBar),
-        Binding::digit(
-            &[K::digits('1', '9').without(KeyModifiers::CONTROL.union(KeyModifiers::ALT))],
-            C::JumpToTab,
-        )
-        .hint("Jump")
-        .placement(Placement::TabBar),
+        Binding::digit(&[K::digits('1', '9')], C::JumpToTab)
+            .hint("Jump")
+            .placement(Placement::TabBar),
         // Not `Esc`: it closes dialogs, and one press too many would end the dashboard.
         Binding::new(&[K::ch('q')], C::Quit).hint("Quit"),
         Binding::new(&[K::ch('h'), K::key(KeyCode::Left)], C::MoveLeft)
@@ -671,7 +679,7 @@ pub static COMPOSER: &[Binding<ComposerCommand>] = {
     use KeySpec as K;
     &[
         Binding::new(
-            &[K::key(KeyCode::Enter).without(KeyModifiers::SHIFT.union(KeyModifiers::ALT))],
+            &[K::edit(KeyCode::Enter).without(KeyModifiers::SHIFT.union(KeyModifiers::ALT))],
             C::Submit,
         )
         .hint("Send")
@@ -687,20 +695,20 @@ pub static COMPOSER: &[Binding<ComposerCommand>] = {
         .hint("Newline (or \\+Enter)")
         .show_keys(1),
         Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)).hint("Clear"),
-        Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
-        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
-        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
-        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
-        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
-        Binding::new(&[K::key(KeyCode::Up)], C::Edit(E::Up)),
-        Binding::new(&[K::key(KeyCode::Down)], C::Edit(E::Down)),
+        Binding::new(&[K::edit(KeyCode::Esc)], C::Cancel).hint("Cancel"),
+        Binding::new(&[K::edit(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::edit(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::edit(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::edit(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(&[K::edit(KeyCode::Up)], C::Edit(E::Up)),
+        Binding::new(&[K::edit(KeyCode::Down)], C::Edit(E::Down)),
         Binding::new(
-            &[K::key(KeyCode::Home), K::ctrl('a')],
+            &[K::edit(KeyCode::Home), K::ctrl('a')],
             C::Edit(E::LineStart),
         ),
-        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::edit(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
         Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
-        Binding::new(&[K::key(KeyCode::Tab)], C::Indent),
+        Binding::new(&[K::edit(KeyCode::Tab)], C::Indent),
     ]
 };
 
@@ -801,13 +809,13 @@ pub static NEW_TAB_GROUP: &[Binding<NewTabGroupCommand>] = {
     use KeySpec as K;
     use NewTabGroupCommand as C;
     &[
-        Binding::new(&[K::key(KeyCode::Enter)], C::Create)
+        Binding::new(&[K::edit(KeyCode::Enter)], C::Create)
             .hint("Create")
             .tone(HintTone::Primary),
         Binding::new(
             &[
-                K::key(KeyCode::Tab).without(KeyModifiers::SHIFT),
-                K::key(KeyCode::Down),
+                K::edit(KeyCode::Tab).without(KeyModifiers::SHIFT),
+                K::edit(KeyCode::Down),
             ],
             C::NextField,
         )
@@ -815,22 +823,22 @@ pub static NEW_TAB_GROUP: &[Binding<NewTabGroupCommand>] = {
         .show_keys(1),
         Binding::new(
             &[
-                K::key(KeyCode::BackTab),
+                K::edit(KeyCode::BackTab),
                 K::shift(KeyCode::Tab),
-                K::key(KeyCode::Up),
+                K::edit(KeyCode::Up),
             ],
             C::PrevField,
         ),
-        Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
-        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
-        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
-        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
-        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(&[K::edit(KeyCode::Esc)], C::Cancel).hint("Cancel"),
+        Binding::new(&[K::edit(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::edit(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::edit(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::edit(KeyCode::Right)], C::Edit(E::Right)),
         Binding::new(
-            &[K::key(KeyCode::Home), K::ctrl('a')],
+            &[K::edit(KeyCode::Home), K::ctrl('a')],
             C::Edit(E::LineStart),
         ),
-        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::edit(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
         Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
         Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
     ]
@@ -861,30 +869,30 @@ pub static RESTART_SESSION: &[Binding<ModelActionCommand>] = {
     use KeySpec as K;
     use ModelActionCommand as C;
     &[
-        Binding::new(&[K::key(KeyCode::Enter)], C::Submit)
+        Binding::new(&[K::edit(KeyCode::Enter)], C::Submit)
             .hint("Restart")
             .tone(HintTone::Primary),
         Binding::new(
-            &[K::key(KeyCode::Tab).without(KeyModifiers::SHIFT)],
+            &[K::edit(KeyCode::Tab).without(KeyModifiers::SHIFT)],
             C::NextField,
         )
         .hint("Field"),
         Binding::new(
-            &[K::key(KeyCode::BackTab), K::shift(KeyCode::Tab)],
+            &[K::edit(KeyCode::BackTab), K::shift(KeyCode::Tab)],
             C::PrevField,
         ),
-        Binding::new(&[K::key(KeyCode::Down)], C::SelectNext).hint("Select"),
-        Binding::new(&[K::key(KeyCode::Up)], C::SelectPrev),
-        Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
-        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
-        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
-        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
-        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(&[K::edit(KeyCode::Down)], C::SelectNext).hint("Select"),
+        Binding::new(&[K::edit(KeyCode::Up)], C::SelectPrev),
+        Binding::new(&[K::edit(KeyCode::Esc)], C::Cancel).hint("Cancel"),
+        Binding::new(&[K::edit(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::edit(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::edit(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::edit(KeyCode::Right)], C::Edit(E::Right)),
         Binding::new(
-            &[K::key(KeyCode::Home), K::ctrl('a')],
+            &[K::edit(KeyCode::Home), K::ctrl('a')],
             C::Edit(E::LineStart),
         ),
-        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::edit(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
         Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
         Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
     ]
@@ -896,30 +904,30 @@ pub static SELECT_MODEL: &[Binding<ModelActionCommand>] = {
     use KeySpec as K;
     use ModelActionCommand as C;
     &[
-        Binding::new(&[K::key(KeyCode::Enter)], C::Submit)
+        Binding::new(&[K::edit(KeyCode::Enter)], C::Submit)
             .hint("Apply")
             .tone(HintTone::Primary),
         Binding::new(
-            &[K::key(KeyCode::Tab).without(KeyModifiers::SHIFT)],
+            &[K::edit(KeyCode::Tab).without(KeyModifiers::SHIFT)],
             C::NextField,
         )
         .hint("Field"),
         Binding::new(
-            &[K::key(KeyCode::BackTab), K::shift(KeyCode::Tab)],
+            &[K::edit(KeyCode::BackTab), K::shift(KeyCode::Tab)],
             C::PrevField,
         ),
-        Binding::new(&[K::key(KeyCode::Down)], C::SelectNext).hint("Select"),
-        Binding::new(&[K::key(KeyCode::Up)], C::SelectPrev),
-        Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
-        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
-        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
-        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
-        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(&[K::edit(KeyCode::Down)], C::SelectNext).hint("Select"),
+        Binding::new(&[K::edit(KeyCode::Up)], C::SelectPrev),
+        Binding::new(&[K::edit(KeyCode::Esc)], C::Cancel).hint("Cancel"),
+        Binding::new(&[K::edit(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::edit(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::edit(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::edit(KeyCode::Right)], C::Edit(E::Right)),
         Binding::new(
-            &[K::key(KeyCode::Home), K::ctrl('a')],
+            &[K::edit(KeyCode::Home), K::ctrl('a')],
             C::Edit(E::LineStart),
         ),
-        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::edit(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
         Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
         Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
     ]
@@ -947,13 +955,13 @@ pub static NEW_SESSION: &[Binding<NewSessionCommand>] = {
     use KeySpec as K;
     use NewSessionCommand as C;
     &[
-        Binding::new(&[K::key(KeyCode::Enter)], C::Submit)
+        Binding::new(&[K::edit(KeyCode::Enter)], C::Submit)
             .hint("Start")
             .tone(HintTone::Primary),
         Binding::new(
             &[
-                K::key(KeyCode::Tab).without(KeyModifiers::SHIFT),
-                K::key(KeyCode::Down),
+                K::edit(KeyCode::Tab).without(KeyModifiers::SHIFT),
+                K::edit(KeyCode::Down),
             ],
             C::NextField,
         )
@@ -961,22 +969,22 @@ pub static NEW_SESSION: &[Binding<NewSessionCommand>] = {
         .show_keys(1),
         Binding::new(
             &[
-                K::key(KeyCode::BackTab),
+                K::edit(KeyCode::BackTab),
                 K::shift(KeyCode::Tab),
-                K::key(KeyCode::Up),
+                K::edit(KeyCode::Up),
             ],
             C::PrevField,
         ),
-        Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
-        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
-        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
-        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
-        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(&[K::edit(KeyCode::Esc)], C::Cancel).hint("Cancel"),
+        Binding::new(&[K::edit(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::edit(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::edit(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::edit(KeyCode::Right)], C::Edit(E::Right)),
         Binding::new(
-            &[K::key(KeyCode::Home), K::ctrl('a')],
+            &[K::edit(KeyCode::Home), K::ctrl('a')],
             C::Edit(E::LineStart),
         ),
-        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::edit(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
         Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
         Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
     ]
@@ -1058,6 +1066,70 @@ mod tests {
                 .filter(|b| b.keys.iter().any(|k| k.matches(&key)))
                 .count();
             assert!(matching <= 1, "{key:?} matches {matching} bindings");
+        }
+    }
+
+    /// Checks that no key bound without a modifier also reacts to `Ctrl` or `Alt` chords.
+    fn assert_plain_keys_ignore_chords<C: Copy>(table: &[Binding<C>]) {
+        let chords = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for key in all_key_events() {
+            if !key.modifiers.intersects(chords) {
+                continue;
+            }
+            for spec in table.iter().flat_map(|b| b.keys) {
+                assert!(
+                    !spec.matches(&key) || !spec.require.is_empty(),
+                    "{key:?} triggers the plain key {:?}",
+                    spec.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plain_keys_ignore_ctrl_and_alt_outside_text_inputs() {
+        assert_plain_keys_ignore_chords(DASHBOARD);
+        assert_plain_keys_ignore_chords(DETAIL);
+        assert_plain_keys_ignore_chords(CONFIRM_DELETE);
+        assert_plain_keys_ignore_chords(ASSIGN_TAB_GROUP);
+    }
+
+    /// Terminals report `D`, `R`, `?` and `+` with `Shift` or without it.
+    #[test]
+    fn plain_keys_work_with_shift() {
+        for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+            let press = |c| resolve(DASHBOARD, &ev(KeyCode::Char(c), modifiers));
+            assert_eq!(press('D'), Some(DashboardCommand::DeleteTabGroup));
+            assert_eq!(press('R'), Some(DashboardCommand::RestartSession));
+            assert_eq!(press('+'), Some(DashboardCommand::NewSession));
+            assert_eq!(press('4'), Some(DashboardCommand::JumpToTab(4)));
+            let yes = resolve(CONFIRM_DELETE, &ev(KeyCode::Char('Y'), modifiers));
+            assert_eq!(yes, Some(ConfirmCommand::Confirm));
+        }
+    }
+
+    /// Text inputs keep editing whatever modifier is held: some terminals send `Alt+Bksp` for
+    /// `Option+Bksp`.
+    #[rstest]
+    #[case::ctrl(KeyModifiers::CONTROL)]
+    #[case::alt(KeyModifiers::ALT)]
+    fn editing_keys_of_text_inputs_accept_any_modifier(#[case] modifiers: KeyModifiers) {
+        use EditCommand as E;
+        let backspace = ev(KeyCode::Backspace, modifiers);
+        let left = ev(KeyCode::Left, modifiers);
+        for (key, edit) in [(backspace, E::DeleteBack), (left, E::Left)] {
+            assert_eq!(resolve(COMPOSER, &key), Some(ComposerCommand::Edit(edit)));
+            assert_eq!(
+                resolve(NEW_TAB_GROUP, &key),
+                Some(NewTabGroupCommand::Edit(edit))
+            );
+            assert_eq!(
+                resolve(NEW_SESSION, &key),
+                Some(NewSessionCommand::Edit(edit))
+            );
+            for table in [RESTART_SESSION, SELECT_MODEL] {
+                assert_eq!(resolve(table, &key), Some(ModelActionCommand::Edit(edit)));
+            }
         }
     }
 

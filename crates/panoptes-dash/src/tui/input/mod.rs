@@ -63,11 +63,12 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use crate::tui::action::Effect;
+    use crate::tui::action::{Action, Effect};
+    use crate::tui::app::App;
     use crate::tui::state::{ConfirmDeleteState, Modal};
     use crate::tui::test_support::{WORKING_ID, sample_sessions};
-    use crate::tui::test_support::{app, ctrl, key, open_detail, press, select};
-    use crossterm::event::KeyCode;
+    use crate::tui::test_support::{act, app, ctrl, key, key_with, open_detail, press, select};
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     #[test]
     fn ctrl_c_quits_from_the_grid() {
@@ -81,6 +82,51 @@ mod tests {
             session: sample_sessions()[1].clone(),
         }));
         assert_eq!(press(&mut app, ctrl('c')), [Effect::Quit]);
+    }
+
+    /// Characters typed with `AltGr` or `Option` reach the app as the character itself, at most
+    /// with `Shift`: every text input takes them.
+    #[test]
+    fn text_inputs_take_characters_typed_with_altgr_or_option() {
+        const TYPED: &str = "€@[\\]{}|~øÅ";
+        let type_into = |app: &mut App| {
+            for ch in TYPED.chars() {
+                let modifiers = if ch.is_uppercase() {
+                    KeyModifiers::SHIFT
+                } else {
+                    KeyModifiers::NONE
+                };
+                press(app, key_with(KeyCode::Char(ch), modifiers));
+            }
+        };
+
+        let mut app = app();
+        act(&mut app, Action::OpenNewTabGroup);
+        type_into(&mut app);
+        assert!(matches!(&app.modal, Modal::NewTabGroup(d) if d.editor.text() == TYPED));
+
+        act(&mut app, Action::OpenNewSession);
+        press(&mut app, key(KeyCode::BackTab)); // Prompt
+        type_into(&mut app);
+        assert!(matches!(&app.modal, Modal::NewSession(d) if d.prompt.text() == TYPED));
+
+        act(&mut app, Action::CloseModal);
+        act(&mut app, Action::OpenRestartSession);
+        press(&mut app, key(KeyCode::Tab)); // Model
+        type_into(&mut app);
+        assert!(matches!(&app.modal, Modal::RestartSession(d) if d.custom_model.text() == TYPED));
+
+        act(&mut app, Action::CloseModal);
+        act(&mut app, Action::OpenSelectModel);
+        type_into(&mut app);
+        assert!(matches!(&app.modal, Modal::SelectModel(d) if d.custom_model.text() == TYPED));
+
+        act(&mut app, Action::CloseModal);
+        open_detail(&mut app, WORKING_ID);
+        act(&mut app, Action::OpenComposer);
+        type_into(&mut app);
+        let composer = app.modal.detail().unwrap().composer.as_ref().unwrap();
+        assert_eq!(composer.editor.text(), TYPED);
     }
 
     #[test]
