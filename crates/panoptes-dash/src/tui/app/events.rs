@@ -18,8 +18,8 @@ pub const RELOAD_AFTER_SEND: Duration = Duration::from_secs(1);
 
 impl App {
     /// A new dashboard state: attaches any newly discovered sessions for pending group
-    /// launches, keeps the selection on its session, and reloads the open conversation (one
-    /// reload at a time).
+    /// launches, keeps the selection on its session and an open dialog's whole-tab targets up to
+    /// date, and reloads the open conversation (one reload at a time).
     pub(super) fn on_state(&mut self, mut state: DashboardState) -> Vec<Effect> {
         self.session_titles.apply_to_sessions(&mut state.sessions);
         self.state = state;
@@ -31,6 +31,7 @@ impl App {
             self.now_ms,
         );
         self.sync_selection();
+        self.refresh_dialog_targets();
         let mut effects = Vec::new();
         if discovered.assigned_any {
             effects.push(self.save_tab_groups());
@@ -282,6 +283,7 @@ impl App {
                                 }
                         });
                     self.sync_selection();
+                    self.refresh_dialog_targets();
                     if assigned {
                         return vec![self.save_tab_groups()];
                     }

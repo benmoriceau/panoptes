@@ -10,8 +10,8 @@ use crate::tui::state::{
 };
 use crate::tui::test_support::{
     AGENT_ID, CLOSED_ID, FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, act, app,
-    app_with_groups, conversation, ctrl, dashboard, endpoint, key, message, open_detail, press,
-    sample_dashboard, sample_sessions, select, selected_id, type_text,
+    app_with, app_with_groups, conversation, ctrl, dashboard, endpoint, key, message, open_detail,
+    press, render_screen, sample_dashboard, sample_sessions, select, selected_id, type_text,
 };
 use crossterm::event::KeyCode;
 use panoptes_dash_protocol::{
@@ -71,6 +71,19 @@ fn shown_messages(app: &App) -> Vec<String> {
         .and_then(|d| d.conversation.as_ref())
         .map(|c: &SessionConversation| c.messages.iter().map(|m| m.content.clone()).collect())
         .unwrap_or_default()
+}
+
+/// Session ids that `effects` restart or switch to another model, in order.
+fn acted_on(effects: &[Effect]) -> Vec<&str> {
+    effects
+        .iter()
+        .map(|effect| match effect {
+            Effect::RestartSession { target, .. } | Effect::SetModel { target, .. } => {
+                target.session_id.as_str()
+            }
+            other => panic!("expected a restart or a model switch, got {other:?}"),
+        })
+        .collect()
 }
 
 // --- quit ---
@@ -1737,7 +1750,7 @@ fn restart_modal_supports_single_and_bulk_scope_with_optional_model() {
     press(&mut app, key(KeyCode::Down));
     let effects = press(&mut app, key(KeyCode::Enter));
     assert!(matches!(app.modal, Modal::None));
-    assert_eq!(effects.len(), 4);
+    assert_eq!(acted_on(&effects), [WAITING_ID, WORKING_ID, IDLE_ID]);
     assert!(effects.iter().all(|e| matches!(
         e,
         Effect::RestartSession { model, .. } if model.as_deref() == Some("opus")
@@ -1777,11 +1790,203 @@ fn select_model_modal_switches_live_or_restarts_for_single_or_all() {
     press(&mut app, key(KeyCode::Tab)); // Mode
     press(&mut app, key(KeyCode::Char(' '))); // Restart
     let effects = press(&mut app, key(KeyCode::Enter));
-    assert_eq!(effects.len(), 4);
+    assert_eq!(acted_on(&effects), [WAITING_ID, WORKING_ID, IDLE_ID]);
     assert!(effects.iter().all(|e| matches!(
         e,
         Effect::RestartSession { model, .. } if model.as_deref() == Some("opus")
     )));
+}
+
+#[test]
+fn a_bulk_restart_leaves_closed_sessions_closed_and_shows_how_many_it_restarts() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('R')));
+    press(&mut app, key(KeyCode::Char(' ')));
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(
+        shown.contains("All 3 eligible open sessions in 'All'"),
+        "{shown}"
+    );
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(acted_on(&effects), [WAITING_ID, WORKING_ID, IDLE_ID]);
+}
+
+#[test]
+fn restarting_one_selected_closed_session_still_reopens_it() {
+    let mut app = app();
+    select(&mut app, 3);
+    assert_eq!(selected_id(&app).as_deref(), Some(CLOSED_ID));
+    press(&mut app, key(KeyCode::Char('R')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(acted_on(&effects), [CLOSED_ID]);
+}
+
+/// With the closed session selected, "all in tab" covers the open ones and not the selected one,
+/// even when only one is open.
+#[test]
+fn a_bulk_restart_from_a_closed_session_covers_the_open_one_only() {
+    let sessions = sample_sessions().split_off(2);
+    let mut app = app_with(state_with(sessions), TabGroupStore::new_in_memory());
+    select(&mut app, 1);
+    assert_eq!(selected_id(&app).as_deref(), Some(CLOSED_ID));
+    press(&mut app, key(KeyCode::Char('R')));
+    press(&mut app, key(KeyCode::Char(' ')));
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(
+        shown.contains("1 eligible open session in 'All'"),
+        "{shown}"
+    );
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(acted_on(&effects), [IDLE_ID]);
+}
+
+#[test]
+fn the_scope_stays_on_the_selected_session_when_no_other_one_can_be_restarted() {
+    let closed = sample_sessions().split_off(3);
+    let mut app = app_with(state_with(closed), TabGroupStore::new_in_memory());
+    press(&mut app, key(KeyCode::Char('R')));
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(!shown.contains("[←/→/Space]"), "{shown}");
+
+    press(&mut app, key(KeyCode::Char(' ')));
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(shown.contains("Selected session (sess-clo)"), "{shown}");
+    assert!(
+        shown.contains("No other open session in 'All' can be restarted"),
+        "{shown}"
+    );
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(acted_on(&effects), [CLOSED_ID]);
+}
+
+/// Sessions close and appear while the dialog is open: its number follows, and it is what the
+/// restart covers.
+#[test]
+fn the_bulk_count_follows_the_dashboard_while_the_dialog_is_open() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('R')));
+    press(&mut app, key(KeyCode::Char(' ')));
+    let mut sessions = sample_sessions();
+    sessions[1].status = SessionStatus::Close;
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(
+        shown.contains("All 2 eligible open sessions in 'All'"),
+        "{shown}"
+    );
+
+    // Once none is left, nothing is restarted, not even the selected session: the scope the user
+    // chose never changes by itself.
+    let mut sessions = sample_sessions();
+    for session in &mut sessions {
+        session.status = SessionStatus::Close;
+    }
+    handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(
+        shown.contains("No eligible open session in 'All'"),
+        "{shown}"
+    );
+    assert!(press(&mut app, key(KeyCode::Enter)).is_empty());
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(
+        shown.contains("No other open session in 'All' can be restarted"),
+        "{shown}"
+    );
+
+    // Back to the selected session, which can be reopened.
+    press(&mut app, key(KeyCode::Char(' ')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(acted_on(&effects), [WAITING_ID]);
+}
+
+#[test]
+fn the_model_dialog_counts_the_sessions_of_its_mode() {
+    // Agent Beta switches models live but cannot restart.
+    let beta = |id: &str| SessionBuilder::new(id).agent("agent-beta", "Agent Beta");
+    let mut sessions = sample_sessions();
+    sessions.push(beta("beta-1").build());
+    sessions.push(beta("beta-closed").status(SessionStatus::Close).build());
+    let mut state = state_with(sessions);
+    state.providers[1].supports_model_selection = true;
+    let mut app = app_with(state, TabGroupStore::new_in_memory());
+
+    let open_on_all = |app: &mut App| {
+        press(app, key(KeyCode::Char('M')));
+        type_text(app, "opus");
+        press(app, key(KeyCode::Tab)); // Scope
+        press(app, key(KeyCode::Char(' '))); // AllInTab
+    };
+
+    open_on_all(&mut app);
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(shown.contains("Live switch"), "{shown}");
+    assert!(
+        shown.contains("All 4 eligible open sessions in 'All'"),
+        "{shown}"
+    );
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        acted_on(&effects),
+        [WAITING_ID, WORKING_ID, IDLE_ID, "beta-1"]
+    );
+
+    open_on_all(&mut app);
+    press(&mut app, key(KeyCode::Tab)); // Mode
+    press(&mut app, key(KeyCode::Char(' '))); // Restart
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(shown.contains("Restart session(s)"), "{shown}");
+    assert!(
+        shown.contains("All 3 eligible open sessions in 'All'"),
+        "{shown}"
+    );
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(acted_on(&effects), [WAITING_ID, WORKING_ID, IDLE_ID]);
+}
+
+/// "All in tab" chosen in one mode can cover nothing in the other one: the dialog says so and
+/// stays open.
+#[test]
+fn the_model_dialog_refuses_a_mode_that_covers_no_open_session() {
+    let mut state = state_with(vec![
+        SessionBuilder::new(CLOSED_ID)
+            .status(SessionStatus::Close)
+            .build(),
+        SessionBuilder::new("beta-1")
+            .agent("agent-beta", "Agent Beta")
+            .build(),
+    ]);
+    state.providers[1].supports_model_selection = true;
+    let mut app = app_with(state, TabGroupStore::new_in_memory());
+    select(&mut app, 0);
+    press(&mut app, key(KeyCode::Char('M')));
+    type_text(&mut app, "opus");
+    press(&mut app, key(KeyCode::Tab)); // Scope, in Restart mode as the session is closed
+    press(&mut app, key(KeyCode::Char(' ')));
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(
+        shown.contains("No other open session in 'All' can be restarted"),
+        "{shown}"
+    );
+
+    press(&mut app, key(KeyCode::Tab)); // Mode
+    press(&mut app, key(KeyCode::Char(' '))); // Live
+    press(&mut app, key(KeyCode::BackTab)); // Scope
+    press(&mut app, key(KeyCode::Char(' ')));
+    let shown = render_screen(&mut app, 120, 40);
+    assert!(
+        shown.contains("1 eligible open session in 'All'"),
+        "{shown}"
+    );
+
+    press(&mut app, key(KeyCode::Tab)); // Mode
+    press(&mut app, key(KeyCode::Char(' '))); // Restart
+    assert!(press(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(matches!(app.modal, Modal::SelectModel(_)));
+
+    press(&mut app, key(KeyCode::Char(' '))); // Live
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(acted_on(&effects), ["beta-1"]);
 }
 
 #[test]
@@ -1838,7 +2043,7 @@ fn group_session_start_resume_and_restart_co_locate_with_open_control_plane_excl
     press(&mut app, key(KeyCode::Char('R')));
     press(&mut app, key(KeyCode::Char(' '))); // BulkScope::AllInTab
     let effects = press(&mut app, key(KeyCode::Enter));
-    assert_eq!(effects.len(), 3);
+    assert_eq!(acted_on(&effects), [WORKING_ID, IDLE_ID]);
     for effect in &effects {
         let Effect::RestartSession {
             target,

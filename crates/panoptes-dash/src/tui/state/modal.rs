@@ -54,7 +54,7 @@ impl Modal {
     }
 }
 
-/// The session a tab group dialog acts on.
+/// A session a tab group, restart or model dialog acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssignTarget {
     /// Agent id of the session.
@@ -63,6 +63,13 @@ pub struct AssignTarget {
     pub session_id: String,
     /// Short label used in notices (peer name or id prefix).
     pub peer_label: String,
+}
+
+impl AssignTarget {
+    /// Whether `other` is the same session, whatever its label.
+    fn is_same_session(&self, other: &Self) -> bool {
+        self.agent_id == other.agent_id && self.session_id == other.session_id
+    }
 }
 
 /// Focused field in [`NewTabGroupState`].
@@ -246,10 +253,11 @@ pub struct ConfirmDeleteTabGroupState {
 /// Scope of a restart or model-selection action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BulkScope {
-    /// Only the selected session.
+    /// Only the selected session, open or closed.
     #[default]
     Selected,
-    /// Every eligible session in the active tab.
+    /// Every eligible open session in the active tab. Closed sessions are left closed, the
+    /// selected one included.
     AllInTab,
 }
 
@@ -259,6 +267,34 @@ impl BulkScope {
         match self {
             Self::Selected => Self::AllInTab,
             Self::AllInTab => Self::Selected,
+        }
+    }
+
+    /// The sessions this scope covers, out of the `selected` one and the eligible ones `in_tab`.
+    fn targets<'a>(
+        self,
+        selected: &'a AssignTarget,
+        in_tab: &'a [AssignTarget],
+    ) -> &'a [AssignTarget] {
+        match self {
+            Self::Selected => std::slice::from_ref(selected),
+            Self::AllInTab => in_tab,
+        }
+    }
+
+    /// Whether the scope can be toggled: always back to the selected session, but to the whole
+    /// tab only when that covers another session than the selected one.
+    fn can_toggle(self, selected: &AssignTarget, in_tab: &[AssignTarget]) -> bool {
+        self == Self::AllInTab || in_tab.iter().any(|t| !t.is_same_session(selected))
+    }
+
+    /// Text of this scope in a dialog, with the number of sessions it covers.
+    fn label(self, selected: &AssignTarget, in_tab: &[AssignTarget], tab_label: &str) -> String {
+        match (self, in_tab.len()) {
+            (Self::Selected, _) => format!("Selected session ({})", selected.peer_label),
+            (Self::AllInTab, 0) => format!("No eligible open session in '{tab_label}'"),
+            (Self::AllInTab, 1) => format!("1 eligible open session in '{tab_label}'"),
+            (Self::AllInTab, n) => format!("All {n} eligible open sessions in '{tab_label}'"),
         }
     }
 }
@@ -312,9 +348,10 @@ pub struct RestartSessionState {
     pub agent_id: String,
     /// Human-readable active tab name (for bulk scope label).
     pub tab_label: String,
-    /// Number of eligible sessions in the active tab.
-    pub tab_session_count: usize,
-    /// Single session or all eligible sessions in tab.
+    /// Open sessions in the active tab that can be restarted. The app keeps them up to date
+    /// while the dialog is open.
+    pub tab_targets: Vec<AssignTarget>,
+    /// Single session or all eligible open sessions in tab.
     pub scope: BulkScope,
     /// Currently focused field.
     pub focus: RestartField,
@@ -330,13 +367,13 @@ pub struct RestartSessionState {
 
 impl RestartSessionState {
     /// Creates a restart dialog for `target`.
-    pub fn new(target: AssignTarget, tab_label: String, tab_session_count: usize) -> Self {
+    pub fn new(target: AssignTarget, tab_label: String, tab_targets: Vec<AssignTarget>) -> Self {
         let agent_id = target.agent_id.clone();
         Self {
             target,
             agent_id,
             tab_label,
-            tab_session_count,
+            tab_targets,
             scope: BulkScope::Selected,
             focus: RestartField::Scope,
             models: None,
@@ -344,6 +381,40 @@ impl RestartSessionState {
             custom_model: TextArea::single_line(MAX_MODEL_NAME_LEN),
             error: None,
         }
+    }
+
+    /// The sessions that submitting the dialog restarts.
+    pub fn targets(&self) -> &[AssignTarget] {
+        self.scope.targets(&self.target, &self.tab_targets)
+    }
+
+    /// Text of the chosen scope, with the number of sessions it covers.
+    pub fn scope_label(&self) -> String {
+        self.scope
+            .label(&self.target, &self.tab_targets, &self.tab_label)
+    }
+
+    /// Whether the scope can be toggled now.
+    pub fn can_toggle_scope(&self) -> bool {
+        self.scope.can_toggle(&self.target, &self.tab_targets)
+    }
+
+    /// Toggles the scope, or says why there is nothing to toggle to.
+    pub fn toggle_scope(&mut self) {
+        if self.can_toggle_scope() {
+            self.scope = self.scope.toggle();
+            self.error = None;
+        } else {
+            self.error = Some(self.nothing_in_tab());
+        }
+    }
+
+    /// Why the whole-tab scope is not available.
+    pub fn nothing_in_tab(&self) -> String {
+        format!(
+            "No other open session in '{}' can be restarted",
+            self.tab_label
+        )
     }
 
     /// Number of rows in the model list: row 0 is "(keep current / custom)", followed by models.
@@ -407,9 +478,12 @@ pub struct SelectModelState {
     pub current_model: Option<String>,
     /// Human-readable active tab name (for bulk scope label).
     pub tab_label: String,
-    /// Number of eligible sessions in the active tab.
-    pub tab_session_count: usize,
-    /// Single session or all eligible sessions in tab.
+    /// Open sessions in the active tab whose model can be switched live. The app keeps them and
+    /// `tab_restart_targets` up to date while the dialog is open.
+    pub tab_live_targets: Vec<AssignTarget>,
+    /// Open sessions in the active tab that can be restarted.
+    pub tab_restart_targets: Vec<AssignTarget>,
+    /// Single session or all eligible open sessions in tab.
     pub scope: BulkScope,
     /// Live `/model` switch or restart with `--model`.
     pub mode: ModelApplyMode,
@@ -431,7 +505,8 @@ impl SelectModelState {
         target: AssignTarget,
         current_model: Option<String>,
         tab_label: String,
-        tab_session_count: usize,
+        tab_live_targets: Vec<AssignTarget>,
+        tab_restart_targets: Vec<AssignTarget>,
         default_mode: ModelApplyMode,
     ) -> Self {
         let agent_id = target.agent_id.clone();
@@ -440,7 +515,8 @@ impl SelectModelState {
             agent_id,
             current_model,
             tab_label,
-            tab_session_count,
+            tab_live_targets,
+            tab_restart_targets,
             scope: BulkScope::Selected,
             mode: default_mode,
             focus: SelectModelField::Model,
@@ -449,6 +525,49 @@ impl SelectModelState {
             custom_model: TextArea::single_line(MAX_MODEL_NAME_LEN),
             error: None,
         }
+    }
+
+    /// Eligible open sessions in the active tab for the chosen mode.
+    fn tab_targets(&self) -> &[AssignTarget] {
+        match self.mode {
+            ModelApplyMode::Live => &self.tab_live_targets,
+            ModelApplyMode::Restart => &self.tab_restart_targets,
+        }
+    }
+
+    /// The sessions that submitting the dialog switches or restarts.
+    pub fn targets(&self) -> &[AssignTarget] {
+        self.scope.targets(&self.target, self.tab_targets())
+    }
+
+    /// Text of the chosen scope, with the number of sessions it covers in the chosen mode.
+    pub fn scope_label(&self) -> String {
+        self.scope
+            .label(&self.target, self.tab_targets(), &self.tab_label)
+    }
+
+    /// Whether the scope can be toggled now.
+    pub fn can_toggle_scope(&self) -> bool {
+        self.scope.can_toggle(&self.target, self.tab_targets())
+    }
+
+    /// Toggles the scope, or says why there is nothing to toggle to.
+    pub fn toggle_scope(&mut self) {
+        if self.can_toggle_scope() {
+            self.scope = self.scope.toggle();
+            self.error = None;
+        } else {
+            self.error = Some(self.nothing_in_tab());
+        }
+    }
+
+    /// Why the whole-tab scope is not available in the chosen mode.
+    pub fn nothing_in_tab(&self) -> String {
+        let action = match self.mode {
+            ModelApplyMode::Live => "switch models live",
+            ModelApplyMode::Restart => "be restarted",
+        };
+        format!("No other open session in '{}' can {action}", self.tab_label)
     }
 
     /// Returns the chosen model id (typed custom text wins, otherwise the highlighted list item).

@@ -3,7 +3,7 @@
 use crate::text::truncate_end;
 use crate::tui::keymap::{Placement, RESTART_SESSION, hints};
 use crate::tui::layout::centered::centered_fixed;
-use crate::tui::state::{BulkScope, RestartField, RestartSessionState};
+use crate::tui::state::{RestartField, RestartSessionState};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
 use crate::tui::widgets::popup::Popup;
@@ -17,7 +17,7 @@ const MIN_AREA: (u16, u16) = (20, 10);
 const MIN_INNER: (u16, u16) = (12, 6);
 const MAX_VISIBLE_MODELS: usize = 6;
 
-/// Dialog for restarting a session (or all eligible sessions in the active tab), optionally
+/// Dialog for restarting a session (or all eligible open sessions in the active tab), optionally
 /// switching to a new model on restart.
 #[derive(Debug, Clone, Copy)]
 pub struct RestartSessionModal<'a> {
@@ -33,17 +33,11 @@ impl RestartSessionModal<'_> {
         let s = self.state;
         let mut lines = Vec::new();
 
-        let scope_label = match s.scope {
-            BulkScope::Selected => format!("Selected session ({})", s.target.peer_label),
-            BulkScope::AllInTab => format!(
-                "All {} eligible sessions in '{}'",
-                s.tab_session_count, s.tab_label
-            ),
-        };
+        let scope_label = s.scope_label();
         let scope_focused = s.focus == RestartField::Scope;
         let scope_prefix = if scope_focused { "▶ " } else { "  " };
-        let toggle_hint = if s.tab_session_count > 1 {
-            "  [←/→/Space to toggle]"
+        let toggle_hint = if s.can_toggle_scope() {
+            "  [←/→/Space]"
         } else {
             ""
         };

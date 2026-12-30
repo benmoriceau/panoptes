@@ -3,7 +3,7 @@
 use crate::text::truncate_end;
 use crate::tui::keymap::{Placement, SELECT_MODEL, hints};
 use crate::tui::layout::centered::centered_fixed;
-use crate::tui::state::{BulkScope, ModelApplyMode, SelectModelField, SelectModelState};
+use crate::tui::state::{ModelApplyMode, SelectModelField, SelectModelState};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
 use crate::tui::widgets::popup::Popup;
@@ -17,7 +17,7 @@ const MIN_AREA: (u16, u16) = (20, 10);
 const MIN_INNER: (u16, u16) = (12, 6);
 const MAX_VISIBLE_MODELS: usize = 7;
 
-/// Dialog for switching the model of a session (or all eligible sessions in the active tab),
+/// Dialog for switching the model of a session (or all eligible open sessions in the active tab),
 /// either live via `/model` or by restarting with `--model`.
 #[derive(Debug, Clone, Copy)]
 pub struct SelectModelModal<'a> {
@@ -114,14 +114,8 @@ impl SelectModelModal<'_> {
 
         let scope_focused = s.focus == SelectModelField::Scope;
         let scope_prefix = if scope_focused { "▶ " } else { "  " };
-        let scope_label = match s.scope {
-            BulkScope::Selected => format!("Selected session ({})", s.target.peer_label),
-            BulkScope::AllInTab => format!(
-                "All {} eligible sessions in '{}'",
-                s.tab_session_count, s.tab_label
-            ),
-        };
-        let scope_hint = if s.tab_session_count > 1 {
+        let scope_label = s.scope_label();
+        let scope_hint = if s.can_toggle_scope() {
             "  [←/→/Space]"
         } else {
             ""

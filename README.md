@@ -247,8 +247,8 @@ On the dashboard:
 | `+` | Open the "Start New Session" dialog (sessions started from a group tab are automatically attached to that group): `←/→` or `1`-`9` chooses the agent, `Tab`/`↓`/`↑` moves between Agent, Folder and the optional Prompt, `Enter` starts, `Esc` cancels |
 | `i` / `m` | Open the conversation window and write a message to the selected session |
 | `s` | Switch to the selected session's terminal tab/window; on a closed session that its provider can resume, resume it in a new tab/window instead (the footer then reads `s: Resume`) |
-| `R` | Open the "Restart Session" dialog (selected session or all eligible sessions in the active tab, with optional `--model` override) |
-| `M` | Open the "Select Model" dialog (selected session or all eligible sessions in the active tab; live `/model` switch or restart with `--model`) |
+| `R` | Open the "Restart Session" dialog (the selected session, which is reopened if it is closed, or all open sessions in the active tab whose provider can restart them, with optional `--model` override) |
+| `M` | Open the "Select Model" dialog (the selected session, or all open sessions in the active tab whose provider supports the chosen mode; live `/model` switch or restart with `--model`) |
 | `x` | Dismiss the selected session tile for this run (asks for confirmation; completely detached from `D` group deletion) |
 | `c` | Hide / show `close` sessions |
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |

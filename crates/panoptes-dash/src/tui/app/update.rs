@@ -7,7 +7,7 @@ use crate::tui::layout::navigation::{SpatialDir, move_spatial};
 use crate::tui::layout::scene::{build_scene, grid_columns};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
-    ActiveTab, AssignTabGroupState, AssignTarget, BulkScope, ComposerState, ConfirmDeleteState,
+    ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteState,
     ConfirmDeleteTabGroupState, DetailState, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS,
     NOTICE_SHORT_MS, NewSessionState, NewTabGroupState, PendingAttachment, RestartSessionState,
     SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab, numbered_tab,
@@ -415,11 +415,7 @@ impl App {
             .and_then(|name| groups.group_index(name))
             .map_or_else(|| usize::from(groups.groups().is_empty()), |idx| idx + 1);
         self.modal = Modal::AssignTabGroup(AssignTabGroupState {
-            target: AssignTarget {
-                agent_id: session.agent_id.clone(),
-                session_id: session.session_id.clone(),
-                peer_label: short_peer_label(&session),
-            },
+            target: assign_target(&session),
             session_title: session.title.clone(),
             options: groups.groups().to_vec(),
             selected_idx,
@@ -716,6 +712,43 @@ impl App {
             .any(|p| p.agent_id == agent_id && p.supports_model_selection)
     }
 
+    /// Open sessions on the active tab that `mode` can be applied to: what a restart (with or
+    /// without a new model) or a live model switch of the whole tab covers. Closed sessions are
+    /// left out, as restarting one would reopen it.
+    fn tab_targets(&self, mode: ModelApplyMode) -> Vec<AssignTarget> {
+        self.visible_sessions()
+            .iter()
+            .filter(|s| s.status.is_open())
+            .filter(|s| match mode {
+                ModelApplyMode::Live => self.model_capable(&s.agent_id),
+                ModelApplyMode::Restart => self.restart_capable(&s.agent_id),
+            })
+            .map(assign_target)
+            .collect()
+    }
+
+    /// Brings the whole-tab targets of an open restart or model dialog up to date, so that the
+    /// number it shows is the number of sessions it acts on.
+    pub(super) fn refresh_dialog_targets(&mut self) {
+        match &self.modal {
+            Modal::RestartSession(_) => {
+                let targets = self.tab_targets(ModelApplyMode::Restart);
+                if let Modal::RestartSession(dialog) = &mut self.modal {
+                    dialog.tab_targets = targets;
+                }
+            }
+            Modal::SelectModel(_) => {
+                let live = self.tab_targets(ModelApplyMode::Live);
+                let restart = self.tab_targets(ModelApplyMode::Restart);
+                if let Modal::SelectModel(dialog) = &mut self.modal {
+                    dialog.tab_live_targets = live;
+                    dialog.tab_restart_targets = restart;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Opens the "restart session(s)" dialog and loads the provider's model catalog.
     fn open_restart_session(&mut self) -> Vec<Effect> {
         let Some(session) = self.active_session_for_modal() else {
@@ -732,27 +765,16 @@ impl App {
             );
             return Vec::new();
         }
-        let eligible_count = self
-            .visible_sessions()
-            .into_iter()
-            .filter(|s| self.restart_capable(&s.agent_id))
-            .count()
-            .max(1);
         let agent_id = session.agent_id.clone();
-        let target = AssignTarget {
-            agent_id: session.agent_id.clone(),
-            session_id: session.session_id.clone(),
-            peer_label: short_peer_label(&session),
-        };
         self.modal = Modal::RestartSession(RestartSessionState::new(
-            target,
+            assign_target(&session),
             self.active_tab_label(),
-            eligible_count,
+            self.tab_targets(ModelApplyMode::Restart),
         ));
         vec![Effect::LoadModels { agent_id }]
     }
 
-    /// Executes the restart dialog for either the selected session or all eligible sessions
+    /// Executes the restart dialog for either the selected session or all eligible open sessions
     /// in the active tab.
     fn submit_restart_session(&mut self) -> Vec<Effect> {
         let Modal::RestartSession(dialog) = &mut self.modal else {
@@ -768,41 +790,23 @@ impl App {
             },
             None => None,
         };
-        let scope = dialog.scope;
-        let target = dialog.target.clone();
-        self.modal = Modal::None;
-
-        let targets: Vec<(SessionEndpoint, String)> = match scope {
-            BulkScope::Selected => vec![(
-                SessionEndpoint {
-                    agent_id: target.agent_id,
-                    session_id: target.session_id,
-                },
-                target.peer_label,
-            )],
-            BulkScope::AllInTab => self
-                .visible_sessions()
-                .into_iter()
-                .filter(|s| self.restart_capable(&s.agent_id))
-                .map(|s| {
-                    let label = short_peer_label(&s);
-                    (endpoint_of(&s), label)
-                })
-                .collect(),
-        };
+        let targets = dialog.targets().to_vec();
         if targets.is_empty() {
-            self.warn("No eligible sessions to restart", NOTICE_MS);
+            dialog.error = Some(dialog.nothing_in_tab());
             return Vec::new();
         }
-        let msg = if targets.len() == 1 {
-            format!("Restarting {}…", targets[0].1)
+        self.modal = Modal::None;
+
+        let msg = if let [only] = &targets[..] {
+            format!("Restarting {}…", only.peer_label)
         } else {
             format!("Restarting {} sessions…", targets.len())
         };
         self.inform(msg, NOTICE_LONG_MS);
         targets
             .into_iter()
-            .map(|(target, label)| {
+            .map(|target| {
+                let (target, label) = endpoint_and_label(target);
                 let co_locate_with = self.co_location_target_for_session(&target);
                 Effect::RestartSession {
                     target,
@@ -837,31 +841,21 @@ impl App {
         } else {
             ModelApplyMode::Restart
         };
-        let eligible_count = self
-            .visible_sessions()
-            .into_iter()
-            .filter(|s| self.model_capable(&s.agent_id) || self.restart_capable(&s.agent_id))
-            .count()
-            .max(1);
         let agent_id = session.agent_id.clone();
         let current_model = session.usage.as_ref().and_then(|u| u.model.clone());
-        let target = AssignTarget {
-            agent_id: session.agent_id.clone(),
-            session_id: session.session_id.clone(),
-            peer_label: short_peer_label(&session),
-        };
         self.modal = Modal::SelectModel(SelectModelState::new(
-            target,
+            assign_target(&session),
             current_model,
             self.active_tab_label(),
-            eligible_count,
+            self.tab_targets(ModelApplyMode::Live),
+            self.tab_targets(ModelApplyMode::Restart),
             default_mode,
         ));
         vec![Effect::LoadModels { agent_id }]
     }
 
     /// Applies the chosen model (either live via `/model` or by restarting with `--model`) to
-    /// the selected session or all eligible sessions in the active tab.
+    /// the selected session or all eligible open sessions in the active tab.
     fn submit_select_model(&mut self) -> Vec<Effect> {
         let Modal::SelectModel(dialog) = &mut self.modal else {
             return Vec::new();
@@ -877,64 +871,63 @@ impl App {
                 return Vec::new();
             }
         };
-        let scope = dialog.scope;
         let mode = dialog.mode;
-        let target = dialog.target.clone();
-        self.modal = Modal::None;
-
-        let targets: Vec<(SessionEndpoint, String)> = match scope {
-            BulkScope::Selected => vec![(
-                SessionEndpoint {
-                    agent_id: target.agent_id,
-                    session_id: target.session_id,
-                },
-                target.peer_label,
-            )],
-            BulkScope::AllInTab => self
-                .visible_sessions()
-                .into_iter()
-                .filter(|s| match mode {
-                    ModelApplyMode::Live => s.status.is_open() && self.model_capable(&s.agent_id),
-                    ModelApplyMode::Restart => self.restart_capable(&s.agent_id),
-                })
-                .map(|s| {
-                    let label = short_peer_label(&s);
-                    (endpoint_of(&s), label)
-                })
-                .collect(),
-        };
+        let targets = dialog.targets().to_vec();
         if targets.is_empty() {
-            self.warn("No eligible sessions for model switch", NOTICE_MS);
+            dialog.error = Some(dialog.nothing_in_tab());
             return Vec::new();
         }
+        self.modal = Modal::None;
+
         let action_verb = match mode {
             ModelApplyMode::Live => "Switching model to",
             ModelApplyMode::Restart => "Restarting with model",
         };
-        let msg = if targets.len() == 1 {
-            format!("{action_verb} {model} on {}…", targets[0].1)
+        let msg = if let [only] = &targets[..] {
+            format!("{action_verb} {model} on {}…", only.peer_label)
         } else {
             format!("{action_verb} {model} on {} sessions…", targets.len())
         };
         self.inform(msg, NOTICE_LONG_MS);
         targets
             .into_iter()
-            .map(|(target, label)| match mode {
-                ModelApplyMode::Live => Effect::SetModel {
-                    target,
-                    label,
-                    model: model.clone(),
-                },
-                ModelApplyMode::Restart => {
-                    let co_locate_with = self.co_location_target_for_session(&target);
-                    Effect::RestartSession {
+            .map(|target| {
+                let (target, label) = endpoint_and_label(target);
+                match mode {
+                    ModelApplyMode::Live => Effect::SetModel {
                         target,
                         label,
-                        model: Some(model.clone()),
-                        co_locate_with,
+                        model: model.clone(),
+                    },
+                    ModelApplyMode::Restart => {
+                        let co_locate_with = self.co_location_target_for_session(&target);
+                        Effect::RestartSession {
+                            target,
+                            label,
+                            model: Some(model.clone()),
+                            co_locate_with,
+                        }
                     }
                 }
             })
             .collect()
     }
+}
+
+/// `session` as the target of a dialog.
+fn assign_target(session: &SessionSnapshot) -> AssignTarget {
+    AssignTarget {
+        agent_id: session.agent_id.clone(),
+        session_id: session.session_id.clone(),
+        peer_label: short_peer_label(session),
+    }
+}
+
+/// The session a dialog target stands for, and the label its notices use.
+fn endpoint_and_label(target: AssignTarget) -> (SessionEndpoint, String) {
+    let endpoint = SessionEndpoint {
+        agent_id: target.agent_id,
+        session_id: target.session_id,
+    };
+    (endpoint, target.peer_label)
 }

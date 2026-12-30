@@ -25,9 +25,8 @@ impl SelectModelState {
                     self.error = None;
                 }
                 SelectModelField::Scope => {
-                    if c == ' ' && self.tab_session_count > 1 {
-                        self.scope = self.scope.toggle();
-                        self.error = None;
+                    if c == ' ' {
+                        self.toggle_scope();
                     }
                 }
                 SelectModelField::Mode => {
@@ -86,11 +85,8 @@ impl SelectModelState {
                     }
                 }
                 SelectModelField::Scope => {
-                    if matches!(edit, EditCommand::Left | EditCommand::Right)
-                        && self.tab_session_count > 1
-                    {
-                        self.scope = self.scope.toggle();
-                        self.error = None;
+                    if matches!(edit, EditCommand::Left | EditCommand::Right) {
+                        self.toggle_scope();
                     }
                 }
                 SelectModelField::Mode => {

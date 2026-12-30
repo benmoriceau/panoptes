@@ -20,9 +20,8 @@ impl RestartSessionState {
         if let KeyCode::Char(c) = key.code {
             match self.focus {
                 RestartField::Scope => {
-                    if c == ' ' && self.tab_session_count > 1 {
-                        self.scope = self.scope.toggle();
-                        self.error = None;
+                    if c == ' ' {
+                        self.toggle_scope();
                     }
                 }
                 RestartField::Model => {
@@ -71,11 +70,8 @@ impl RestartSessionState {
             }
             ModelActionCommand::Edit(edit) => match self.focus {
                 RestartField::Scope => {
-                    if matches!(edit, EditCommand::Left | EditCommand::Right)
-                        && self.tab_session_count > 1
-                    {
-                        self.scope = self.scope.toggle();
-                        self.error = None;
+                    if matches!(edit, EditCommand::Left | EditCommand::Right) {
+                        self.toggle_scope();
                     }
                 }
                 RestartField::Model => {
