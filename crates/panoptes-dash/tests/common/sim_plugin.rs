@@ -6,7 +6,7 @@
 
 #![cfg(unix)]
 
-use super::{sh_quote, write_executable};
+use super::{sh_quote, write_plugin};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,14 +16,6 @@ pub const SIM_PLUGIN_AGENT: &str = "sim-plugin";
 pub const SIM_PLUGIN_LIVE: &str = "51a01100-0000-4000-8000-000000000001";
 /// Pre-seeded closed session ID.
 pub const SIM_PLUGIN_CLOSED: &str = "51a0c105-0000-4000-8000-000000000002";
-
-/// The `--plugin` value that runs `script` through `sh` instead of executing the new file itself:
-/// macOS checks a freshly written executable on its first launch, which on a loaded machine can
-/// take longer than the plugin handshake is allowed to.
-pub fn via_sh(script: &Path) -> String {
-    let script = script.to_str().expect("fixture paths are UTF-8");
-    format!("exec sh {}", sh_quote(script))
-}
 
 /// Installs a stateful simulated plugin script at `script_path` backed by `state_dir`.
 pub fn install(script_path: &Path, state_dir: &Path) -> PathBuf {
@@ -295,6 +287,6 @@ done
     );
 
     fs::create_dir_all(script_path.parent().expect("plugin path has a parent")).unwrap();
-    write_executable(script_path, &script);
+    write_plugin(script_path, &script);
     script_path.to_path_buf()
 }

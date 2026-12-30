@@ -71,7 +71,7 @@ fn tui_startup_renders_simulated_claude_and_plugin_sessions_with_usage_and_cost(
         &rig.fixture().home().join("sim-plugin/state"),
     );
 
-    let mut tui = spawn_tui(&rig, &["--plugin", &sim_plugin::via_sh(&plugin)]);
+    let mut tui = spawn_tui(&rig, &["--plugin", plugin.to_str().unwrap()]);
 
     // Wait for both providers and all 3 sessions (1 Claude + 2 plugin) to load.
     tui.wait_for_predicate("both providers and 3 sessions loaded", WAIT, |screen| {
@@ -528,9 +528,9 @@ fn tui_displays_live_panoptes_peer_connection_cluster() {
         &rig.fixture().home().join("sim-plugin/agent.sh"),
         &rig.fixture().home().join("sim-plugin/state"),
     );
-    let plugin_arg = sim_plugin::via_sh(&plugin);
+    let plugin_arg = plugin.to_str().unwrap();
 
-    let mut tui = spawn_tui(&rig, &["--plugin", &plugin_arg]);
+    let mut tui = spawn_tui(&rig, &["--plugin", plugin_arg]);
     tui.wait_for_predicate("both providers and 3 sessions loaded", WAIT, |screen| {
         screen.contains("Total: 3")
             && screen.contains("Claude Code")
@@ -541,7 +541,7 @@ fn tui_displays_live_panoptes_peer_connection_cluster() {
     rig.panoptes_cmd()
         .args([
             "--plugin",
-            &plugin_arg,
+            plugin_arg,
             "send",
             "--from",
             &claude_id,

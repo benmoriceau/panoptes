@@ -170,6 +170,21 @@ pub fn write_executable(path: &std::path::Path, contents: &str) {
     );
 }
 
+/// Writes a stdio plugin with [`write_executable`] and runs it once without input, which ends it.
+///
+/// macOS checks a new executable on its first launch. With many tests writing scripts at once,
+/// that can take longer than the few seconds a plugin has to answer the handshake.
+#[allow(dead_code)]
+pub fn write_plugin(path: &std::path::Path, contents: &str) {
+    write_executable(path, contents);
+    #[cfg(unix)]
+    std::process::Command::new(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+}
+
 /// Scripts are only run on Unix.
 #[cfg(not(unix))]
 pub fn write_executable(path: &std::path::Path, contents: &str) {
