@@ -10,6 +10,8 @@
 
 mod events;
 #[cfg(test)]
+mod restart_model_tests;
+#[cfg(test)]
 mod tests;
 mod update;
 

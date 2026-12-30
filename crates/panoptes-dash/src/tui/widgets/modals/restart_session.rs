@@ -166,3 +166,72 @@ impl Widget for RestartSessionModal<'_> {
         Paragraph::new(Text::from(self.lines(usize::from(inner.width)))).render(inner, buf);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::test_support::{buffer_text, dialog_text, models, render_widget, target};
+
+    /// The dialog for `sess-1`, on a tab with three open sessions that can be restarted.
+    fn dialog() -> RestartSessionState {
+        let in_tab = ["sess-1", "sess-2", "sess-3"].map(target).to_vec();
+        RestartSessionState::new(target("sess-1"), "in 'Backend'".into(), in_tab)
+    }
+
+    fn draw(state: &RestartSessionState, width: u16, height: u16) -> Buffer {
+        let theme = Theme::default();
+        let modal = RestartSessionModal {
+            state,
+            theme: &theme,
+        };
+        render_widget(modal, width, height)
+    }
+
+    #[test]
+    fn opens_on_the_selected_session_while_models_load() {
+        insta::assert_snapshot!(dialog_text(&draw(&dialog(), SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn offers_the_models_and_the_whole_tab() {
+        let mut state = dialog();
+        state.toggle_scope();
+        state.models = Some(models(4));
+        insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn a_long_list_scrolls_to_the_highlighted_model() {
+        let mut state = dialog();
+        state.focus = RestartField::Model;
+        state.models = Some(models(9));
+        state.selected_model = 7;
+        insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn a_typed_model_replaces_the_highlight_and_an_error_the_explanation() {
+        let mut state = dialog();
+        state.tab_targets.clear();
+        state.focus = RestartField::Model;
+        state.models = Some(models(2));
+        state.custom_model.insert_str("-opus");
+        state.error = Some("model name must not start with '-'".into());
+        insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn long_lines_are_cut_on_a_narrow_terminal() {
+        let mut state = dialog();
+        state.toggle_scope();
+        state.models = Some(models(2));
+        insta::assert_snapshot!(dialog_text(&draw(&state, 34, SIZE.1)));
+    }
+
+    #[test]
+    fn too_small_area_draws_nothing() {
+        for (width, height) in [(MIN_AREA.0 - 1, 19), (74, MIN_AREA.1 - 1)] {
+            assert_eq!(buffer_text(&draw(&dialog(), width, height)).trim(), "");
+        }
+    }
+}

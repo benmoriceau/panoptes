@@ -292,7 +292,9 @@ pub fn install_fixture(path: &Path, live_open: bool) -> PathBuf {
     write_script(path, &arms)
 }
 
-fn write_script(path: &Path, arms: &[(&str, String, &str)]) -> PathBuf {
+/// Writes the plugin script answering each JSON-RPC method of `arms` (or the pattern of a `case`
+/// arm around it) with its reply fields, then running its shell command.
+pub(super) fn write_script(path: &Path, arms: &[(&str, String, &str)]) -> PathBuf {
     let mut script = String::from(concat!(
         "#!/bin/sh\n",
         "log=\"$0.requests\"\n",
@@ -357,7 +359,7 @@ pub fn received_requests(path: &Path) -> Vec<Value> {
 }
 
 /// `{"result":…}` as `,"result":…`, ready to splice after `"id":N`.
-fn reply_fields(reply: &Value) -> String {
+pub(super) fn reply_fields(reply: &Value) -> String {
     let object = serde_json::to_string(reply).unwrap();
     format!(",{}", &object[1..object.len() - 1])
 }

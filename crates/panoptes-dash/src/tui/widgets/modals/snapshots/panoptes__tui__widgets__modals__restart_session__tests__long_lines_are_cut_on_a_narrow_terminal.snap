@@ -1,0 +1,22 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/restart_session.rs
+expression: "dialog_text(&draw(&state, 34, SIZE.1))"
+---
+╔ Restart Session ═══════════════╗
+║▶ Scope: All 3 eligible open s… ║
+║                                ║
+║  Model: (optional — type mode… ║
+║  ▸ (keep current / default mod…║
+║    demo-model-1  —  Demo Model…║
+║    demo-model-2                ║
+║                                ║
+║Stops live CLI process (SIGTERM…║
+║                                ║
+║                                ║
+║                                ║
+║                                ║
+║                                ║
+║                                ║
+║                                ║
+║                                ║
+╚════════════════════════════════╝

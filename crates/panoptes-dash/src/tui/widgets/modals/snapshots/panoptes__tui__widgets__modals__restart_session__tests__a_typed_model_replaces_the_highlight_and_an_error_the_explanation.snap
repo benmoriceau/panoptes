@@ -1,0 +1,22 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/restart_session.rs
+expression: "dialog_text(&draw(&state, SIZE.0, SIZE.1))"
+---
+╔ Restart Session ═══════════════════════════════════════════════════════╗
+║  Scope: Selected session (sess-1)                                      ║
+║                                                                        ║
+║▶ Model: -opus_                                                         ║
+║    (keep current / default model)                                      ║
+║    demo-model-1  —  Demo Model 1                                       ║
+║    demo-model-2                                                        ║
+║                                                                        ║
+║model name must not start with '-'                                      ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+╚════════════════════════════════════════════════════════════════════════╝

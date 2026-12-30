@@ -1,0 +1,22 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/restart_session.rs
+expression: "dialog_text(&draw(&state, SIZE.0, SIZE.1))"
+---
+╔ Restart Session ═══════════════════════════════════════════════════════╗
+║▶ Scope: All 3 eligible open sessions in 'Backend'  [←/→/Space]         ║
+║                                                                        ║
+║  Model: (optional — type model id or pick below)                       ║
+║  ▸ (keep current / default model)                                      ║
+║    demo-model-1  —  Demo Model 1                                       ║
+║    demo-model-2                                                        ║
+║    demo-model-3  —  Demo Model 3                                       ║
+║    demo-model-4                                                        ║
+║                                                                        ║
+║Stops live CLI process (SIGTERM) and resumes with the latest binary.    ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+╚════════════════════════════════════════════════════════════════════════╝

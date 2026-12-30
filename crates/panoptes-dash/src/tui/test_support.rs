@@ -7,7 +7,7 @@ use panoptes_dash_core::adapter::{
 };
 use panoptes_dash_core::engine::{ConversationService, DashboardEngine};
 use panoptes_dash_protocol::{
-    ConversationMessage, DashboardState, LinkDirection, MessageRole, PROTOCOL_VERSION,
+    ConversationMessage, DashboardState, LinkDirection, MessageRole, ModelOption, PROTOCOL_VERSION,
     ProviderManifest, SessionConversation, SessionEndpoint, SessionLink, SessionSnapshot,
     SessionStatus, SessionUsage, StatusCounts,
 };
@@ -25,7 +25,7 @@ use super::action::{Action, AppEvent, Effect};
 use super::app::App;
 use super::effects::SessionFocus;
 use super::layout;
-use super::state::AppInfo;
+use super::state::{AppInfo, AssignTarget};
 use super::theme::Theme;
 use super::view::DashboardScreen;
 use crate::format::ClockZone;
@@ -320,6 +320,38 @@ pub fn buffer_text(buf: &Buffer) -> String {
         out.push('\n');
     }
     out
+}
+
+/// [`buffer_text`] of a dialog without its last line of text, its key hints: they come from the
+/// keymap, which has tests of its own.
+pub fn dialog_text(buf: &Buffer) -> String {
+    let text = buffer_text(buf);
+    let mut lines: Vec<&str> = text.lines().collect();
+    let hints = lines
+        .iter()
+        .rposition(|line| line.contains(char::is_alphanumeric))
+        .expect("the dialog has key hints");
+    lines.remove(hints);
+    lines.join("\n")
+}
+
+/// `count` models of a provider catalog, `demo-model-1` onwards. The odd ones have a display name.
+pub fn models(count: usize) -> Vec<ModelOption> {
+    (1..=count)
+        .map(|n| ModelOption {
+            id: format!("demo-model-{n}"),
+            display_name: (n % 2 == 1).then(|| format!("Demo Model {n}")),
+        })
+        .collect()
+}
+
+/// The fixture session `session_id` as the target of a dialog, labelled with its id.
+pub fn target(session_id: &str) -> AssignTarget {
+    AssignTarget {
+        agent_id: AGENT_ID.into(),
+        session_id: session_id.into(),
+        peer_label: session_id.into(),
+    }
 }
 
 /// Header information of test apps: poll interval 1s, no warnings.

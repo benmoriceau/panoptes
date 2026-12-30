@@ -508,6 +508,54 @@ mod tests {
         }
     }
 
+    /// No provider reported the session, so nothing is stopped or typed into.
+    #[tokio::test]
+    async fn restarting_or_switching_an_unknown_session_reports_the_refusal() {
+        let mut h = harness(StubConversations::default());
+        h.runner.run(Effect::RestartSession {
+            target: endpoint("s1"),
+            label: "s1".into(),
+            model: None,
+            co_locate_with: None,
+        });
+        let event = h.results.recv().await.unwrap();
+        assert!(
+            matches!(&event, AppEvent::SessionRestarted { label, result: Err(_) } if label == "s1"),
+            "{event:?}"
+        );
+
+        h.runner.run(Effect::SetModel {
+            target: endpoint("s1"),
+            label: "s1".into(),
+            model: "opus".into(),
+        });
+        let event = h.results.recv().await.unwrap();
+        assert!(
+            matches!(
+                &event,
+                AppEvent::ModelSet { label, model, result: Err(_) } if label == "s1" && model == "opus"
+            ),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn models_are_loaded_in_the_background() {
+        let mut h = harness(StubConversations::default());
+        h.runner.run(Effect::LoadModels {
+            agent_id: "stub".into(),
+        });
+        let event = h.results.recv().await.unwrap();
+        assert!(
+            matches!(
+                &event,
+                AppEvent::ModelsLoaded { agent_id, result: Ok(models) }
+                    if agent_id == "stub" && models.is_empty()
+            ),
+            "{event:?}"
+        );
+    }
+
     #[tokio::test]
     async fn saves_are_written_before_the_dashboard_exits() {
         let dir = TempDir::new().unwrap();

@@ -1,0 +1,24 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/select_model.rs
+expression: "dialog_text(&draw(&dialog(), SIZE.0, SIZE.1))"
+---
+╔ Select Model ════════════════════════════════════════════════════════════╗
+║Current model: demo-model-2                                               ║
+║▶ Model: (pick below or type custom model id)                             ║
+║  Loading available models…                                               ║
+║                                                                          ║
+║  Scope: Selected session (sess-1)  [←/→/Space]                           ║
+║  Mode:  Live switch (/model in terminal)  [←/→/Space]                    ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+╚══════════════════════════════════════════════════════════════════════════╝

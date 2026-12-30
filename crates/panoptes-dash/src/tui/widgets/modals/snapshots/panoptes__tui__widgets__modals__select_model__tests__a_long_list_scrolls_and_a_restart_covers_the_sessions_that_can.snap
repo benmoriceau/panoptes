@@ -1,0 +1,24 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/select_model.rs
+expression: "dialog_text(&draw(&state, SIZE.0, SIZE.1))"
+---
+╔ Select Model ════════════════════════════════════════════════════════════╗
+║Current model: demo-model-2                                               ║
+║  Model: (pick below or type custom model id)                             ║
+║    demo-model-3  —  Demo Model 3                                         ║
+║    demo-model-4                                                          ║
+║    demo-model-5  —  Demo Model 5                                         ║
+║    demo-model-6                                                          ║
+║    demo-model-7  —  Demo Model 7                                         ║
+║    demo-model-8                                                          ║
+║  ▸ demo-model-9  —  Demo Model 9                                         ║
+║                                                                          ║
+║  Scope: All 2 eligible open sessions in 'Backend'  [←/→/Space]           ║
+║▶ Mode:  Restart session(s) (--model flag)  [←/→/Space]                   ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+║                                                                          ║
+╚══════════════════════════════════════════════════════════════════════════╝

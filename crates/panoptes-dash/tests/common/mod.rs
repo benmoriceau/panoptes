@@ -9,6 +9,8 @@
 #![allow(dead_code)]
 
 pub mod claude;
+#[cfg(unix)]
+pub mod control;
 pub mod plugin;
 #[cfg(unix)]
 pub mod pty;

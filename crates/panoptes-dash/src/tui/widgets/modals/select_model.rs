@@ -195,3 +195,85 @@ impl Widget for SelectModelModal<'_> {
         Paragraph::new(Text::from(self.lines(usize::from(inner.width)))).render(inner, buf);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::test_support::{buffer_text, dialog_text, models, render_widget, target};
+
+    /// The dialog for `sess-1`, on a tab with three open sessions that can switch models live, two
+    /// of which can be restarted.
+    fn dialog() -> SelectModelState {
+        let live = ["sess-1", "sess-2", "sess-3"].map(target).to_vec();
+        let restart = ["sess-1", "sess-2"].map(target).to_vec();
+        SelectModelState::new(
+            target("sess-1"),
+            Some("demo-model-2".into()),
+            "in 'Backend'".into(),
+            live,
+            restart,
+            ModelApplyMode::Live,
+        )
+    }
+
+    fn draw(state: &SelectModelState, width: u16, height: u16) -> Buffer {
+        let theme = Theme::default();
+        let modal = SelectModelModal {
+            state,
+            theme: &theme,
+        };
+        render_widget(modal, width, height)
+    }
+
+    #[test]
+    fn opens_on_the_selected_session_while_models_load() {
+        insta::assert_snapshot!(dialog_text(&draw(&dialog(), SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn offers_the_models_and_a_live_switch_of_the_whole_tab() {
+        let mut state = dialog();
+        state.focus = SelectModelField::Scope;
+        state.toggle_scope();
+        state.models = Some(models(4));
+        state.selected_model = 1;
+        insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn a_long_list_scrolls_and_a_restart_covers_the_sessions_that_can() {
+        let mut state = dialog();
+        state.focus = SelectModelField::Mode;
+        state.toggle_scope();
+        state.mode = ModelApplyMode::Restart;
+        state.models = Some(models(9));
+        state.selected_model = 8;
+        insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn an_empty_catalog_asks_for_a_model_id_and_errors_are_shown() {
+        let mut state = dialog();
+        state.current_model = None;
+        state.tab_live_targets.clear();
+        state.models = Some(Vec::new());
+        state.custom_model.insert_str("-opus");
+        state.error = Some("model name must not start with '-'".into());
+        insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn long_lines_are_cut_on_a_narrow_terminal() {
+        let mut state = dialog();
+        state.toggle_scope();
+        state.models = Some(models(2));
+        insta::assert_snapshot!(dialog_text(&draw(&state, 34, SIZE.1)));
+    }
+
+    #[test]
+    fn too_small_area_draws_nothing() {
+        for (width, height) in [(MIN_AREA.0 - 1, 21), (76, MIN_AREA.1 - 1)] {
+            assert_eq!(buffer_text(&draw(&dialog(), width, height)).trim(), "");
+        }
+    }
+}
