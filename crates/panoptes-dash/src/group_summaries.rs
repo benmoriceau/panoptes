@@ -6,13 +6,13 @@
 //! restarts, can be updated concurrently by different groups' orchestrators without clobbering
 //! each other, and are never overwritten by `groups.json` saves from the TUI.
 
+use panoptes_dash_core::state_file::{StateFile, StateFileError};
 use panoptes_dash_protocol::SessionEndpoint;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 /// Maximum number of bullet lines allowed in a persisted group summary.
@@ -23,9 +23,6 @@ pub const MAX_SUMMARY_LINE_CHARS: usize = 140;
 
 /// On-disk format version written by this module.
 const FILE_VERSION: u32 = 1;
-
-/// Monotonic counter so concurrent temp files in the same process never collide.
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Why a summary update was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -80,49 +77,9 @@ pub enum GroupSummaryFileError {
         /// Underlying I/O error.
         source: io::Error,
     },
-    /// A summary file could not be read.
-    #[error("summary file {}: {source}", path.display())]
-    Read {
-        /// Summary file.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: io::Error,
-    },
-    /// A summary file is not valid JSON for this format.
-    #[error("summary file {}: {source}", path.display())]
-    Parse {
-        /// Summary file.
-        path: PathBuf,
-        /// Underlying parse error.
-        source: serde_json::Error,
-    },
-    /// A summary record could not be serialized.
-    #[error("Failed to serialize summary: {0}")]
-    Serialize(#[source] serde_json::Error),
-    /// The summaries directory could not be created.
-    #[error("Failed to create {}: {source}", path.display())]
-    CreateDir {
-        /// Directory that could not be created.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: io::Error,
-    },
-    /// The temporary file could not be written.
-    #[error("Failed to write {}: {source}", path.display())]
-    WriteTemp {
-        /// Temporary file next to the target.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: io::Error,
-    },
-    /// The temporary file could not be moved over the target file.
-    #[error("Failed to save {}: {source}", path.display())]
-    Replace {
-        /// Target summary file.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: io::Error,
-    },
+    /// A summary file could not be loaded or saved.
+    #[error(transparent)]
+    File(#[from] StateFileError),
     /// A summary file could not be removed.
     #[error("Failed to remove {}: {source}", path.display())]
     Remove {
@@ -249,12 +206,12 @@ impl GroupSummaryStore {
             if file_name.starts_with('.') || !file_name.ends_with(".json") {
                 continue;
             }
-            match read_summary_file(&path) {
+            match read_summary_file(path) {
                 Ok(Some(record)) => {
                     store.insert_loaded(record);
                 }
                 Ok(None) => {}
-                Err(err) => warnings.push(err),
+                Err(err) => warnings.push(err.into()),
             }
         }
 
@@ -438,10 +395,11 @@ impl GroupSummaryStore {
         self.entries.remove(&existing_key).is_some()
     }
 
-    /// Writes the summary for `group` atomically to disk (a no-op for an in-memory store).
+    /// Writes the summary for `group` atomically to disk (a no-op for an in-memory store). A
+    /// file there that cannot be read or used is kept, as [`StateFile`] describes.
     ///
     /// # Errors
-    /// The file could not be serialized or written; any previous file is left intact.
+    /// As [`StateFile::save`]; what was in the file is then kept.
     pub fn save_group(&self, group: &str) -> Result<(), GroupSummaryFileError> {
         let Some(dir) = self.persist_dir.as_deref() else {
             return Ok(());
@@ -449,16 +407,18 @@ impl GroupSummaryStore {
         let Some(entry) = self.get(group) else {
             return Ok(());
         };
-        let file = PersistedSummaryFile {
+        let file = StateFile::new(summary_file_path(dir, &entry.group));
+        // Only to learn whether the file must be kept: `entry` replaces what it says.
+        // `load_from_dir` has already reported a file that fails to load.
+        let _ = file.load::<PersistedSummaryFile>(FILE_VERSION);
+        file.save(&PersistedSummaryFile {
             version: FILE_VERSION,
             group: entry.group.clone(),
             summary: entry.summary.clone(),
             updated_at_ms: entry.updated_at_ms,
             control_plane: entry.control_plane.clone(),
-        };
-        let json = serde_json::to_string_pretty(&file).map_err(GroupSummaryFileError::Serialize)?;
-        let path = summary_file_path(dir, &entry.group);
-        write_atomic(&path, json.as_bytes())
+        })?;
+        Ok(())
     }
 
     /// Removes the summary for `group` from memory and deletes its on-disk file if present.
@@ -510,16 +470,11 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn read_summary_file(path: &Path) -> Result<Option<GroupSummary>, GroupSummaryFileError> {
-    let raw = fs::read_to_string(path).map_err(|source| GroupSummaryFileError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let parsed: PersistedSummaryFile =
-        serde_json::from_str(&raw).map_err(|source| GroupSummaryFileError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })?;
+/// `Ok(None)` if the file is gone or holds no group name or summary.
+fn read_summary_file(path: PathBuf) -> Result<Option<GroupSummary>, StateFileError> {
+    let Some(parsed) = StateFile::new(path).load::<PersistedSummaryFile>(FILE_VERSION)? else {
+        return Ok(None);
+    };
     let group = crate::tab_groups::TabGroupStore::sanitize_name(&parsed.group);
     let summary = GroupSummaryStore::sanitize_summary(&parsed.summary)
         .lines()
@@ -540,34 +495,6 @@ fn read_summary_file(path: &Path) -> Result<Option<GroupSummary>, GroupSummaryFi
         updated_at_ms: parsed.updated_at_ms,
         control_plane: parsed.control_plane,
     }))
-}
-
-/// Writes `bytes` to a temporary file next to `path`, then renames it over `path`.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), GroupSummaryFileError> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
-    if let Some(parent) = parent {
-        fs::create_dir_all(parent).map_err(|source| GroupSummaryFileError::CreateDir {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-
-    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".summary.{}.{seq}.tmp", std::process::id());
-    let tmp_path = parent.map_or_else(|| PathBuf::from(&tmp_name), |p| p.join(&tmp_name));
-    fs::write(&tmp_path, bytes).map_err(|source| GroupSummaryFileError::WriteTemp {
-        path: tmp_path.clone(),
-        source,
-    })?;
-
-    if let Err(source) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(GroupSummaryFileError::Replace {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -725,6 +652,32 @@ mod tests {
     }
 
     #[test]
+    fn saving_over_a_damaged_summary_keeps_the_original_file() {
+        let (_dir, summaries_dir, mut store) = persisted_store();
+        store.set("Backend", "All green", 1_000, None).unwrap();
+        store.save_group("Backend").unwrap();
+        let path = summary_file_path(&summaries_dir, "Backend");
+        fs::write(&path, "{not json").unwrap();
+
+        let (mut store, warnings) = GroupSummaryStore::load_from_dir(summaries_dir.clone());
+        assert_eq!(warnings.len(), 1);
+        store.set("Backend", "All red", 2_000, None).unwrap();
+        store.save_group("Backend").unwrap();
+
+        let backup = fs::read_dir(&summaries_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| p.to_string_lossy().contains(".json.corrupt-"))
+            .expect("backup");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "{not json");
+        let warning = warnings[0].to_string();
+        assert!(warning.contains(&backup.display().to_string()), "{warning}");
+        let (reloaded, warnings) = GroupSummaryStore::load_from_dir(summaries_dir);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reloaded.get("Backend").unwrap().summary, "• All red");
+    }
+
+    #[test]
     fn corrupt_file_produces_warning_without_dropping_valid_entries() {
         let (_dir, summaries_dir, mut store) = persisted_store();
         store.set("Backend", "All green", 1_000, None).unwrap();
@@ -733,7 +686,10 @@ mod tests {
 
         let (reloaded, warnings) = GroupSummaryStore::load_from_dir(summaries_dir);
         assert_eq!(warnings.len(), 1);
-        assert!(matches!(warnings[0], GroupSummaryFileError::Parse { .. }));
+        assert!(matches!(
+            warnings[0],
+            GroupSummaryFileError::File(StateFileError::Damaged { .. })
+        ));
         assert_eq!(reloaded.get("Backend").unwrap().summary, "• All green");
     }
 }

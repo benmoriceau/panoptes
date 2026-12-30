@@ -149,6 +149,8 @@ Everything that can refuse a restart is checked before the live process is stopp
 
 `title set` validates the 5-word functional title limit, calls `agent.set_title` when the provider declares `supports_set_title`, and persists the title atomically under `<config_dir>/panoptes/titles.json` so `list` and the dashboard update live across all coding agents.
 
+If a file under `<config_dir>/panoptes/` is damaged, commands treat it as empty and print a warning on stderr. The next save (`summary set`, `title set`, …) first moves it to the `<file>.corrupt-<unix ms>` backup named in that warning; report the backup to the user rather than deleting it. Saving fails with exit status `1` if the file cannot be read or backed up.
+
 ### Analyze Context Window, Token Usage, & Cost
 
 Inspect `session.usage` from `list --json`:

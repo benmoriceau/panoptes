@@ -5,17 +5,15 @@
 //! the directed message here so links across all providers (Claude Code ↔ Antigravity ↔ plugins)
 //! survive individual CLI invocations and appear live on every dashboard tick.
 //!
-//! Writes are atomic (temp file + `sync_all` + `rename`) and guarded on Unix by an exclusive
+//! The file is read and written through [`StateFile`], and guarded on Unix by an exclusive
 //! `flock` on `<path>.lock` so concurrent `panoptes send` processes never lose updates.
 
+use crate::state_file::{StateFile, StateFileError, modified_ms};
 use panoptes_dash_protocol::{LinkDirection, SessionEndpoint, SessionLink};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
 use thiserror::Error;
 
 const LINKS_FILENAME: &str = "links.json";
@@ -23,8 +21,6 @@ const STORE_VERSION: u32 = 1;
 
 /// Maximum unordered session pairs retained in `links.json`.
 pub const MAX_STORED_PAIRS: usize = 2000;
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// On-disk metadata stamp used to skip re-reading unchanged `links.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,15 +35,9 @@ impl FileStamp {
     /// Reads the current stamp of `path`, or `None` if it cannot be stated.
     pub fn of(path: &Path) -> Option<Self> {
         let meta = fs::metadata(path).ok()?;
-        let mtime_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .and_then(|d| u64::try_from(d.as_millis()).ok())
-            .unwrap_or(0);
         Some(Self {
             len: meta.len(),
-            mtime_ms,
+            mtime_ms: modified_ms(&meta).unwrap_or(0),
         })
     }
 }
@@ -55,23 +45,17 @@ impl FileStamp {
 /// Errors returned by [`PeerLinkStore`].
 #[derive(Debug, Error)]
 pub enum PeerLinkStoreError {
-    /// Reading, locking, or writing `links.json` failed.
-    #[error("cannot access peer links at {path}: {source}")]
-    Io {
-        /// Path that failed.
+    /// `links.json` could not be loaded or saved.
+    #[error(transparent)]
+    File(#[from] StateFileError),
+    /// The lock file guarding `links.json` could not be created or locked.
+    #[error("cannot lock peer links at {path}: {source}")]
+    Lock {
+        /// The lock file, or its directory.
         path: PathBuf,
         /// Underlying I/O error.
         #[source]
         source: std::io::Error,
-    },
-    /// Parsing `links.json` failed.
-    #[error("invalid peer links file {path}: {source}")]
-    Parse {
-        /// Path that failed.
-        path: PathBuf,
-        /// Underlying JSON error.
-        #[source]
-        source: serde_json::Error,
     },
 }
 
@@ -122,7 +106,7 @@ fn default_version() -> u32 {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeerLinkStore {
     pairs: BTreeMap<(SessionEndpoint, SessionEndpoint), StoredPair>,
-    persist_path: Option<PathBuf>,
+    file: Option<StateFile>,
 }
 
 impl PeerLinkStore {
@@ -135,26 +119,24 @@ impl PeerLinkStore {
     pub fn new(persist_path: Option<PathBuf>) -> Self {
         Self {
             pairs: BTreeMap::new(),
-            persist_path,
+            file: persist_path.map(StateFile::new),
         }
     }
 
     /// Loads persisted links from `path`. A missing file returns an empty store.
-    pub fn load_from_path(path: PathBuf) -> Result<Self, PeerLinkStoreError> {
-        let raw = match fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::new(Some(path)));
-            }
-            Err(source) => return Err(PeerLinkStoreError::Io { path, source }),
-        };
-        let parsed: PersistedLinks =
-            serde_json::from_str(&raw).map_err(|source| PeerLinkStoreError::Parse {
-                path: path.clone(),
-                source,
-            })?;
+    ///
+    /// # Errors
+    /// The file exists but cannot be read, or its content cannot be used.
+    pub fn load_from_path(path: PathBuf) -> Result<Self, StateFileError> {
+        Self::load(StateFile::new(path))
+    }
+
+    fn load(file: StateFile) -> Result<Self, StateFileError> {
+        let stored = file
+            .load::<PersistedLinks>(STORE_VERSION)?
+            .map_or_else(Vec::new, |parsed| parsed.pairs);
         let mut pairs = BTreeMap::new();
-        for pair in parsed.pairs {
+        for pair in stored {
             if pair.low == pair.high {
                 continue;
             }
@@ -175,7 +157,7 @@ impl PeerLinkStore {
         }
         Ok(Self {
             pairs,
-            persist_path: Some(path),
+            file: Some(file),
         })
     }
 
@@ -259,50 +241,25 @@ impl PeerLinkStore {
         links
     }
 
-    /// Saves atomically via a unique temp file in the same directory, `sync_all`, and rename.
-    pub fn save(&self) -> Result<(), PeerLinkStoreError> {
-        let Some(path) = &self.persist_path else {
+    /// Saves the links to the file the store was created with (a no-op without one).
+    ///
+    /// # Errors
+    /// As [`StateFile::save`].
+    pub fn save(&self) -> Result<(), StateFileError> {
+        let Some(file) = &self.file else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| PeerLinkStoreError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let payload = PersistedLinks {
+        file.save(&PersistedLinks {
             version: STORE_VERSION,
             pairs: self.pairs.values().cloned().collect(),
-        };
-        let mut bytes = serde_json::to_vec_pretty(&payload)
-            .expect("PersistedLinks contains only JSON-serializable values");
-        bytes.push(b'\n');
-
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
-        let mut file = fs::File::create(&tmp).map_err(|source| PeerLinkStoreError::Io {
-            path: tmp.clone(),
-            source,
-        })?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|source| PeerLinkStoreError::Io {
-                path: tmp.clone(),
-                source,
-            })?;
-        drop(file);
-        if let Err(source) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(PeerLinkStoreError::Io {
-                path: path.clone(),
-                source,
-            });
-        }
-        Ok(())
+        })
     }
 
-    /// Acquires an exclusive advisory lock (on Unix), loads `path` (recovering with a warning
-    /// if corrupt), records the message, and saves atomically.
+    /// Acquires an exclusive advisory lock (on Unix), loads `path`, records the message, and
+    /// saves atomically. A damaged file is kept as a backup and a new one is started.
+    ///
+    /// # Errors
+    /// The lock could not be taken, the file could not be read, or saving failed.
     pub fn record_message_at(
         path: &Path,
         source: &SessionEndpoint,
@@ -314,19 +271,23 @@ impl PeerLinkStore {
             return Ok(());
         }
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| PeerLinkStoreError::Io {
+            fs::create_dir_all(parent).map_err(|source| PeerLinkStoreError::Lock {
                 path: parent.to_path_buf(),
                 source,
             })?;
         }
         let _lock = acquire_lock(path)?;
-        let mut store = match Self::load_from_path(path.to_path_buf()) {
+        let file = StateFile::new(path.to_path_buf());
+        let mut store = match Self::load(file.clone()) {
             Ok(store) => store,
-            Err(PeerLinkStoreError::Parse { path: bad, source }) => {
-                tracing::warn!(path = %bad.display(), %source, "resetting corrupt peer links file");
-                Self::new(Some(bad))
+            Err(err @ StateFileError::Damaged { .. }) => {
+                tracing::warn!(%err, "starting a new peer links file");
+                Self {
+                    pairs: BTreeMap::new(),
+                    file: Some(file),
+                }
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(err.into()),
         };
         if store.record_message(source, target, summary, timestamp_ms) {
             store.save()?;
@@ -381,12 +342,12 @@ fn acquire_lock(path: &Path) -> Result<LockGuard, PeerLinkStoreError> {
         .truncate(false)
         .write(true)
         .open(&lock_path)
-        .map_err(|source| PeerLinkStoreError::Io {
+        .map_err(|source| PeerLinkStoreError::Lock {
             path: lock_path.clone(),
             source,
         })?;
     rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(|err| {
-        PeerLinkStoreError::Io {
+        PeerLinkStoreError::Lock {
             path: lock_path,
             source: std::io::Error::from_raw_os_error(err.raw_os_error()),
         }
@@ -461,6 +422,13 @@ mod tests {
         let links = PeerLinkStore::load_from_path(path).unwrap().to_links();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].last_message_summary.as_deref(), Some("Recovered"));
+
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| p.to_string_lossy().contains("links.json.corrupt-"))
+            .expect("the damaged file is kept");
+        assert_eq!(fs::read_to_string(backup).unwrap(), "{not valid json");
     }
 
     #[test]
@@ -573,16 +541,16 @@ mod tests {
         // In-memory save is a no-op.
         assert!(PeerLinkStore::new(None).save().is_ok());
 
-        // Reading a directory yields Io error; corrupt JSON yields Parse error.
+        // Reading a directory yields a Read error; corrupt JSON yields Damaged.
         assert!(matches!(
             PeerLinkStore::load_from_path(dir.path().to_path_buf()),
-            Err(PeerLinkStoreError::Io { .. })
+            Err(StateFileError::Read { .. })
         ));
         let corrupt = dir.path().join("corrupt.json");
         fs::write(&corrupt, "not-json").unwrap();
         assert!(matches!(
             PeerLinkStore::load_from_path(corrupt.clone()),
-            Err(PeerLinkStoreError::Parse { .. })
+            Err(StateFileError::Damaged { .. })
         ));
 
         // reload_if_changed leaves stamp unchanged on corrupt JSON.
@@ -595,13 +563,13 @@ mod tests {
         PeerLinkStore::record_message_at(&untouched, &a, &a, None, 1).unwrap();
         assert!(!untouched.exists());
 
-        // Saving under a regular file path fails with Io error.
+        // Saving under a regular file path fails.
         let blocker = dir.path().join("file");
         fs::write(&blocker, "x").unwrap();
         let blocked_store = PeerLinkStore::new(Some(blocker.join("links.json")));
         assert!(matches!(
             blocked_store.save(),
-            Err(PeerLinkStoreError::Io { .. })
+            Err(StateFileError::CreateDir { .. })
         ));
     }
 
