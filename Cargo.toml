@@ -49,7 +49,7 @@ codegen-units = 1
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
-unsafe_code = "warn"
+unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -60,5 +60,4 @@ cast_sign_loss = "warn"
 dbg_macro = "warn"
 manual_let_else = "warn"
 todo = "warn"
-undocumented_unsafe_blocks = "warn"
 unimplemented = "warn"

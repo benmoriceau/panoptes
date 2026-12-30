@@ -117,8 +117,8 @@ Vocabulary:
 - Lints are defined once in `[workspace.lints]`; every crate opts in with
   `[lints] workspace = true`. Don't silence a lint with `#[allow]` unless there is no reasonable
   fix, and explain why in a comment beside it.
-- No `unsafe`. `unsafe_code` is a warning and CI treats warnings as errors; use safe wrappers
-  such as `rustix`.
+- No `unsafe`. The workspace forbids `unsafe_code`, so not even an `#[allow]` lets it compile; use
+  safe wrappers such as `rustix`.
 - Errors: the library crates return concrete `thiserror` enums that callers can match on;
   `anyhow` is for `panoptes-dash` only. No `Result<_, String>`, no matching on error text.
 - `unwrap` and `expect` belong in tests. Production code propagates with `?`, and uses `expect`
