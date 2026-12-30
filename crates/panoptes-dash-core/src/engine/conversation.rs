@@ -1,6 +1,7 @@
 //! Read access to conversation transcripts, sending messages, starting new sessions, and
 //! resuming closed ones.
 
+use super::pushed_conversations::PushedConversations;
 use super::send::{self, SendTargets};
 use super::{display, model, restart, resume, start, title};
 use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions};
@@ -17,40 +18,9 @@ use panoptes_dash_protocol::{
     SessionEndpoint, SessionSnapshot, SetModelResult, SetTitleResult, StartSessionParams,
     StartSessionResult,
 };
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 use tokio::sync::watch;
-
-/// Conversations pushed through `ConversationSnapshot` notifications, shared between the
-/// engine (writer) and every [`ConversationService`] (readers).
-#[derive(Clone, Default)]
-pub(super) struct PushedConversations(Arc<RwLock<HashMap<SessionEndpoint, SessionConversation>>>);
-
-impl PushedConversations {
-    pub(super) fn get(&self, endpoint: &SessionEndpoint) -> Option<SessionConversation> {
-        // A poisoned lock only means a writer panicked mid-insert; the map is still usable.
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(endpoint)
-            .cloned()
-    }
-
-    pub(super) fn insert(&self, endpoint: SessionEndpoint, conversation: SessionConversation) {
-        self.0
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(endpoint, conversation);
-    }
-
-    pub(super) fn remove(&self, endpoint: &SessionEndpoint) {
-        self.0
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(endpoint);
-    }
-}
 
 /// Shared handle for reading conversation transcripts and sending messages to sessions.
 ///

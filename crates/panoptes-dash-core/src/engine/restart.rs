@@ -80,7 +80,7 @@ mod tests {
     use crate::adapter::{AdapterRegistry, PollContext};
     use crate::engine::DashboardEngine;
     use crate::error::RestartSessionError;
-    use crate::test_support::{FakeAdapter, endpoint, session};
+    use crate::test_support::{FakeAdapter, ManualClock, endpoint, session};
     use panoptes_dash_protocol::{PluginNotification, SessionSnapshot, SessionStatus};
     use std::sync::Arc;
     use std::time::Duration;
@@ -118,6 +118,25 @@ mod tests {
         assert_eq!(restarted.len(), 1);
         assert_eq!(restarted[0].0.session_id, "s1");
         assert_eq!(restarted[0].1.as_deref(), Some("opus"));
+    }
+
+    #[tokio::test]
+    async fn an_evicted_session_is_not_found() {
+        let clock = ManualClock::at(1_000_000_000);
+        let adapter = restarter(vec![session("ag", "s1").build()]);
+        let mut engine = polled_engine(&adapter).await.with_clock(clock.clone());
+        adapter.set_sessions(Vec::new());
+        engine.tick_once().await;
+        clock.advance(Duration::from_secs(24 * 60 * 60));
+        engine.tick_once().await;
+
+        let err = engine
+            .conversation_service()
+            .restart_session(&endpoint("ag", "s1"), None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err, RestartSessionError::NotFound);
+        assert!(adapter.restarted().is_empty());
     }
 
     #[tokio::test]

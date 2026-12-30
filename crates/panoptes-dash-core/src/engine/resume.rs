@@ -77,7 +77,7 @@ mod tests {
     use crate::adapter::{AdapterRegistry, PollContext};
     use crate::engine::DashboardEngine;
     use crate::error::ResumeSessionError;
-    use crate::test_support::{FakeAdapter, ResumeFailure, endpoint, lock, session};
+    use crate::test_support::{FakeAdapter, ManualClock, ResumeFailure, endpoint, lock, session};
     use panoptes_dash_protocol::{PluginNotification, SessionSnapshot, SessionStatus};
     use std::sync::Arc;
     use std::time::Duration;
@@ -150,6 +150,37 @@ mod tests {
         let resumed = adapter.resumed();
         assert_eq!(resumed[0].status, SessionStatus::Close);
         assert_eq!(resumed[0].pid, None);
+    }
+
+    #[tokio::test]
+    async fn an_evicted_session_is_not_found() {
+        let clock = ManualClock::at(1_000_000_000);
+        let adapter = resumer(vec![session("ag", "s1").build()]);
+        let mut registry = AdapterRegistry::new();
+        registry.register(adapter.clone());
+        let no_history = PollContext { recent_hours: 0 };
+        let mut engine = DashboardEngine::new(registry, no_history, Duration::from_secs(60))
+            .with_clock(clock.clone());
+        engine.tick_once().await;
+        adapter.set_sessions(Vec::new());
+        engine.tick_once().await;
+
+        // Without a history scan too, a session that just closed can be resumed.
+        clock.advance(Duration::from_secs(59 * 60));
+        assert_eq!(engine.tick_once().await.sessions.len(), 1);
+        engine
+            .conversation_service()
+            .resume_session(&endpoint("ag", "s1"), None, None)
+            .await
+            .unwrap();
+
+        clock.advance(Duration::from_secs(60));
+        assert!(engine.tick_once().await.sessions.is_empty());
+        assert_eq!(
+            resume_err(&engine, "ag", "s1").await,
+            ResumeSessionError::NotFound
+        );
+        assert_eq!(adapter.resumed().len(), 1);
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 //! Shared builders and fakes for the core crate's unit tests.
 
 use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, LaunchOptions, PollContext};
+use crate::clock::Clock;
 use crate::error::{ResumeSessionError, SendError, StartSessionError};
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
@@ -10,7 +11,7 @@ use panoptes_dash_protocol::{
     SessionLink, SessionSnapshot, SessionStatus, StartSessionParams, StartSessionResult,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -20,6 +21,28 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A clock that tests move forward by hand.
+#[derive(Debug)]
+pub(crate) struct ManualClock(AtomicU64);
+
+impl ManualClock {
+    /// A clock that reads `now_ms`, shared with the engine under test.
+    pub(crate) fn at(now_ms: u64) -> Arc<Self> {
+        Arc::new(Self(AtomicU64::new(now_ms)))
+    }
+
+    pub(crate) fn advance(&self, by: Duration) {
+        let ms = u64::try_from(by.as_millis()).unwrap();
+        self.0.fetch_add(ms, Ordering::SeqCst);
+    }
+}
+
+impl Clock for ManualClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 /// Builds an endpoint.

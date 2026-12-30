@@ -1,9 +1,11 @@
-//! Polling coordinator that merges polled and pushed agent sessions, retains closed sessions
-//! during the dashboard lifetime, and publishes live state updates.
+//! Polling coordinator that merges polled and pushed agent sessions, keeps closed sessions for a
+//! while, and publishes live state updates.
 //!
 //! - `poll`: the session and link polls, at most one of each running per adapter.
 //! - `quotas`: the account-quota checks, and the figures as of each provider's last good one.
 //! - `store`: the merged session view, closing, dismissal, provider-verified copies.
+//! - `retention`: which closed and pushed sessions the store lets go of.
+//! - `pushed_conversations`: the transcripts that plugins pushed.
 //! - `links` and `clustering`: link merging, communication clusters, published order.
 //! - `conversation`: [`ConversationService`], transcripts, sending, starting and resuming
 //!   sessions.
@@ -20,9 +22,11 @@ mod display;
 mod links;
 mod model;
 mod poll;
+mod pushed_conversations;
 mod quotas;
 mod restart;
 mod resume;
+mod retention;
 mod send;
 mod start;
 mod store;
@@ -32,15 +36,16 @@ pub use conversation::ConversationService;
 pub use quotas::QUOTA_STALE_AFTER;
 
 use crate::adapter::{AdapterRegistry, PollContext};
-use crate::clock::now_ms;
+use crate::clock::{Clock, SystemClock};
 use crate::display_text::clean_line_in_place;
 use crate::peer_links::{FileStamp, reload_if_changed};
-use conversation::PushedConversations;
 use panoptes_dash_protocol::{
     DashboardState, PluginNotification, SessionEndpoint, SessionLink, StatusCounts,
 };
 use poll::AdapterPolls;
+use pushed_conversations::PushedConversations;
 use quotas::QuotaBoard;
+use retention::Retention;
 use send::SendTargets;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -66,6 +71,7 @@ pub struct DashboardEngine {
     registry: AdapterRegistry,
     polls: AdapterPolls,
     interval: Duration,
+    clock: Arc<dyn Clock>,
     state_tx: watch::Sender<DashboardState>,
     targets_tx: watch::Sender<Arc<SendTargets>>,
     ingest_tx: mpsc::Sender<PluginNotification>,
@@ -84,8 +90,10 @@ pub struct DashboardEngine {
 impl DashboardEngine {
     /// Creates an engine polling every adapter of `registry` every `interval`.
     pub fn new(registry: AdapterRegistry, poll_ctx: PollContext, interval: Duration) -> Self {
+        let clock = Arc::new(SystemClock);
+        let retention = Retention::new(poll_ctx.recent_hours);
         let initial = DashboardState {
-            generated_at_ms: now_ms(),
+            generated_at_ms: clock.now_ms(),
             sessions: Vec::new(),
             counts: StatusCounts::default(),
             providers: registry.manifests(),
@@ -106,19 +114,27 @@ impl DashboardEngine {
             quotas: QuotaBoard::new(registry.adapters().len()),
             registry,
             interval,
+            clock,
             state_tx,
             targets_tx,
             ingest_tx,
             ingest_rx,
             dismiss_tx,
             dismiss_rx,
-            store: SessionStore::new(pushed_conversations.clone()),
+            store: SessionStore::new(pushed_conversations.clone(), retention),
             pushed_conversations,
             quota_polling: true,
             link_store_path: None,
             persisted_links: Vec::new(),
             link_store_stamp: None,
         }
+    }
+
+    /// Reads the time from `clock`.
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Configures a persisted [`PeerLinkStore`](crate::peer_links::PeerLinkStore) file that
@@ -186,7 +202,7 @@ impl DashboardEngine {
                 biased;
                 polled = self.polls.next_batch() => break polled,
                 Some(notification) = self.ingest_rx.recv() => {
-                    self.store.apply_notification(notification, now_ms());
+                    self.store.apply_notification(notification, self.clock.now_ms());
                 }
             }
         };
@@ -201,7 +217,7 @@ impl DashboardEngine {
     }
 
     async fn apply_polled(&mut self, polled: Vec<PolledAgent>) {
-        self.store.apply_polls(polled, now_ms());
+        self.store.apply_polls(polled, self.clock.now_ms());
         self.refresh_persisted_links().await;
     }
 
@@ -228,7 +244,7 @@ impl DashboardEngine {
     /// whatever [`Self::with_quota_polling`] says about the background refresh.
     pub async fn refresh_quotas_once(&mut self) -> DashboardState {
         for check in quotas::check_all(&self.registry).await {
-            self.quotas.record(check, now_ms());
+            self.quotas.record(check, self.clock.now_ms());
         }
         self.publish()
     }
@@ -261,11 +277,11 @@ impl DashboardEngine {
                     self.publish();
                 }
                 Some(check) = quota_rx.recv() => {
-                    self.quotas.record(check, now_ms());
+                    self.quotas.record(check, self.clock.now_ms());
                     self.publish();
                 }
                 Some(notification) = self.ingest_rx.recv() => {
-                    self.store.apply_notification(notification, now_ms());
+                    self.store.apply_notification(notification, self.clock.now_ms());
                     self.drain_queues();
                     self.publish();
                 }
@@ -296,7 +312,7 @@ impl DashboardEngine {
     /// Applies every queued notification, then every queued dismissal (so a dismissal wins
     /// over a notification queued at the same time).
     fn drain_queues(&mut self) {
-        let now = now_ms();
+        let now = self.clock.now_ms();
         while let Ok(notification) = self.ingest_rx.try_recv() {
             self.store.apply_notification(notification, now);
         }
@@ -305,8 +321,10 @@ impl DashboardEngine {
         }
     }
 
-    fn publish(&self) -> DashboardState {
-        let state = self.build_state(now_ms());
+    fn publish(&mut self) -> DashboardState {
+        let now = self.clock.now_ms();
+        self.store.evict(now);
+        let state = self.build_state(now);
         // Delivery targets first, so a client reacting to the new state can already send.
         self.targets_tx
             .send_replace(Arc::new(self.store.verified().clone()));

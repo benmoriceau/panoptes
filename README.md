@@ -46,8 +46,8 @@ them working together from one place.
 
 - **Every session at a glance.** One tile per session: status (`working`,
   `waiting for input`, `idle`, `close`), title, session ID, working directory, PID and age.
-  Sessions closed in the last 24 hours stay visible, and sessions that exit while you watch
-  are marked `close`.
+  Sessions closed in the last 24 hours stay visible (see [`--recent-hours`](#options)), and
+  sessions that exit while you watch are marked `close`.
 - **The connections between agents.** All cross-session messaging goes through the
   `panoptes` protocol (`panoptes send --from <sender> <target> "<message>"`) rather than
   agent-specific tools. Panoptes persists cross-agent links across Claude Code, Antigravity,
@@ -196,7 +196,7 @@ Resuming runs the agent CLI's own resume command in a new tab, pane or window of
 | Option | Applies to | Default | Meaning |
 |---|---|---|---|
 | `--interval-ms <MS>` | all | `1000` | Refresh interval (minimum 100) |
-| `--recent-hours <N>` | all | `24` | Include sessions closed within N hours (`0` disables the history scan) |
+| `--recent-hours <N>` | all | `24` | Include sessions closed within N hours (`0` disables the history scan). A session that closes while the dashboard is open also stays for N hours, and for at least one |
 | `--provider-dir <AGENT_ID=DIR>` | all | provider default | Override a built-in provider's state directory (repeatable) |
 | `--plugin <VALUE>` | all | none | Start a stdio plugin (repeatable, see [Plugins](#plugins)) |
 | `--no-quota` | dashboard | off | Turn the [quota check](#quota-check) off. Subcommands accept the flag, but never check quotas |

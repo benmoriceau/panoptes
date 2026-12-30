@@ -1,10 +1,12 @@
-//! The engine's session store: merges polled and pushed sessions, retains closed sessions,
-//! applies dismissals, and keeps the provider-verified copies that messages are routed to.
-//! Everything is cleaned for display on its way in (see [`display`]).
+//! The engine's session store: merges polled and pushed sessions, keeps closed sessions as long
+//! as [`retention`](super::retention) allows, applies dismissals, and keeps the provider-verified
+//! copies that messages are routed to. Everything is cleaned for display on its way in (see
+//! [`display`]).
 
 use super::clustering::SessionMap;
-use super::conversation::PushedConversations;
 use super::display;
+use super::pushed_conversations::PushedConversations;
+use super::retention::{Retention, Unreported};
 use panoptes_dash_protocol::{
     PluginNotification, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus,
 };
@@ -53,7 +55,6 @@ pub(super) struct PolledAgent {
 }
 
 /// All sessions, links and pushed conversations known to the engine.
-#[derive(Default)]
 pub(super) struct SessionStore {
     /// Merged view of every known session, polled or pushed: what gets published.
     sessions: SessionMap,
@@ -64,11 +65,16 @@ pub(super) struct SessionStore {
     verified: SessionMap,
     /// Sessions last written by a push and not seen in a poll since; polls do not close them.
     pushed: HashSet<SessionEndpoint>,
+    /// Sessions in the latest poll of their provider that succeeded. They are never evicted.
+    reported: HashSet<SessionEndpoint>,
+    /// When each closed session closed.
+    closed_at: HashMap<SessionEndpoint, u64>,
+    retention: Retention,
     /// Sessions the user dismissed; ignored from then on.
     dismissed: HashSet<SessionEndpoint>,
     /// Monotonically increasing arrival sequence assigned the first time a session enters
     /// `sessions`. Preserved across status/timestamp updates and close/resume; removed only
-    /// on dismissal.
+    /// with the session, on dismissal or eviction.
     arrival_seq: HashMap<SessionEndpoint, u64>,
     next_arrival_seq: u64,
     /// By agent id, what was wrong with the sessions ignored from its last session poll.
@@ -80,10 +86,21 @@ pub(super) struct SessionStore {
 
 impl SessionStore {
     /// A store sharing `conversations` with the conversation service.
-    pub(super) fn new(conversations: PushedConversations) -> Self {
+    pub(super) fn new(conversations: PushedConversations, retention: Retention) -> Self {
         Self {
+            sessions: SessionMap::new(),
+            verified: SessionMap::new(),
+            pushed: HashSet::new(),
+            reported: HashSet::new(),
+            closed_at: HashMap::new(),
+            retention,
+            dismissed: HashSet::new(),
+            arrival_seq: HashMap::new(),
+            next_arrival_seq: 0,
+            refused: BTreeMap::new(),
+            polled_links: HashMap::new(),
+            pushed_links: HashMap::new(),
             conversations,
-            ..Self::default()
         }
     }
 
@@ -134,6 +151,7 @@ impl SessionStore {
             let Some(sessions) = poll.sessions else {
                 continue;
             };
+            self.reported.retain(|key| key.agent_id != poll.agent_id);
             if poll.supports_poll {
                 polled_agents.insert(poll.agent_id.clone());
             }
@@ -160,12 +178,13 @@ impl SessionStore {
                     new_arrivals.push(key.clone());
                 }
                 seen.insert(key.clone());
+                self.reported.insert(key.clone());
                 self.pushed.remove(&key);
                 if poll.supports_poll {
                     self.verified.insert(key.clone(), session.clone());
                 }
                 display::clean_cwd(&mut session);
-                self.sessions.insert(key, session);
+                self.put(key, session, now);
             }
             let mut refused = Vec::new();
             if foreign > 0 {
@@ -199,6 +218,7 @@ impl SessionStore {
         for (key, session) in &mut self.sessions {
             if disappeared(key, session) && !self.pushed.contains(key) {
                 mark_closed(session, now, Some("session closed"));
+                self.closed_at.insert(key.clone(), now);
             }
         }
         for (key, session) in &mut self.verified {
@@ -224,6 +244,7 @@ impl SessionStore {
                 };
                 if let Some(existing) = self.sessions.get_mut(&key) {
                     mark_closed(existing, now, None);
+                    self.closed_at.entry(key).or_insert(now);
                 }
             }
             PluginNotification::SessionsSnapshot { agent_id, sessions } => {
@@ -265,7 +286,7 @@ impl SessionStore {
         display::clean_cwd(&mut session);
         let is_new = !self.arrival_seq.contains_key(&key);
         self.pushed.insert(key.clone());
-        self.sessions.insert(key.clone(), session);
+        self.put(key.clone(), session, now);
         if is_new {
             let seq = self.next_arrival_seq;
             self.next_arrival_seq += 1;
@@ -296,12 +317,13 @@ impl SessionStore {
             }
             incoming.insert(key.clone());
             self.pushed.insert(key.clone());
-            self.sessions.insert(key, session);
+            self.put(key, session, now);
         }
         self.record_arrivals(new_arrivals);
         for (key, existing) in &mut self.sessions {
             if key.agent_id == agent_id && !incoming.contains(key) && existing.status.is_open() {
                 mark_closed(existing, now, None);
+                self.closed_at.insert(key.clone(), now);
             }
         }
     }
@@ -329,15 +351,57 @@ impl SessionStore {
         }
     }
 
+    /// Puts `session` into the merged view, and notes when it closed if that is new.
+    fn put(&mut self, key: SessionEndpoint, session: SessionSnapshot, now: u64) {
+        if session.status.is_open() {
+            self.closed_at.remove(&key);
+        } else if !self.closed_at.contains_key(&key) {
+            // A session that was open until now closed now, however old its last activity is.
+            // Otherwise that activity is the best guess.
+            let first_seen = !self.sessions.contains_key(&key);
+            let at = match session.updated_at_ms {
+                updated_at if first_seen && updated_at > 0 => updated_at.min(now),
+                _ => now,
+            };
+            self.closed_at.insert(key.clone(), at);
+        }
+        self.sessions.insert(key, session);
+    }
+
+    /// Forgets the closed and pushed sessions that are too old or too many at `now` (see
+    /// [`Retention`]). Unlike dismissed ones, they come back if they are reported or pushed
+    /// again.
+    pub(super) fn evict(&mut self, now: u64) {
+        let unreported = self
+            .sessions
+            .iter()
+            .filter(|(endpoint, _)| !self.reported.contains(endpoint))
+            .map(|(endpoint, session)| Unreported {
+                endpoint,
+                closed_at: self.closed_at.get(endpoint).copied(),
+                updated_at: session.updated_at_ms,
+            });
+        for endpoint in self.retention.excess(unreported, now) {
+            self.forget(&endpoint);
+        }
+    }
+
     /// Forgets `endpoint` for the rest of the run: it is removed now and ignored by later
     /// polls and pushes.
     pub(super) fn dismiss(&mut self, endpoint: SessionEndpoint) {
-        self.sessions.remove(&endpoint);
-        self.verified.remove(&endpoint);
-        self.pushed.remove(&endpoint);
-        self.arrival_seq.remove(&endpoint);
-        self.conversations.remove(&endpoint);
+        self.forget(&endpoint);
         self.dismissed.insert(endpoint);
+    }
+
+    /// Removes everything known about `endpoint`.
+    fn forget(&mut self, endpoint: &SessionEndpoint) {
+        self.sessions.remove(endpoint);
+        self.verified.remove(endpoint);
+        self.pushed.remove(endpoint);
+        self.reported.remove(endpoint);
+        self.closed_at.remove(endpoint);
+        self.arrival_seq.remove(endpoint);
+        self.conversations.remove(endpoint);
     }
 }
 
@@ -359,7 +423,7 @@ mod tests {
     }
 
     fn store() -> SessionStore {
-        SessionStore::new(PushedConversations::default())
+        SessionStore::new(PushedConversations::default(), Retention::new(24))
     }
 
     fn status(store: &SessionStore, agent_id: &str, session_id: &str) -> SessionStatus {
@@ -973,5 +1037,237 @@ mod tests {
         let stored = store.conversations.get(&endpoint("ag", "p1")).unwrap();
         assert_eq!(stored.messages[0].content, "ok\n\tdone");
         assert_eq!(stored.messages[0].label.as_deref(), Some("Bash"));
+    }
+
+    const HOUR: u64 = 3_600_000;
+
+    /// A store that keeps closed sessions for `recent_hours`, and room for `max` that no poll
+    /// reports.
+    fn store_with(recent_hours: u64, max: usize) -> SessionStore {
+        SessionStore::new(
+            PushedConversations::default(),
+            Retention::new(recent_hours).with_max_per_agent(max),
+        )
+    }
+
+    fn is_known(store: &SessionStore, session_id: &str) -> bool {
+        store.sessions().contains_key(&endpoint("ag", session_id))
+    }
+
+    /// Checks that nothing about any session is left behind.
+    fn assert_empty(store: &SessionStore) {
+        assert!(store.sessions.is_empty());
+        assert!(store.verified.is_empty());
+        assert!(store.pushed.is_empty());
+        assert!(store.reported.is_empty());
+        assert!(store.closed_at.is_empty());
+        assert!(store.arrival_seq.is_empty());
+    }
+
+    fn push_conversation(store: &mut SessionStore, session_id: &str) {
+        store.apply_notification(
+            PluginNotification::ConversationSnapshot {
+                conversation: conversation("ag", session_id, "hello"),
+            },
+            NOW,
+        );
+    }
+
+    #[test]
+    fn a_session_that_closed_is_forgotten_entirely_after_the_recent_window() {
+        let mut store = store_with(24, 10);
+        store.apply_polls(vec![polled("ag", vec![session("ag", "s1").build()])], NOW);
+        push_conversation(&mut store, "s1");
+        store.apply_polls(vec![polled("ag", vec![])], NOW + 1);
+
+        store.evict(NOW + 24 * HOUR);
+        assert_eq!(status(&store, "ag", "s1"), SessionStatus::Close);
+        assert!(store.verified().contains_key(&endpoint("ag", "s1")));
+
+        store.evict(NOW + 1 + 24 * HOUR);
+        assert_empty(&store);
+        assert!(store.conversations.get(&endpoint("ag", "s1")).is_none());
+    }
+
+    #[test]
+    fn without_a_history_scan_a_session_that_closed_stays_for_an_hour() {
+        let mut store = store_with(0, 10);
+        store.apply_polls(vec![polled("ag", vec![session("ag", "s1").build()])], NOW);
+        store.apply_polls(vec![polled("ag", vec![])], NOW);
+        store.evict(NOW + HOUR - 1);
+        assert!(is_known(&store, "s1"));
+        store.evict(NOW + HOUR);
+        assert!(!is_known(&store, "s1"));
+    }
+
+    #[test]
+    fn a_session_stays_after_closing_however_old_its_last_activity_is() {
+        let now = 1_000 * HOUR;
+        let mut store = store_with(0, 10);
+        let idle = |id: &str| session("ag", id).updated(1);
+        store.apply_notification(upsert(idle("pushed").build()), now);
+        store.apply_polls(vec![polled("ag", vec![idle("polled").build()])], now);
+        // Both are reported closed, with the time of their last activity.
+        let closed = |id: &str| idle(id).status(SessionStatus::Close).build();
+        store.apply_notification(upsert(closed("pushed")), now);
+        store.apply_polls(vec![polled("ag", vec![closed("polled")])], now);
+        store.apply_polls(vec![polled("ag", vec![])], now + 1);
+
+        store.evict(now + HOUR - 1);
+        assert!(is_known(&store, "pushed") && is_known(&store, "polled"));
+        store.evict(now + HOUR);
+        assert_empty(&store);
+    }
+
+    #[test]
+    fn a_session_first_seen_closed_goes_a_window_after_its_last_activity() {
+        let now = 1_000 * HOUR;
+        let mut store = store_with(24, 10);
+        let closed = session("ag", "s1")
+            .status(SessionStatus::Close)
+            .updated(now - 23 * HOUR)
+            .build();
+        store.apply_polls(vec![polled("ag", vec![closed])], now);
+        // Its provider lists it a little longer than the window, then no more.
+        store.evict(now + 2 * HOUR);
+        assert!(is_known(&store, "s1"));
+        store.apply_polls(vec![polled("ag", vec![])], now + 2 * HOUR);
+        store.evict(now + 2 * HOUR);
+        assert_empty(&store);
+    }
+
+    #[test]
+    fn a_closed_session_without_a_time_counts_as_closed_now() {
+        let mut store = store_with(24, 10);
+        let now = 1_000 * HOUR;
+        store.apply_notification(
+            PluginNotification::SessionsSnapshot {
+                agent_id: "ag".into(),
+                sessions: vec![
+                    session("ag", "s1")
+                        .status(SessionStatus::Close)
+                        .updated(0)
+                        .build(),
+                ],
+            },
+            now,
+        );
+        store.evict(now + HOUR);
+        assert!(is_known(&store, "s1"));
+        store.evict(now + 24 * HOUR);
+        assert!(!is_known(&store, "s1"));
+    }
+
+    #[test]
+    fn sessions_in_the_latest_poll_are_never_evicted() {
+        let mut store = store_with(0, 0);
+        let sessions = vec![
+            session("ag", "open").updated(1).build(),
+            session("ag", "closed")
+                .status(SessionStatus::Close)
+                .updated(1)
+                .build(),
+        ];
+        store.apply_polls(vec![polled("ag", sessions)], NOW);
+        // Neither a poll that failed nor another provider's poll says they are gone.
+        let mut failed = polled("ag", vec![]);
+        failed.sessions = None;
+        store.apply_polls(vec![failed, polled("other", vec![])], NOW);
+        // What a plugin pushes about them does not matter either.
+        store.apply_notification(
+            PluginNotification::SessionRemove {
+                agent_id: "ag".into(),
+                session_id: "open".into(),
+            },
+            NOW,
+        );
+        store.evict(u64::MAX);
+        assert_eq!(store.sessions().len(), 2);
+        assert_eq!(store.verified().len(), 2);
+    }
+
+    #[test]
+    fn a_session_that_reopened_stays_for_a_full_window_after_it_closes_again() {
+        let mut store = store_with(0, 10);
+        let open = || vec![polled("ag", vec![session("ag", "s1").build()])];
+        let gone = || vec![polled("ag", vec![])];
+        store.apply_polls(open(), NOW);
+        store.apply_polls(gone(), NOW);
+        store.apply_polls(open(), NOW + HOUR - 1);
+        store.apply_polls(gone(), NOW + 2 * HOUR);
+        store.evict(NOW + 3 * HOUR - 1);
+        assert!(is_known(&store, "s1"));
+        store.evict(NOW + 3 * HOUR);
+        assert!(!is_known(&store, "s1"));
+    }
+
+    #[test]
+    fn repeating_that_a_session_closed_does_not_keep_it_longer() {
+        let remove = || PluginNotification::SessionRemove {
+            agent_id: "ag".into(),
+            session_id: "p1".into(),
+        };
+        let closed = |now| {
+            upsert(
+                session("ag", "p1")
+                    .status(SessionStatus::Close)
+                    .updated(now)
+                    .build(),
+            )
+        };
+        let mut store = store_with(0, 10);
+        store.apply_notification(upsert(session("ag", "p1").build()), NOW);
+        store.apply_notification(remove(), NOW);
+        store.apply_notification(remove(), NOW + HOUR - 1);
+        store.apply_notification(closed(NOW + HOUR - 1), NOW + HOUR - 1);
+        store.evict(NOW + HOUR);
+        assert_empty(&store);
+    }
+
+    #[test]
+    fn an_evicted_session_comes_back_when_it_is_reported_again() {
+        let mut store = store_with(0, 10);
+        let open = || vec![polled("ag", vec![session("ag", "s1").build()])];
+        store.apply_polls(open(), NOW);
+        store.apply_polls(vec![polled("ag", vec![])], NOW);
+        store.evict(NOW + HOUR);
+        assert!(!is_known(&store, "s1"));
+        store.apply_polls(open(), NOW + HOUR);
+        assert!(status(&store, "ag", "s1").is_open());
+        assert!(store.verified().contains_key(&endpoint("ag", "s1")));
+    }
+
+    #[test]
+    fn a_dismissed_session_stays_hidden_after_it_would_have_been_evicted() {
+        let mut store = store_with(0, 10);
+        let open = || vec![polled("ag", vec![session("ag", "s1").build()])];
+        store.apply_polls(open(), NOW);
+        store.dismiss(endpoint("ag", "s1"));
+        store.evict(NOW + 100 * HOUR);
+        store.apply_polls(open(), NOW + 100 * HOUR);
+        store.apply_notification(upsert(session("ag", "s1").build()), NOW + 100 * HOUR);
+        assert_empty(&store);
+    }
+
+    #[test]
+    fn a_plugin_cannot_add_sessions_without_limit() {
+        let mut store = store_with(24, 3);
+        let polled_one = session("ag", "polled").updated(1).build();
+        store.apply_polls(vec![polled("ag", vec![polled_one])], NOW);
+        store.apply_notification(upsert(session("other", "o1").build()), NOW);
+        for i in 1..=50 {
+            let id = format!("p{i}");
+            let pushed = session("ag", &id).updated(NOW + i).build();
+            store.apply_notification(upsert(pushed), NOW + i);
+            push_conversation(&mut store, &id);
+            store.evict(NOW + i);
+        }
+        let mut ids: Vec<_> = store.sessions().keys().map(|k| &k.session_id).collect();
+        ids.sort();
+        assert_eq!(ids, ["o1", "p48", "p49", "p50", "polled"]);
+        assert_eq!(store.arrival_seq.len(), 5);
+        assert_eq!(store.pushed.len(), 4);
+        assert!(store.conversations.get(&endpoint("ag", "p47")).is_none());
+        assert!(store.conversations.get(&endpoint("ag", "p48")).is_some());
     }
 }

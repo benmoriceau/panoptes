@@ -368,6 +368,7 @@ All method string constants live in `panoptes_dash_protocol::methods`.
 Behavioral rules:
 - **Agent ID enforcement (`agent.list_sessions`)**: sessions with an empty `agent_id` inherit the plugin manifest's `agent_id`. Sessions claiming a different `agent_id` are ignored and reported in `DashboardState::errors`.
 - **Disappeared sessions**: if a `supports_poll` plugin stops returning a previously open session, the engine retains it as `"close"` (`pid = null`, `status_detail = "session closed"`).
+- **Closed sessions leave the dashboard**: a closed session that is missing from the plugin's latest poll is dropped `recent_hours` after it closed, and not before one hour. Sessions in the latest poll always stay.
 - **Message delivery (`agent.send_message`)**:
   - Only called for sessions reported by this plugin's own poll (never for pushed-only sessions).
   - `message` is pre-sanitized by the core (CRLF/CR normalized to `\n`, control characters other than `\n`/`\t` stripped, trailing newlines trimmed, non-blank, max `16_000` characters).
@@ -405,6 +406,14 @@ What is dropped is logged, as a warning the first time and then each time the nu
 A plugin may push before it has answered `agent.handshake`. The core holds up to 8 MiB of such notifications, then checks and applies them in order once it has accepted the manifest. Those beyond 8 MiB are dropped.
 
 Any notification targeting a session the user dismissed (`d` in the TUI) is ignored for the rest of the run.
+
+**Pushed data is kept within limits.** Beyond them the engine drops what it can best do without:
+
+- A closed session that the plugin's latest poll did not list is dropped `--recent-hours` after it closed, and not before one hour. One that was already closed when it was first pushed counts from its `updated_at_ms`, so an old one is not shown at all.
+- An agent has room for 2,000 sessions that its latest poll did not list. The closed ones that closed first are dropped first, then the open ones that were updated longest ago.
+- An agent has room for 2,000 pushed transcripts, and for 64 MiB of them. Those pushed longest ago are dropped first.
+
+A dropped session is not hidden for good, as a dismissed one is: the plugin can push it again.
 
 ### 3.6 Error Codes & Host Resilience
 

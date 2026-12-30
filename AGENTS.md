@@ -78,6 +78,7 @@ the top of every module, which says what that module owns.
 | Wire types (sessions, usage, links, conversations, JSON-RPC) | `crates/panoptes-dash-protocol/src/lib.rs` |
 | The plugin SDK loop | `crates/panoptes-dash-protocol/src/sdk.rs`, plus `examples/mock_custom_agent.rs` |
 | Polling, merging, closing and dismissing sessions | `crates/panoptes-dash-core/src/engine/{mod,poll,store}.rs` |
+| How long closed sessions stay, and how many sessions and transcripts a plugin can push | `crates/panoptes-dash-core/src/engine/{retention,pushed_conversations}.rs` |
 | Account quota checks, and how long their figures are kept | `crates/panoptes-dash-core/src/engine/quotas.rs`; the lookups are `crates/panoptes-dash-providers/src/*/quota.rs` |
 | Stripping terminal control codes from displayed text | `crates/panoptes-dash-core/src/display_text.rs`, applied to each field in `engine/display.rs` |
 | Communication links and clusters | `crates/panoptes-dash-core/src/engine/{links,clustering}.rs` |
