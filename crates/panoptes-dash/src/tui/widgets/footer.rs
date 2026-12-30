@@ -1,6 +1,6 @@
 //! Bottom bar: optional remaining-quota rows (horizontal bars for session & weekly windows per
-//! available provider, how old they are when they are stale, plus the last refresh time) above key hints and the current notice (or the
-//! first error / startup warning).
+//! available provider, how old they are when they are stale, plus the last refresh time) above
+//! key hints and the current notice (or the first error / startup warning).
 
 use super::key_hints::KeyHints;
 use crate::format::ClockZone;
