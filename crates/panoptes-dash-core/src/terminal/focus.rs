@@ -260,14 +260,14 @@ mod tests {
             ])
             .on_prefix(
                 &["tmux", "list-panes"],
-                CommandOutput::ok("/dev/ttys011\tmain\t2\t%7\t$0\n"),
+                CommandOutput::ok("/dev/ttys011\tmain\t2\t%7\t$0\t@3\n"),
             )
             .on_prefix(&["tmux", "select-window"], CommandOutput::ok(""))
             .on_prefix(&["tmux", "select-pane"], CommandOutput::ok(""))
             .on_prefix(&["tmux", "switch-client"], CommandOutput::ok(""))
             .on_prefix(
                 &["tmux", "list-clients"],
-                CommandOutput::ok("/dev/ttys003\t700\tmain\n"),
+                CommandOutput::ok("/dev/ttys003\t700\t$0\n"),
             )
             .on_program("osascript", CommandOutput::ok("ok"));
         assert_eq!(

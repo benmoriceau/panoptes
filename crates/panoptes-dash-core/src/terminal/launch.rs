@@ -899,7 +899,7 @@ mod tests {
     /// Off macOS, a dashboard outside any supported terminal can still launch beside an anchor
     /// that is in one, as long as the anchor's window or tmux session is found.
     #[rstest]
-    #[case::found("/dev/pts/4\tcp-group\t1\t%7\t$2\n", true)]
+    #[case::found("/dev/pts/4\tcp-group\t1\t%7\t$2\t@3\n", true)]
     #[case::not_found("", false)]
     fn checking_a_launch_accepts_the_anchors_terminal(#[case] panes: &str, #[case] ok: bool) {
         let fake = FakeRunner::new()
@@ -961,7 +961,7 @@ mod tests {
             ])
             .on_prefix(
                 &["tmux", "list-panes"],
-                CommandOutput::ok(format!("/dev/pts/4\t{name}\t1\t%7\t$2\n")),
+                CommandOutput::ok(format!("/dev/pts/4\t{name}\t1\t%7\t$2\t@3\n")),
             )
             .on_prefix(
                 &["tmux", "new-window"],

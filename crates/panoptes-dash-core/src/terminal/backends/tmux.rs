@@ -1,4 +1,8 @@
 //! tmux: finds the pane by TTY, then selects it or types into it with `send-keys`.
+//!
+//! Sessions, windows and panes are targeted by id (`$3`, `@5`, `%14`), and names are only shown.
+//! tmux reads some characters of a name as target syntax, and takes a name that is gone (closed or
+//! renamed since it was listed) for the start of another one. An id always means the same thing.
 
 use super::{SessionTarget, TerminalBackend, run_checked, succeeded};
 use crate::terminal::TerminalEnv;
@@ -10,8 +14,8 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 const LIST_PANES_FORMAT: &str =
-    "#{pane_tty}\t#{session_name}\t#{window_index}\t#{pane_id}\t#{session_id}";
-const LIST_CLIENTS_FORMAT: &str = "#{client_tty}\t#{client_pid}\t#{session_name}";
+    "#{pane_tty}\t#{session_name}\t#{window_index}\t#{pane_id}\t#{session_id}\t#{window_id}";
+const LIST_CLIENTS_FORMAT: &str = "#{client_tty}\t#{client_pid}\t#{session_id}";
 
 /// Pause between typing the last line and pressing Enter.
 const TMUX_SUBMIT_DELAY: Duration = Duration::from_millis(60);
@@ -27,6 +31,7 @@ struct TmuxPane {
     window_index: String,
     pane_id: String,
     session_id: String,
+    window_id: String,
 }
 
 impl TmuxPane {
@@ -58,17 +63,18 @@ impl Tmux {
     /// not installed, not running, or has no such pane.
     pub fn focus_pane(&self, env: &TerminalEnv<'_>, tty: &str) -> Option<TmuxFocus> {
         let pane = find_pane(env, tty)?;
-        let window = format!("{}:{}", pane.session_name, pane.window_index);
+        // A window can be in several sessions, so its id alone would not say in which one.
+        let window = format!("{}:{}", pane.session_id, pane.window_id);
         // Best effort: each step can fail harmlessly (e.g. `switch-client` when the dashboard
         // itself runs outside tmux), and the pane is still the best target we have.
         for step in [
             vec!["select-window", "-t", &window],
             vec!["select-pane", "-t", &pane.pane_id],
-            vec!["switch-client", "-t", &pane.session_name],
+            vec!["switch-client", "-t", &pane.session_id],
         ] {
             succeeded(env, &CommandSpec::new("tmux").args(step));
         }
-        let client = find_client(env, &pane.session_name);
+        let client = find_client(env, &pane.session_id);
         Some(TmuxFocus {
             description: pane.description(),
             client_tty: client.as_ref().and_then(|c| c.tty.clone()),
@@ -137,9 +143,6 @@ fn pane_not_found(tty: &str) -> TerminalError {
 }
 
 /// The id (e.g. `$3`) of the session holding the pane whose TTY is `tty`.
-///
-/// tmux reads some characters of a session name as target syntax (a leading `$` or `=`), and a
-/// name can change at any time. An id always means the same session.
 pub(in crate::terminal) fn find_session_for_tty(
     env: &TerminalEnv<'_>,
     tty: &str,
@@ -154,10 +157,10 @@ fn find_pane(env: &TerminalEnv<'_>, tty: &str) -> Option<TmuxPane> {
     parse_tmux_pane_match(&output.stdout_text(), tty)
 }
 
-fn find_client(env: &TerminalEnv<'_>, session_name: &str) -> Option<TmuxClient> {
+fn find_client(env: &TerminalEnv<'_>, session_id: &str) -> Option<TmuxClient> {
     let spec = CommandSpec::new("tmux").args(["list-clients", "-F", LIST_CLIENTS_FORMAT]);
     let output = env.runner.run(&spec).ok().filter(|out| out.success)?;
-    parse_tmux_client_match(&output.stdout_text(), session_name)
+    parse_tmux_client_match(&output.stdout_text(), session_id)
 }
 
 /// tmux reads an argument ending in `;` as "end of command" and drops the `;`, even after
@@ -172,7 +175,8 @@ fn escape_trailing_semicolon(line: &str) -> Cow<'_, str> {
 fn parse_tmux_pane_match(stdout: &str, tty: &str) -> Option<TmuxPane> {
     stdout.lines().find_map(|line| {
         let mut parts = line.split('\t');
-        let (p_tty, session_name, window_index, pane_id, session_id) = (
+        let (p_tty, session_name, window_index, pane_id, session_id, window_id) = (
+            parts.next()?,
             parts.next()?,
             parts.next()?,
             parts.next()?,
@@ -184,15 +188,16 @@ fn parse_tmux_pane_match(stdout: &str, tty: &str) -> Option<TmuxPane> {
             window_index: window_index.to_string(),
             pane_id: pane_id.to_string(),
             session_id: session_id.to_string(),
+            window_id: window_id.trim_end().to_string(),
         })
     })
 }
 
-fn parse_tmux_client_match(stdout: &str, session_name: &str) -> Option<TmuxClient> {
+fn parse_tmux_client_match(stdout: &str, session_id: &str) -> Option<TmuxClient> {
     stdout.lines().find_map(|line| {
         let mut parts = line.split('\t');
         let (c_tty, c_pid, c_session) = (parts.next()?, parts.next()?, parts.next()?);
-        (c_session == session_name).then(|| TmuxClient {
+        (c_session.trim_end() == session_id).then(|| TmuxClient {
             tty: normalize_tty(c_tty),
             pid: c_pid.trim().parse().ok(),
         })
@@ -207,14 +212,16 @@ mod tests {
     use crate::terminal::testing::{Call, FakeRunner};
     use rstest::rstest;
 
-    const PANES: &str = "/dev/ttys001\twork\t2\t%14\t$3\n/dev/ttys005\tmain\t0\t%1\t$0\n";
+    const PANES: &str = "/dev/ttys001\twork\t2\t%14\t$3\t@5\n/dev/ttys005\tmain\t0\t%1\t$0\t@0\n";
 
-    fn pane(session_name: &str, window_index: &str, pane_id: &str, session_id: &str) -> TmuxPane {
+    /// The pane in window 0 of a session.
+    fn pane(session_name: &str, pane_id: &str, session_id: &str, window_id: &str) -> TmuxPane {
         TmuxPane {
             session_name: session_name.into(),
-            window_index: window_index.into(),
+            window_index: "0".into(),
             pane_id: pane_id.into(),
             session_id: session_id.into(),
+            window_id: window_id.into(),
         }
     }
 
@@ -232,26 +239,26 @@ mod tests {
     fn finds_the_pane_by_tty() {
         assert_eq!(
             parse_tmux_pane_match(PANES, "/dev/ttys005"),
-            Some(pane("main", "0", "%1", "$0"))
+            Some(pane("main", "%1", "$0", "@0"))
         );
     }
 
     #[test]
     fn skips_malformed_pane_rows() {
-        let panes = "/dev/ttys001\twork\t2\t%5\t$3\nmalformed\n/dev/ttys002\tdev\t0\t%9\t$1\n";
+        let panes = "/dev/ttys001\twork\t2\t%5\t$3\nmalformed\n/dev/ttys002\tdev\t0\t%9\t$1\t@2\n";
         assert_eq!(
             parse_tmux_pane_match(panes, "/dev/ttys002"),
-            Some(pane("dev", "0", "%9", "$1"))
+            Some(pane("dev", "%9", "$1", "@2"))
         );
         assert_eq!(parse_tmux_pane_match(panes, "/dev/ttys999"), None);
     }
 
     #[rstest]
-    #[case::attached("work", Some(TmuxClient { tty: Some("/dev/ttys010".into()), pid: Some(4321) }))]
-    #[case::unparsable_fields("dev", Some(TmuxClient { tty: None, pid: None }))]
-    #[case::no_client("missing", None)]
+    #[case::attached("$3", Some(TmuxClient { tty: Some("/dev/ttys010".into()), pid: Some(4321) }))]
+    #[case::unparsable_fields("$1", Some(TmuxClient { tty: None, pid: None }))]
+    #[case::no_client("$33", None)]
     fn finds_the_client_of_a_session(#[case] session: &str, #[case] expected: Option<TmuxClient>) {
-        let clients = "/dev/ttys010\t4321\twork\n??\tbadpid\tdev\n";
+        let clients = "/dev/ttys010\t4321\t$3\n??\tbadpid\t$1\n";
         assert_eq!(parse_tmux_client_match(clients, session), expected);
     }
 
@@ -336,7 +343,7 @@ mod tests {
             )
             .on_prefix(
                 &["tmux", "list-clients"],
-                CommandOutput::ok("/dev/ttys020\t777\tmain\n"),
+                CommandOutput::ok("/dev/ttys020\t777\t$0\n"),
             );
         let focus = Tmux.focus_pane(&fake.env(), "/dev/ttys005").unwrap();
         assert_eq!(
@@ -350,12 +357,39 @@ mod tests {
         assert_eq!(
             fake.argvs()[1..],
             [
-                vec!["tmux", "select-window", "-t", "main:0"],
+                vec!["tmux", "select-window", "-t", "$0:@0"],
                 vec!["tmux", "select-pane", "-t", "%1"],
-                vec!["tmux", "switch-client", "-t", "main"],
+                vec!["tmux", "switch-client", "-t", "$0"],
                 vec!["tmux", "list-clients", "-F", LIST_CLIENTS_FORMAT],
             ]
         );
+    }
+
+    /// tmux would take the first name for the id of the second session, and `100%` for a pane.
+    #[rstest]
+    #[case::like_an_id("$1")]
+    #[case::like_a_pane("100%")]
+    #[case::start_of_another("work")]
+    fn a_name_is_never_a_target(#[case] name: &str) {
+        let panes =
+            format!("/dev/ttys001\t{name}\t0\t%7\t$4\t@9\n/dev/ttys002\twork-2\t0\t%2\t$1\t@1\n");
+        let fake = FakeRunner::new()
+            .on_program("tmux", CommandOutput::ok(""))
+            .on_prefix(&["tmux", "list-panes"], CommandOutput::ok(panes))
+            .on_prefix(
+                &["tmux", "list-clients"],
+                CommandOutput::ok("/dev/ttys030\t1\t$1\n/dev/ttys040\t4\t$4\n"),
+            );
+        let focus = Tmux.focus_pane(&fake.env(), "/dev/ttys001").unwrap();
+        assert_eq!(focus.description, format!("tmux {name}:0"));
+        assert_eq!(focus.client_pid, Some(4));
+        let targets: Vec<String> = fake
+            .argvs()
+            .into_iter()
+            .filter(|argv| argv.get(2).is_some_and(|arg| arg == "-t"))
+            .map(|argv| argv[3].clone())
+            .collect();
+        assert_eq!(targets, ["$4:@9", "%7", "$4"]);
     }
 
     #[test]

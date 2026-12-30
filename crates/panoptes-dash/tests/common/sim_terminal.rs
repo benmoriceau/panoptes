@@ -86,7 +86,7 @@ impl SimTerminal {
                  for f in \"$SIM_STATE/panes/\"*; do\n\
                    [ -e \"$f\" ] || continue\n\
                    p=$(basename \"$f\")\n\
-                   printf '/dev/ttys%s\\t0\\t%s\\t%%%s\\t$0\\n' \"$p\" \"$idx\" \"$p\"\n\
+                   printf '/dev/ttys%s\\t0\\t%s\\t%%%s\\t$0\\t@%s\\n' \"$p\" \"$idx\" \"$p\" \"$idx\"\n\
                    idx=$((idx + 1))\n\
                  done\n\
                  ;;\n\
