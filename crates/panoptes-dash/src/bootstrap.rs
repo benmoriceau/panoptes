@@ -131,7 +131,11 @@ async fn start_plugins(
             Err(err @ PluginHostError::AgentIdTaken { .. }) => {
                 warnings.push(format!("plugin `{source}` ignored: {err}"));
             }
-            Err(err) => warnings.push(format!("plugin `{source}` failed to start: {err:#}")),
+            Err(err) => {
+                // `anyhow` prints the causes too: the error itself only says which step failed.
+                let err = anyhow::Error::new(err);
+                warnings.push(format!("plugin `{source}` failed to start: {err:#}"));
+            }
         }
     }
     warnings
@@ -404,6 +408,7 @@ done
             warnings[0].starts_with(&format!("plugin `{}` failed to start: ", missing.display())),
             "{warnings:?}"
         );
+        assert!(warnings[0].contains("No such file"), "{warnings:?}");
     }
 
     #[tokio::test]
