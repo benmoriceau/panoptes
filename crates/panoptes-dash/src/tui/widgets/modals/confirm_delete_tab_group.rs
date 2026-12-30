@@ -96,6 +96,7 @@ mod tests {
         let state = ConfirmDeleteTabGroupState {
             name: "Frontend".into(),
             tile_count,
+            picker: None,
         };
         let modal = ConfirmDeleteTabGroupModal {
             state: &state,
@@ -113,6 +114,7 @@ mod tests {
         let state = ConfirmDeleteTabGroupState {
             name: "Frontend".into(),
             tile_count: 1,
+            picker: None,
         };
         let modal = ConfirmDeleteTabGroupModal {
             state: &state,

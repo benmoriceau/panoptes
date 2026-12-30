@@ -67,12 +67,14 @@ pub enum Action {
     NewTabGroupForTarget,
     /// From the picker: assign its tile to a tab group, or unassign it (`None`).
     AssignTabGroup(Option<String>),
-    /// From the picker: delete a tab group.
-    DeleteTabGroup(String),
+    /// From the picker: ask to delete one of the listed tab groups.
+    RequestDeleteListedTabGroup(String),
     /// From the dashboard: ask to delete the active tab group.
     RequestDeleteTabGroup,
-    /// Confirm deleting the active tab group.
+    /// Delete the tab group of the confirmation dialog, then return to where it was asked.
     ConfirmDeleteTabGroup,
+    /// Keep the tab group of the confirmation dialog, and return to where it was asked.
+    CancelDeleteTabGroup,
     /// Show or hide tool calls in the detail view.
     ToggleTools,
     /// Open the composer of the detail view.

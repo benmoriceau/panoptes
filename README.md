@@ -257,7 +257,7 @@ On the dashboard:
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `N` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
-| `g` | Assign the selected tile to a group: `Enter` or `1`-`9` assigns, `0` / `u` unassigns, `N` creates a group and assigns the tile to it, `D` deletes the highlighted group |
+| `g` | Assign the selected tile to a group: `Enter` or `1`-`9` assigns, `0` / `u` unassigns, `N` creates a group and assigns the tile to it, `D` deletes the highlighted group (asks for confirmation) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |
 | `n` / `+` | Open the "Start New Session" dialog (sessions started from a group tab are automatically attached to that group): `←/→` or `1`-`9` chooses the agent, `Tab`/`↓`/`↑` moves between Agent, Folder and the optional Prompt, `Enter` starts, `Esc` cancels |
 | `i` / `m` | Open the conversation window and write a message to the selected session |

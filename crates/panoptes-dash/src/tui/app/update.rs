@@ -82,9 +82,12 @@ impl App {
                 }
             }
             Action::AssignTabGroup(group) => return self.assign_tab_group(group.as_deref()),
-            Action::DeleteTabGroup(name) => return self.delete_tab_group(&name),
+            Action::RequestDeleteListedTabGroup(name) => self.request_delete_listed_tab_group(name),
             Action::RequestDeleteTabGroup => self.request_delete_tab_group(),
             Action::ConfirmDeleteTabGroup => return self.confirm_delete_tab_group(),
+            Action::CancelDeleteTabGroup => {
+                self.leave_delete_confirmation();
+            }
             Action::ToggleTools => self.view.show_tools = !self.view.show_tools,
             Action::OpenComposer => self.open_composer(),
             Action::CloseComposer => {
@@ -566,47 +569,26 @@ impl App {
         vec![self.save_tab_groups()]
     }
 
-    /// Deletes a tab group from the picker, which stays open.
-    fn delete_tab_group(&mut self, name: &str) -> Vec<Effect> {
-        match self.tab_groups.delete_group(name) {
-            Ok(unassigned) => {
-                self.pending_attachments.remove_group(name);
-                self.ensure_valid_active_tab();
-                self.sync_selection();
-                let options = self.tab_groups.groups().to_vec();
-                if let Modal::AssignTabGroup(picker) = &mut self.modal {
-                    picker.set_options(options);
-                }
-                let text = if unassigned == 0 {
-                    format!("Deleted group '{name}'")
-                } else {
-                    format!("Deleted group '{name}' ({unassigned} unassigned)")
-                };
-                self.inform(text, NOTICE_MS);
-                self.group_summaries.remove_in_memory(name);
-                let mut effects = vec![self.save_tab_groups()];
-                if let Some(dir) = self.group_summaries.persist_dir() {
-                    effects.push(Effect::DeleteGroupSummary {
-                        dir: dir.to_path_buf(),
-                        group: name.to_string(),
-                    });
-                }
-                effects
-            }
-            Err(err) => {
-                self.warn(format!("Delete group failed: {err}"), NOTICE_MS);
-                Vec::new()
+    /// Asks to delete a tab group listed by the picker, which comes back afterwards.
+    fn request_delete_listed_tab_group(&mut self, name: String) {
+        if let Modal::AssignTabGroup(picker) = &self.modal {
+            let picker = picker.clone();
+            self.confirm_deleting(name, Some(picker));
+        }
+    }
+
+    /// Asks to delete the active tab group, or explains why the active tab cannot be deleted.
+    fn request_delete_tab_group(&mut self) {
+        match &self.active_tab {
+            ActiveTab::TabGroup(name) => self.confirm_deleting(name.clone(), None),
+            ActiveTab::All | ActiveTab::Ungrouped => {
+                self.warn("Switch to a group tab to delete it", NOTICE_SHORT_MS);
             }
         }
     }
 
-    /// Opens the delete confirmation dialog for the active tab group, or explains why the
-    /// active tab cannot be deleted.
-    fn request_delete_tab_group(&mut self) {
-        let ActiveTab::TabGroup(name) = &self.active_tab else {
-            self.warn("Switch to a group tab to delete it", NOTICE_SHORT_MS);
-            return;
-        };
+    /// Opens the delete confirmation dialog for the tab group `name`.
+    fn confirm_deleting(&mut self, name: String, picker: Option<AssignTabGroupState>) {
         let tile_count = self
             .state
             .sessions
@@ -616,23 +598,38 @@ impl App {
             })
             .count();
         self.modal = Modal::ConfirmDeleteTabGroup(ConfirmDeleteTabGroupState {
-            name: name.clone(),
+            name,
             tile_count,
+            picker,
         });
     }
 
-    /// Deletes the tab group confirmed in the dialog, moves its tiles to `Ungrouped`, and
-    /// switches to the `Ungrouped` tab.
+    /// Closes the delete confirmation, showing the picker it was asked from again, and returns
+    /// the name of its tab group.
+    fn leave_delete_confirmation(&mut self) -> Option<String> {
+        let Modal::ConfirmDeleteTabGroup(confirm) = &mut self.modal else {
+            return None;
+        };
+        let name = std::mem::take(&mut confirm.name);
+        let picker = confirm.picker.take();
+        self.modal = picker.map_or(Modal::None, Modal::AssignTabGroup);
+        Some(name)
+    }
+
+    /// Deletes the tab group confirmed in the dialog, which moves its tiles (and the dashboard,
+    /// if it shows that group) to `Ungrouped`.
     fn confirm_delete_tab_group(&mut self) -> Vec<Effect> {
-        let Modal::ConfirmDeleteTabGroup(confirm) = &self.modal else {
+        let Some(name) = self.leave_delete_confirmation() else {
             return Vec::new();
         };
-        let name = confirm.name.clone();
-        self.modal = Modal::None;
         match self.tab_groups.delete_group(&name) {
             Ok(unassigned) => {
                 self.pending_attachments.remove_group(&name);
-                self.set_active_tab(ActiveTab::Ungrouped);
+                self.ensure_valid_active_tab();
+                self.sync_selection();
+                if let Modal::AssignTabGroup(picker) = &mut self.modal {
+                    picker.set_options(self.tab_groups.groups().to_vec());
+                }
                 let text = if unassigned == 0 {
                     format!("Deleted group '{name}'")
                 } else {

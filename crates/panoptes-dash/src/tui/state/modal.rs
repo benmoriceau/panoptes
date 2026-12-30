@@ -248,6 +248,8 @@ pub struct ConfirmDeleteTabGroupState {
     pub name: String,
     /// Number of currently loaded sessions assigned to this tab group.
     pub tile_count: usize,
+    /// The picker the question was asked from: it is shown again afterwards.
+    pub picker: Option<AssignTabGroupState>,
 }
 
 /// Scope of a restart or model-selection action.

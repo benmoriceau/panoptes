@@ -6,8 +6,8 @@ use crate::tui::state::AssignTabGroupState;
 use crossterm::event::KeyEvent;
 
 impl AssignTabGroupState {
-    /// Moves the highlight locally; asks the app to assign, unassign, delete a tab group,
-    /// create one, or close the picker.
+    /// Moves the highlight locally; asks the app to assign, unassign, create a tab group,
+    /// ask about deleting one, or close the picker.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
         let rows = self.row_count();
         self.selected_idx = self.selected_idx.min(rows - 1);
@@ -29,7 +29,7 @@ impl AssignTabGroupState {
                 .map(|name| Action::AssignTabGroup(Some(name.clone()))),
             AssignCommand::DeleteTabGroup => self
                 .highlighted_group()
-                .map(|name| Action::DeleteTabGroup(name.to_string())),
+                .map(|name| Action::RequestDeleteListedTabGroup(name.to_string())),
             AssignCommand::Apply => Some(match self.selected_idx {
                 0 => Action::AssignTabGroup(None),
                 _ => match self.highlighted_group() {
@@ -84,7 +84,11 @@ mod tests {
     #[case::u_unassigns(1, KeyCode::Char('u'), Some(Action::AssignTabGroup(None)))]
     #[case::upper_n_creates(1, KeyCode::Char('N'), Some(Action::NewTabGroupForTarget))]
     #[case::lowercase_n_does_not_create(1, KeyCode::Char('n'), None)]
-    #[case::delete(1, KeyCode::Char('D'), Some(Action::DeleteTabGroup("Core".into())))]
+    #[case::delete(
+        1,
+        KeyCode::Char('D'),
+        Some(Action::RequestDeleteListedTabGroup("Core".into()))
+    )]
     #[case::lowercase_d_does_not_delete(1, KeyCode::Char('d'), None)]
     #[case::delete_on_no_group_row(0, KeyCode::Char('D'), None)]
     #[case::delete_on_create_row(3, KeyCode::Delete, None)]

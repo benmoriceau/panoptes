@@ -547,8 +547,9 @@ fn assign_and_unassign_save_the_tab_groups() {
     assert_eq!(notice_text(&app), "Removed snake-c9 from group");
 }
 
-#[test]
-fn deleting_a_tab_group_from_the_picker_keeps_it_open() {
+/// An app with the groups `Core` and `Ops`, on the `Core` tab, whose only tile (the working
+/// session) has the group picker open with `Core` highlighted.
+fn app_with_picker_on_core() -> App {
     let mut store = TabGroupStore::new_in_memory();
     store.create_group("Core").unwrap();
     store.create_group("Ops").unwrap();
@@ -558,14 +559,50 @@ fn deleting_a_tab_group_from_the_picker_keeps_it_open() {
     let mut app = app_with_groups(store);
     app.set_active_tab(ActiveTab::TabGroup("Core".into()));
     press(&mut app, key(KeyCode::Char('g')));
-    let effects = press(&mut app, key(KeyCode::Char('D')));
+    app
+}
+
+#[test]
+fn deleting_a_tab_group_from_the_picker_asks_first_and_returns_to_it() {
+    let mut app = app_with_picker_on_core();
+    assert!(press(&mut app, key(KeyCode::Char('D'))).is_empty());
+    assert!(app.tab_groups.contains_group("Core"), "deleted unasked");
+    assert!(matches!(
+        &app.modal,
+        Modal::ConfirmDeleteTabGroup(state) if state.name == "Core" && state.tile_count == 1
+    ));
+
+    let effects = press(&mut app, key(KeyCode::Char('y')));
     assert!(matches!(&effects[..], [Effect::SaveTabGroups(store)] if store.groups() == ["Ops"]));
-    assert_eq!(notice_text(&app), "Deleted group 'Core' (1 unassigned)");
+    assert_eq!(
+        notice_text(&app),
+        "Deleted group 'Core' (1 moved to Ungrouped)"
+    );
     assert_eq!(app.active_tab, ActiveTab::Ungrouped);
     let Modal::AssignTabGroup(picker) = &app.modal else {
         panic!("picker closed");
     };
     assert_eq!(picker.options, ["Ops"]);
+    assert_eq!(picker.target.session_id, WORKING_ID);
+}
+
+#[test]
+fn cancelling_a_delete_from_the_picker_returns_to_the_same_row() {
+    for cancel in [KeyCode::Char('n'), KeyCode::Esc, KeyCode::Char('q')] {
+        let mut app = app_with_picker_on_core();
+        let Modal::AssignTabGroup(before) = app.modal.clone() else {
+            panic!("no picker");
+        };
+        press(&mut app, key(KeyCode::Char('D')));
+        assert!(matches!(app.modal, Modal::ConfirmDeleteTabGroup(_)));
+        assert!(press(&mut app, key(cancel)).is_empty());
+        assert!(
+            matches!(&app.modal, Modal::AssignTabGroup(picker) if *picker == before),
+            "after {cancel:?}"
+        );
+        assert!(app.tab_groups.contains_group("Core"));
+        assert_eq!(app.active_tab, ActiveTab::TabGroup("Core".into()));
+    }
 }
 
 #[test]
