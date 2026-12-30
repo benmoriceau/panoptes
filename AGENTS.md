@@ -88,11 +88,11 @@ the top of every module, which says what that module owns.
 | Account quota checks, and how long their figures are kept | `crates/panoptes-dash-core/src/engine/quotas.rs`; the lookups are `crates/panoptes-dash-providers/src/*/quota.rs` |
 | Stripping terminal control codes and disguising invisible characters from displayed text | `crates/panoptes-dash-core/src/display_text.rs`, applied to each field in `engine/display.rs` |
 | Communication links and clusters | `crates/panoptes-dash-core/src/engine/{links,clustering}.rs` |
-| Message routing, session launch, resuming closed sessions, and their trust policy | `crates/panoptes-dash-core/src/engine/{send,start,resume,conversation}.rs` |
+| Message routing, session launch, resume and restart, model and title changes, and their trust policy | `crates/panoptes-dash-core/src/engine/{send,start,resume,restart,model,title,conversation}.rs` |
 | Shared provider primitives (JSONL reader, text helpers, PID liveness, blocking pool) | `crates/panoptes-dash-core/src/provider_support/*` |
 | Built-in agent providers | `crates/panoptes-dash-providers/src/*`, registered in `panoptes_dash_providers::register_builtin_providers` |
 | A new built-in agent | a new module under `crates/panoptes-dash-providers/src/` (playbook: `docs/recipes/new-protocol-implementation.md`) |
-| Hosting third-party plugins | `crates/panoptes-dash-core/src/plugin_host/{mod,rpc,process,discovery,push_gate}.rs` |
+| Hosting third-party plugins, and restarting those that stop | `crates/panoptes-dash-core/src/plugin_host/{mod,supervisor,process,rpc,lines,discovery,push_gate}.rs` |
 | Focusing, typing into, or launching sessions in terminals | `crates/panoptes-dash-core/src/terminal/` (`focus.rs`, `deliver.rs`, `launch.rs`, `shell_line.rs`, `backends/<terminal>.rs`) |
 | Typed errors | `crates/panoptes-dash-core/src/error.rs`, `terminal/error.rs`, `plugin_host/error.rs` |
 | Flags and subcommands | `crates/panoptes-dash/src/cli.rs`, then `commands/<command>.rs` |
@@ -139,7 +139,9 @@ Vocabulary:
 - Terminal code runs every external command through `terminal::CommandRunner`, which enforces a
   timeout and can be faked in tests; never `std::process::Command` directly. Untrusted values are
   passed as argv, never spliced into a shell or AppleScript string (`backends/osascript.rs`).
-  Plugins are spawned without `sh -c`.
+- Plugins are started directly, without a shell. The one exception is a `--plugin` value that
+  contains whitespace and names no existing file: it is a command line typed by the user, and runs
+  with `sh -c` (`plugin_host/process.rs`).
 - Text shown in a terminal is measured in display columns with `text.rs`, never with `len()` or
   `chars().count()`, so emoji and CJK text don't overflow.
 - New dependencies go in `[workspace.dependencies]` and are referenced with
@@ -241,8 +243,9 @@ against a temporary directory, never the real home directory.
 
 - Flags, subcommands, `--json` output and exit codes are a user-facing contract, documented in
   the README and in the `panoptes` agent skill. Change them deliberately and update both.
-- stdout carries command output only. Logs go to stderr. `send`, `start` and `resume` exit
-  non-zero when delivery, launch or resume fails.
+- stdout carries command output only. Logs go to stderr. `send`, `start`, `resume`, `restart` and
+  `model` exit non-zero when what they were asked to do fails, with `--all` also when it fails for
+  only some of the sessions.
 - Each command renders through `impl Write`, so tests can render it into a buffer.
 
 ## Testing

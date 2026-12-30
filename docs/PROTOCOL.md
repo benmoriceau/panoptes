@@ -2,7 +2,7 @@
 
 This specification defines the wire contract between `panoptes` and external integrations (`panoptes-dash-protocol`, `PROTOCOL_VERSION = "0.1.0"`).
 
-The one transport is the **stdio JSON-RPC 2.0 plugin protocol**: `panoptes` spawns an external executable and exchanges newline-delimited JSON-RPC 2.0 messages over `stdin`/`stdout`. The same canonical data model is what the CLI prints with `--json` (`list`, `show`, `send`, `start`, `resume`). `panoptes` runs no network server.
+The one transport is the **stdio JSON-RPC 2.0 plugin protocol**: `panoptes` spawns an external executable and exchanges newline-delimited JSON-RPC 2.0 messages over `stdin`/`stdout`. The same canonical data model is what the CLI prints with `--json` (`list`, `show`, `send`, `start`, `resume`, and `restart`, `model` and `title set` for a single session). `panoptes` runs no network server.
 
 For internal system architecture and how components communicate inside `panoptes`, see [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
@@ -37,6 +37,8 @@ Identifies an agent provider (returned by `agent.handshake`, and listed in `Dash
 | `supports_send_message` | `bool` | Optional (`false`) | Provider implements `agent.send_message`. Core never sends messages to a provider that leaves this `false`. |
 | `supports_start_session` | `bool` | Optional (`false`) | Provider implements `agent.start_session`. Dashboard only offers providers with this flag in the "Start New Session" picker (`n`). |
 | `supports_resume_session` | `bool` | Optional (`false`) | Provider implements `agent.resume_session`. Dashboard only resumes closed sessions of providers with this flag (`s` on a closed tile, `panoptes resume`). |
+| `supports_restart_session` | `bool` | Optional (`false`) | Provider implements `agent.restart_session`. Core never restarts sessions of a provider that leaves this `false`. |
+| `supports_model_selection` | `bool` | Optional (`false`) | Provider implements `agent.set_model`, and optionally `agent.list_models`. |
 | `supports_set_title` | `bool` | Optional (`false`) | Provider implements `agent.set_title` to update a session's concise functional title (max 5 words). |
 
 ### 2.2 `SessionStatus`
@@ -200,12 +202,14 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
 ```json
 {
   "cwd": "/path/to/repo",
-  "prompt": "Add unit tests for the new endpoint"
+  "prompt": "Add unit tests for the new endpoint",
+  "model": "opus"
 }
 ```
 
   - `cwd` (`string?`, optional, omitted when `null`): working directory for the new session. Must not contain control characters; blank strings normalize to `null` (provider default).
   - `prompt` (`string?`, optional, omitted when `null`): initial prompt to pass when starting the session. Blank strings normalize to `null`; non-empty prompts are sanitized with the same rules as `agent.send_message` (max `16_000` chars).
+  - `model` (`string?`, optional, omitted when `null`): model identifier or alias to launch the session with. Never blank, at most 128 bytes, without whitespace, control or invisible characters, and never starting with `-`. The same holds for every `model` below.
 
 - **`StartSessionResult`**:
 
@@ -225,7 +229,7 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
 
 Used by `agent.resume_session` and `panoptes resume` (`--json` prints the result).
 
-- **`ResumeSessionParams`**: `{ "session_id": string }` (required): the closed session to reopen.
+- **`ResumeSessionParams`**: `{ "session_id": string, "model"?: string }`: the closed session to reopen, and optionally the model to reopen it with.
 - **`ResumeSessionResult`**:
 
 ```json
@@ -237,6 +241,13 @@ Used by `agent.resume_session` and `panoptes resume` (`--json` prints the result
 
   - `ok` (`bool`): whether the session was reopened.
   - `launch` (`string?`, omitted when `null`): human-readable launch description (or failure reason when `ok` is `false`).
+
+### 2.11 Restart, Model, and Title Types
+
+- **`RestartSessionParams`** (`agent.restart_session`): `{ "session_id": string, "model"?: string }`. **`RestartSessionResult`**, printed by `panoptes restart <session> --json`: `{ "ok": bool, "launch"?: string }`, as in `ResumeSessionResult`.
+- **`ListModelsResult`** (`agent.list_models`): `{ "models": ModelOption[] }` in display order, where `ModelOption` is `{ "id": string, "display_name"?: string }`. `panoptes model --list <agent_id> --json` prints the array.
+- **`SetModelParams`** (`agent.set_model`): `{ "session_id": string, "model": string }`. **`SetModelResult`**, printed by `panoptes model <session> --set <model> --json`: `{ "ok": bool, "detail"?: string }`, where `detail` says how the model was changed, or why not when `ok` is `false`.
+- **`SetTitleParams`** (`agent.set_title`): `{ "session_id": string, "title": string }`. **`SetTitleResult`**, printed by `panoptes title set --json`: `{ "ok": bool, "detail"?: string }`. See [Section 2.3.1](#231-session-title-resolution).
 
 ---
 
@@ -323,10 +334,14 @@ sequenceDiagram
         Plug-->>Core: "{conversation: ...}"
         Core->>Plug: "agent.send_message {session_id, message} (3s timeout)"
         Plug-->>Core: "{ok: true, delivery: ...}"
-        Core->>Plug: "agent.start_session {cwd?, prompt?} (5s timeout)"
+        Core->>Plug: "agent.start_session {cwd?, prompt?, model?} (5s timeout)"
         Plug-->>Core: "{ok: true, session_id?: ..., launch?: ...}"
-        Core->>Plug: "agent.resume_session {session_id} (5s timeout)"
+        Core->>Plug: "agent.resume_session {session_id, model?} (5s timeout)"
         Plug-->>Core: "{ok: true, launch?: ...}"
+        Core->>Plug: "agent.restart_session {session_id, model?} (5s timeout)"
+        Plug-->>Core: "{ok: true, launch?: ...}"
+        Core->>Plug: "agent.set_model {session_id, model} (3s timeout)"
+        Plug-->>Core: "{ok: true, detail?: ...}"
     end
 
     Core->>Plug: "agent.shutdown (250ms timeout)"
@@ -344,6 +359,10 @@ sequenceDiagram
 | `agent.send_message` | `3 s` | Only invoked if `supports_send_message` is `true` and the session is verified in the plugin's own poll. |
 | `agent.start_session` | `5 s` | Only invoked if `supports_start_session` is `true`. |
 | `agent.resume_session` | `5 s` | Only invoked if `supports_resume_session` is `true`, for a closed session from the plugin's own poll. |
+| `agent.restart_session` | `5 s` | Only invoked if `supports_restart_session` is `true`, for a session from the plugin's own poll. |
+| `agent.list_models` | `1500 ms` | On-demand, for the dashboard's model lists and `model --list`. |
+| `agent.set_model` | `3 s` | Only invoked if `supports_model_selection` is `true`, for an open session from the plugin's own poll. |
+| `agent.set_title` | `3 s` | Only invoked if `supports_set_title` is `true`, for a session from the plugin's own poll. |
 | `agent.shutdown` | `250 ms` RPC + `250 ms` exit wait | The core closes the plugin's `stdin` after the RPC. Process is killed (`SIGKILL`) if it does not exit in time; `kill_on_drop(true)` also cleans up on drop. |
 
 The dashboard waits up to `850 ms` per refresh for `agent.list_sessions` and `agent.list_links` together. An answer that needs longer (but stays within the timeouts above) is used when it arrives.
@@ -361,8 +380,12 @@ All method string constants live in `panoptes_dash_protocol::methods`.
 | `agent.list_links` | `supports_poll` | None | `{"links": SessionLink[]}` | Treated as no links (`[]`). |
 | `agent.get_conversation` | `supports_poll` | Required `{"session_id": string}` | `{"conversation": SessionConversation}` | Treated as empty transcript. |
 | `agent.send_message` | `supports_send_message` | Required `{"session_id": string, "message": string, "from"?: SessionEndpoint}` | `SendMessageResult` | Mapped to `SendError::Unsupported`. |
-| `agent.start_session` | `supports_start_session` | Optional `{"cwd"?: string, "prompt"?: string}` | `StartSessionResult` | Mapped to `StartSessionError::Unsupported`. |
-| `agent.resume_session` | `supports_resume_session` | Required `{"session_id": string}` | `ResumeSessionResult` | Mapped to `ResumeSessionError::Unsupported`. |
+| `agent.start_session` | `supports_start_session` | Optional `{"cwd"?: string, "prompt"?: string, "model"?: string}` | `StartSessionResult` | Mapped to `StartSessionError::Unsupported`. |
+| `agent.resume_session` | `supports_resume_session` | Required `{"session_id": string, "model"?: string}` | `ResumeSessionResult` | Mapped to `ResumeSessionError::Unsupported`. |
+| `agent.restart_session` | `supports_restart_session` | Required `{"session_id": string, "model"?: string}` | `RestartSessionResult` | Mapped to `RestartSessionError::Unsupported`. |
+| `agent.list_models` | Never: also called without `supports_model_selection` | None | `{"models": ModelOption[]}` | Treated as no models (`[]`). |
+| `agent.set_model` | `supports_model_selection` | Required `{"session_id": string, "model": string}` | `SetModelResult` | Mapped to `SetModelError::Unsupported`. |
+| `agent.set_title` | `supports_set_title` | Required `{"session_id": string, "title": string}` | `SetTitleResult` | Mapped to `SetTitleError::Unsupported`. |
 | `agent.shutdown` | Always called | None | `{"ok": true}` | Ignored; host still closes `stdin`, waits `250 ms`, then kills process. |
 
 Behavioral rules:
@@ -382,6 +405,10 @@ Behavioral rules:
   - Only called when the plugin's manifest sets `supports_resume_session: true`, and only for a session that this plugin's own poll reported and that is `"close"` there (never for pushed-only sessions, and never for open ones: those are switched to instead).
   - The plugin should check again that the session can still be resumed (it may have been reopened or deleted since the last poll), then reopen it, typically by running the agent CLI's resume command in a new terminal. Refuse with a JSON-RPC error to explain why it cannot be resumed.
   - Returning `{"ok": false, "launch": "..."}` or any error other than `-32601` is reported as a resume failure (`ResumeSessionError::Launch`).
+- **Restarts and model changes (`agent.restart_session`, `agent.set_model`)**:
+  - Only called for sessions reported by this plugin's own poll (never for pushed-only sessions), and never while the session is `"waiting for input"`. `agent.set_model` is only called for open sessions.
+  - Before it stops a session, the plugin should check everything that could keep it from being reopened.
+  - Returning `ok: false` or any error other than `-32601` is reported as a failure (`RestartSessionError::Launch`, `SetModelError::Failed`).
 
 ### 3.5 Plugin → Core Push Notifications
 
@@ -405,7 +432,7 @@ What is dropped is logged, as a warning the first time and then each time the nu
 
 A plugin may push before it has answered `agent.handshake`. The core holds up to 8 MiB of such notifications, then checks and applies them in order once it has accepted the manifest. Those beyond 8 MiB are dropped.
 
-Any notification targeting a session the user dismissed (`d` in the TUI) is ignored for the rest of the run.
+Any notification targeting a session the user dismissed (`x` in the TUI) is ignored for the rest of the run.
 
 **Pushed data is kept within limits.** Beyond them the engine drops what it can best do without:
 
@@ -450,7 +477,7 @@ For a complete, step-by-step implementation playbook covering discovery, protoco
 
 #### Rust SDK (`panoptes_dash_protocol::sdk`)
 
-1. Implement `PluginHandler` — only `manifest` and `list_sessions` are required; `list_links`, `get_conversation`, `send_message`, `start_session`, `resume_session`, and `on_shutdown` have default implementations.
+1. Implement `PluginHandler` — only `manifest` and `list_sessions` are required; every other method, one per request in [Section 3.4](#34-core--plugin-request-reference) plus `on_shutdown`, has a default implementation.
 2. Start the stdio loop with `panoptes_dash_protocol::sdk::run_stdio_plugin(handler)`.
 3. For background pushes, obtain a `NotificationEmitter` via `stdout_emitter()` (shares the same `Mutex` writer lock as replies, so lines never interleave).
 4. Unit-test handlers with `sdk::handle_request(&mut handler, request)` or `sdk::run_plugin(handler, reader, &emitter)`.
