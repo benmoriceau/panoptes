@@ -21,6 +21,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// Tells the service who is asking.
+const USER_AGENT: &str = concat!("panoptes/", env!("CARGO_PKG_VERSION"));
 /// Names the usage request in errors.
 const USAGE_COMMAND: &str = "the curl usage request";
 const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
@@ -84,7 +86,7 @@ pub(super) fn poll_quota(
     let curl_config = format!(
         "header = \"Authorization: Bearer {token}\"\n\
          header = \"anthropic-beta: oauth-2025-04-20\"\n\
-         header = \"User-Agent: claude-code/2.0\"\n"
+         header = \"User-Agent: {USER_AGENT}\"\n"
     );
     let spec = CommandSpec::new("curl")
         // `-q` (ignore ~/.curlrc) only works as the first argument.
@@ -281,6 +283,20 @@ mod tests {
         assert!(!runs[0].args.iter().any(|a| a.contains("sk-test-token")));
         let stdin = String::from_utf8(runs[0].stdin.clone().unwrap()).unwrap();
         assert!(stdin.contains("Authorization: Bearer sk-test-token"));
+    }
+
+    #[test]
+    fn the_request_says_that_it_comes_from_panoptes() {
+        let runner = FakeRunner::new().on_program("curl", CommandOutput::ok(SAMPLE_USAGE_JSON));
+        poll_quota(logged_in().path(), &runner, 1_000, true).unwrap();
+
+        let stdin = String::from_utf8(runner.runs()[0].stdin.clone().unwrap()).unwrap();
+        let agents: Vec<&str> = stdin.lines().filter(|l| l.contains("User-Agent")).collect();
+        let expected = format!(
+            "header = \"User-Agent: panoptes/{}\"",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(agents, [expected]);
     }
 
     #[test]

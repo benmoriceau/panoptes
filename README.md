@@ -390,8 +390,9 @@ To show your remaining quotas in the footer, the dashboard does this when it ope
   `~/.claude/.credentials.json` (or the directory set with `--provider-dir claude-code=DIR`). On
   macOS, if it can't read that file, it reads the `Claude Code-credentials` Keychain item
   instead. It then has `curl` request `https://api.anthropic.com/api/oauth/usage` with that
-  token. The token is passed to `curl` over stdin, so it never shows up in the process list, and
-  it is never logged or saved. Without a token, or with an expired one, no request is made.
+  token, naming itself `panoptes/<version>`. The token is passed to `curl` over stdin, so it
+  never shows up in the process list, and it is never logged or saved. Without a token, or with
+  an expired one, no request is made.
 - **Antigravity**: it runs `agy usage --json`, which may contact Antigravity's own service.
 
 When a check fails (for example while you are offline), the footer keeps the last figures and
