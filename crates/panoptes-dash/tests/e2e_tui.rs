@@ -794,5 +794,5 @@ fn a_signal_while_an_action_is_finished_exits_at_once() {
 
     assert_eq!(status.code(), Some(130), "{status}");
     let log = dashboard_log(&rig);
-    assert!(!log.contains("SessionRestarted"), "it waited:\n{log}");
+    assert!(log.contains("exiting without waiting"), "{log}");
 }

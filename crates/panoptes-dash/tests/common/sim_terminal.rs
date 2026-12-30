@@ -47,7 +47,8 @@ impl SimTerminal {
         let state_q = sh_quote(state_dir.to_str().expect("fixture paths are UTF-8"));
         let log_q = sh_quote(tmux_log.to_str().expect("fixture paths are UTF-8"));
 
-        // Fake `ps`: handles both `ps -o pid=,ppid=,tty=,comm= -p <pid>` and `ps -o lstart= -p <pid>`.
+        // Fake `ps`: puts every process in a tmux pane of its own (`-o pid=,ppid=,tty=,comm=`), and
+        // tells how long it has really been running (`-o etime=`).
         write_executable(
             &bin_dir.join("ps"),
             "#!/bin/sh\n\
@@ -61,8 +62,8 @@ impl SimTerminal {
                esac\n\
              done\n\
              case \"$mode\" in\n\
-               lstart*)\n\
-                 printf 'Mon Dec  1 12:00:00 2026\\n'\n\
+               etime*)\n\
+                 exec /bin/ps -o etime= -p \"$pid\"\n\
                  ;;\n\
                *)\n\
                  printf '%s 1 /dev/ttys%s /usr/bin/tmux\\n' \"$pid\" \"$pid\"\n\

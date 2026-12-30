@@ -11,7 +11,9 @@
 //!   PID was not reused since the pid file was written (`process_start`);
 //! - closed sessions are resumed with `claude --resume=<id>` in a new terminal tab, in the
 //!   directory the session was filed under, after the checks in `resume` (not running again,
-//!   transcript still on disk).
+//!   transcript still on disk);
+//! - a live session is restarted by stopping its process first, once `stop` has proof that the
+//!   PID is still that process.
 //!
 //! `state` holds the cache and does all blocking work; this module runs it on Tokio's
 //! blocking pool.
@@ -27,6 +29,7 @@ mod resume;
 mod send;
 mod snapshot;
 mod state;
+mod stop;
 mod transcript;
 mod usage;
 

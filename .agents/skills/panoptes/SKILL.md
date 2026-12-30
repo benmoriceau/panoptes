@@ -118,7 +118,7 @@ The provider reopens the session with its agent CLI's own resume command in a ne
 "$BIN" model --all --set <model> [--agent <agent_id>] [--group <group>] [--restart] [--json]
 ```
 
-Everything that can refuse a restart is checked before the live process is stopped, so a session that is waiting for input or cannot be reopened (e.g. it has no conversation on disk yet, its workspace no longer exists, it is a subagent or Antigravity IDE conversation, another process also runs it, or there is no supported terminal to launch in) is refused and left running.
+Everything that can refuse a restart is checked before the live process is stopped, so a session that is waiting for input or cannot be reopened (e.g. it has no conversation on disk yet, its workspace no longer exists, it is a subagent or Antigravity IDE conversation, another process also runs it, or there is no supported terminal to launch in) is refused and left running. So is a session whose process cannot be shown to be its own (`ps` or `lsof` fails, or the PID now belongs to another program): no unidentified process is ever stopped.
 
 ### Persist & Read Control-Plane Group Summaries
 

@@ -292,6 +292,7 @@ CLAUDE_DIR="${{SIM_CLAUDE_DIR:-$HOME/.claude}}"
 SESSIONS_DIR="$CLAUDE_DIR/sessions"
 PROJECTS_DIR="$CLAUDE_DIR/projects"
 PID=$$
+STARTED_AT="$(date +%s)000"
 PID_FILE="$SESSIONS_DIR/$PID.json"
 PANE_FILE="$SIM_STATE/panes/$PID"
 INBOX_DIR="$SIM_STATE/inbox_$PID"
@@ -373,8 +374,8 @@ write_status() {{
     pn_esc=$(json_escape "$SIM_PEER_NAME")
     extra="$extra,\"name\":\"$pn_esc\""
   fi
-  printf '{{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","status":"%s"%s}}\n' \
-    "$PID" "$session_id" "$CWD_ESC" "$st" "$extra" > "$PID_FILE.tmp"
+  printf '{{"pid":%s,"sessionId":"%s","cwd":"%s","startedAt":%s,"kind":"interactive","status":"%s"%s}}\n' \
+    "$PID" "$session_id" "$CWD_ESC" "$STARTED_AT" "$st" "$extra" > "$PID_FILE.tmp"
   mv "$PID_FILE.tmp" "$PID_FILE"
 }}
 
