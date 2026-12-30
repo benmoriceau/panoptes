@@ -73,7 +73,7 @@ impl Widget for DetailModal<'_> {
 
         let transcript = Transcript::of(self.detail);
         let position = if self.detail.follow_tail {
-            ScrollPosition::Live
+            ScrollPosition::End
         } else {
             ScrollPosition::Line {
                 current: self.detail.scroll + 1,

@@ -452,7 +452,7 @@ mod tests {
                 "I built minesweeper.py and verified the tests.",
                 "waiting for your input",
                 "$4.34",
-                "[LIVE]",
+                "[Last line]",
             ],
         );
     }

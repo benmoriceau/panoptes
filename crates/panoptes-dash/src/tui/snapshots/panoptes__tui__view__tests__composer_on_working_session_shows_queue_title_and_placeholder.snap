@@ -6,7 +6,7 @@ expression: rendered
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
   1: ╔ Agent Alpha · Conversation ════════════════════════════════════════════════════════════════════════════════╗
 ─────║⠋ working  │  Group: none  │  ID: e440dcda-14c0-41ef-8f02-e2a601b17da6  │  PID: 75177                       ║─────
-┏ ▶ A║Title: Snake game CLI tool  │  /tmp/snake  │  0 msgs · [LIVE]                                               ║────╮
+┏ ▶ A║Title: Snake game CLI tool  │  /tmp/snake  │  0 msgs · [Last line]                                          ║────╮
 ┃◆ wa║Usage: Ctx: 159.4k/1M (16%) · Tok: 5.08M · $5.46  ·  demo-model-pro                                         ║    │
 ┃Buil║────────────────────────────────────────────────────────────────────────────────────────────────────────────║    │
 ┃    ║Loading conversation…                                                                                       ║    │

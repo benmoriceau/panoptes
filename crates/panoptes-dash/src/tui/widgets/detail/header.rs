@@ -19,8 +19,8 @@ const TITLE_RESERVED: usize = 42;
 /// Position of the transcript viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollPosition {
-    /// Following new messages.
-    Live,
+    /// At the end, following new messages.
+    End,
     /// Scrolled to a fixed line.
     Line {
         /// First visible line, 1-based.
@@ -33,7 +33,9 @@ pub enum ScrollPosition {
 impl ScrollPosition {
     fn tag(self) -> String {
         match self {
-            ScrollPosition::Live => "LIVE".into(),
+            // Where the reader is, in words that do not describe the session: a closed one has a
+            // last line too.
+            ScrollPosition::End => "Last line".into(),
             ScrollPosition::Line { current, total } => format!("Line {current}/{total}"),
         }
     }
@@ -144,7 +146,8 @@ impl Widget for DetailHeader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::test_support::{buffer_text, render_widget, sample_sessions};
+    use crate::tui::test_support::{SessionBuilder, buffer_text, render_widget, sample_sessions};
+    use panoptes_dash_protocol::SessionStatus;
 
     #[test]
     fn renders_metadata_usage_and_peers() {
@@ -160,11 +163,31 @@ mod tests {
             }),
             peers: &peers,
             message_count: 12,
-            position: ScrollPosition::Live,
+            position: ScrollPosition::End,
             spinner_frame: 0,
             theme: &theme,
         };
         insta::assert_snapshot!(buffer_text(&render_widget(header, 120, 5)));
+    }
+
+    #[test]
+    fn the_end_of_a_closed_session_does_not_look_like_a_running_one() {
+        let theme = Theme::default();
+        let session = SessionBuilder::new("done")
+            .status(SessionStatus::Close)
+            .build();
+        let header = DetailHeader {
+            session: &session,
+            group: None,
+            peers: &[],
+            message_count: 3,
+            position: ScrollPosition::End,
+            spinner_frame: 0,
+            theme: &theme,
+        };
+        let out = buffer_text(&render_widget(header, 120, 4));
+        assert!(out.contains("○ close") && !out.to_lowercase().contains("live"));
+        assert!(out.contains("3 msgs · [Last line]"));
     }
 
     #[test]

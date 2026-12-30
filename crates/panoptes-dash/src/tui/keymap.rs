@@ -675,10 +675,10 @@ pub static DETAIL: &[Binding<DetailCommand>] = {
             .hint("Page")
             .show_keys(1),
         Binding::new(&[K::ch('g'), K::key(KeyCode::Home)], C::Top)
-            .hint("Top/Live-End")
+            .hint("Top/End")
             .show_keys(1),
         Binding::new(&[K::ch('G'), K::key(KeyCode::End)], C::Bottom)
-            .hint("Top/Live-End")
+            .hint("Top/End")
             .show_keys(1),
         Binding::new(&[K::ch('t')], C::ToggleTools).toggle_hint("Tools(on)", "Tools(off)"),
         Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
@@ -1438,7 +1438,7 @@ mod tests {
         let detail = render(&hints(DETAIL, Placement::Footer, |_| true));
         assert_eq!(
             detail,
-            "i/m: Message • jk: Scroll • s: Resume • ud: Page • gG: Top/Live-End • t: Tools(on) • \
+            "i/m: Message • jk: Scroll • s: Resume • ud: Page • gG: Top/End • t: Tools(on) • \
              R: Restart • M: Model • ?: Help • Esc: Close"
         );
         let detail = render(&hints(DETAIL, Placement::Footer, |_| false));
