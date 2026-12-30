@@ -12,7 +12,9 @@ use common::sim_claude::{SimClaudeOpts, SimRig};
 use common::sim_plugin;
 use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(8);
+/// Generous, because a loaded machine (or macOS checking each new script on its first launch) can
+/// be slow; a wait returns as soon as its condition holds.
+const WAIT: Duration = Duration::from_secs(20);
 
 fn spawn_tui(rig: &SimRig, extra_args: &[&str]) -> PtySession {
     let log_file = rig.fixture().home().join("panoptes-e2e.log");
@@ -69,7 +71,7 @@ fn tui_startup_renders_simulated_claude_and_plugin_sessions_with_usage_and_cost(
         &rig.fixture().home().join("sim-plugin/state"),
     );
 
-    let mut tui = spawn_tui(&rig, &["--plugin", plugin.to_str().unwrap()]);
+    let mut tui = spawn_tui(&rig, &["--plugin", &sim_plugin::via_sh(&plugin)]);
 
     // Wait for both providers and all 3 sessions (1 Claude + 2 plugin) to load.
     tui.wait_for_predicate("both providers and 3 sessions loaded", WAIT, |screen| {
@@ -155,9 +157,10 @@ fn tui_detail_view_and_compose_message_delivers_to_simulated_claude_and_shows_re
     // Simulated Claude receives via fake `tmux send-keys` and appends the echo reply.
     tui.wait_for_text("echo: hello from tui e2e", WAIT);
 
-    // Close detail view (`Esc`) and quit (`q`).
+    // Close detail view (`Esc`) and quit (`q`). Wait for the grid's own footer in between: the
+    // title is on screen in both views, and `Esc` directly followed by `q` reads as `Alt+q`.
     tui.send_key(Key::Esc);
-    tui.wait_for_text("Compose detail task", WAIT);
+    tui.wait_for_text("q: Quit", WAIT);
     tui.quit_and_wait();
 }
 
@@ -525,9 +528,9 @@ fn tui_displays_live_panoptes_peer_connection_cluster() {
         &rig.fixture().home().join("sim-plugin/agent.sh"),
         &rig.fixture().home().join("sim-plugin/state"),
     );
-    let plugin_str = plugin.to_str().unwrap();
+    let plugin_arg = sim_plugin::via_sh(&plugin);
 
-    let mut tui = spawn_tui(&rig, &["--plugin", plugin_str]);
+    let mut tui = spawn_tui(&rig, &["--plugin", &plugin_arg]);
     tui.wait_for_predicate("both providers and 3 sessions loaded", WAIT, |screen| {
         screen.contains("Total: 3")
             && screen.contains("Claude Code")
@@ -538,7 +541,7 @@ fn tui_displays_live_panoptes_peer_connection_cluster() {
     rig.panoptes_cmd()
         .args([
             "--plugin",
-            plugin_str,
+            &plugin_arg,
             "send",
             "--from",
             &claude_id,
