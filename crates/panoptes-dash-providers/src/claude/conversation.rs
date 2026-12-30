@@ -1,7 +1,7 @@
 //! The conversation shown in a session's detail view, folded from its transcript.
 
 use super::line::{Block, Content, EventKind, RawMessage, ToolUse, TranscriptLine, text_of};
-use crate::panoptes_peers::BodyHash;
+use super::peers::SeenDeliveries;
 use panoptes_dash_core::provider_support::jsonl::LineSink;
 use panoptes_dash_core::provider_support::text::{
     extract_xml_tag, normalize_whitespace, truncate_chars,
@@ -9,9 +9,8 @@ use panoptes_dash_core::provider_support::text::{
 use panoptes_dash_protocol::peer::{
     parse_panoptes_send_command, parse_peer_message, short_endpoint_label,
 };
-use panoptes_dash_protocol::{ConversationMessage, MessageRole, SessionEndpoint};
+use panoptes_dash_protocol::{ConversationMessage, MessageRole};
 use serde_json::Value;
-use std::collections::HashSet;
 
 /// Maximum characters of a tool error shown in the conversation.
 const TOOL_ERROR_CHARS: usize = 160;
@@ -36,8 +35,8 @@ pub(super) struct ConversationState {
     /// Id of the assistant message the last assistant text belongs to; consecutive text
     /// blocks of the same message are merged into one entry.
     last_assistant_msg_id: Option<String>,
-    /// Bodies of panoptes peer deliveries already shown, keyed by sender and body hash.
-    seen_peer_messages: HashSet<(SessionEndpoint, BodyHash)>,
+    /// The panoptes peer deliveries already shown.
+    seen_deliveries: SeenDeliveries,
     pub messages: Vec<ConversationMessage>,
 }
 
@@ -64,7 +63,7 @@ impl LineSink for ConversationState {
         }
         let ts_ms = line.timestamp_ms();
         match line.kind() {
-            EventKind::User => self.apply_user(line.message.as_ref(), ts_ms),
+            EventKind::User => self.apply_user(&line, ts_ms),
             EventKind::Assistant => self.apply_assistant(line.message.as_ref(), ts_ms),
             EventKind::LocalCommand => {
                 if let Some(raw) = text_of(line.content.as_ref()) {
@@ -101,26 +100,29 @@ impl ConversationState {
         });
     }
 
-    /// Shows a panoptes peer delivery envelope in `raw`, once per `(sender, body)`.
-    /// Returns whether `raw` was a panoptes peer delivery (so it is not also shown as user text).
-    fn try_push_peer_delivery(&mut self, raw: &str, ts_ms: Option<u64>) -> bool {
+    /// Shows a panoptes peer delivery envelope in `raw`, the text of `line`, unless `line` is a
+    /// record already shown. Returns whether `raw` was a panoptes peer delivery (so it is not
+    /// also shown as user text).
+    fn try_push_peer_delivery(
+        &mut self,
+        line: &TranscriptLine,
+        raw: &str,
+        ts_ms: Option<u64>,
+    ) -> bool {
         let Some(envelope) = parse_peer_message(raw) else {
             return false;
         };
-        if self
-            .seen_peer_messages
-            .insert((envelope.from.clone(), BodyHash::of(&envelope.body)))
-        {
+        if self.seen_deliveries.is_new(line.record_id(), &envelope) {
             let label = format!("from {}", short_endpoint_label(&envelope.from.session_id));
             self.push(MessageRole::Peer, envelope.body, ts_ms, Some(label));
         }
         true
     }
 
-    fn apply_user(&mut self, message: Option<&RawMessage>, ts_ms: Option<u64>) {
+    fn apply_user(&mut self, line: &TranscriptLine, ts_ms: Option<u64>) {
         // Any user line ends the assistant message being merged.
         self.last_assistant_msg_id = None;
-        let Some(message) = message else {
+        let Some(message) = &line.message else {
             return;
         };
         if message.is_from_assistant() {
@@ -128,7 +130,7 @@ impl ConversationState {
         }
         match message.content.as_ref().map(Content::of) {
             Some(Content::Text(raw)) => {
-                if !self.try_push_peer_delivery(raw, ts_ms) {
+                if !self.try_push_peer_delivery(line, raw, ts_ms) {
                     self.push_user_text(raw, ts_ms);
                 }
             }
@@ -414,6 +416,56 @@ mod tests {
             summary(&messages[0]),
             (MessageRole::Peer, "hi", Some("from snake-12"))
         );
+    }
+
+    /// A line of a transcript that delivers `body`, always from the same peer.
+    fn peer_line(mut line: Value, body: &str) -> Value {
+        line["type"] = json!("user");
+        line["message"] = json!({
+            "role": "user",
+            "content": format!("[Panoptes Peer from antigravity/snake-1] {body}")
+        });
+        line
+    }
+
+    #[rstest]
+    #[case::two_records(
+        json!({"uuid": "u1", "timestamp": "2026-12-02T12:00:00Z"}),
+        json!({"uuid": "u2", "timestamp": "2026-12-02T12:05:00Z"}),
+        2
+    )]
+    #[case::two_records_at_once(
+        json!({"uuid": "u1", "timestamp": "2026-12-02T12:00:00Z"}),
+        json!({"uuid": "u2", "timestamp": "2026-12-02T12:00:00Z"}),
+        2
+    )]
+    #[case::two_dates_without_uuid(
+        json!({"timestamp": "2026-12-02T12:00:00Z"}),
+        json!({"timestamp": "2026-12-02T12:05:00Z"}),
+        2
+    )]
+    #[case::one_record_written_twice(
+        json!({"uuid": "u1", "timestamp": "2026-12-02T12:00:00Z"}),
+        json!({"uuid": "u1", "timestamp": "2026-12-02T12:00:00Z"}),
+        1
+    )]
+    #[case::one_date_without_uuid(
+        json!({"timestamp": "2026-12-02T12:00:00Z"}),
+        json!({"timestamp": "2026-12-02T12:00:00Z"}),
+        1
+    )]
+    fn a_peer_message_is_shown_as_often_as_it_was_delivered(
+        #[case] first: Value,
+        #[case] second: Value,
+        #[case] expected: usize,
+    ) {
+        let messages = conversation(&[
+            peer_line(first, "Continue"),
+            json!({"type": "assistant", "uuid": "a1", "message": {"id": "m", "content": "Done"}}),
+            peer_line(second, "Continue"),
+        ]);
+        let shown = messages.iter().filter(|m| m.role == MessageRole::Peer);
+        assert_eq!(shown.count(), expected);
     }
 
     #[test]

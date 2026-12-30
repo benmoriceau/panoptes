@@ -223,7 +223,7 @@ impl TranscriptMetadata {
             Content::Text(raw) => {
                 if !line.is_meta() && !raw.trim().is_empty() {
                     saw_human_text = true;
-                    self.peers.record_inbound(raw, ts_ms);
+                    self.record_inbound(line, raw, ts_ms);
                 }
             }
             Content::Blocks(_) => {
@@ -232,7 +232,7 @@ impl TranscriptMetadata {
                         Block::Text(raw) => {
                             if !line.is_meta() && !raw.trim().is_empty() {
                                 saw_human_text = true;
-                                self.peers.record_inbound(raw, ts_ms);
+                                self.record_inbound(line, raw, ts_ms);
                             }
                         }
                         Block::ToolResult(result) => {
@@ -255,6 +255,14 @@ impl TranscriptMetadata {
         if !line.is_sidechain() && saw_human_text {
             self.pending_question_tool_id = None;
             self.pending_question = None;
+        }
+    }
+
+    /// Records a peer delivery in `raw`, unless `line` is the prompt of a subagent, which may
+    /// quote one that the main conversation received.
+    fn record_inbound(&mut self, line: &TranscriptLine, raw: &str, ts_ms: u64) {
+        if !line.is_sidechain() {
+            self.peers.record_inbound(line.record_id(), raw, ts_ms);
         }
     }
 }
@@ -474,6 +482,17 @@ mod tests {
         assert_eq!(meta.peers.confirmed_sends.len(), 1);
         assert_eq!(meta.peers.inbound.len(), 1);
         assert_eq!(meta.peers.inbound[0].ts_ms, 1_796_212_805_000);
+    }
+
+    #[test]
+    fn a_subagent_prompt_quoting_a_peer_message_is_not_another_delivery() {
+        let message =
+            json!({"role": "user", "content": "[Panoptes Peer from antigravity/s2] Check CI"});
+        let meta = metadata(&[
+            json!({"type": "user", "uuid": "u1", "message": message}),
+            json!({"type": "user", "uuid": "u2", "isSidechain": true, "message": message}),
+        ]);
+        assert_eq!(meta.peers.inbound.len(), 1);
     }
 
     #[test]

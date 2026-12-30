@@ -17,7 +17,7 @@ use panoptes_dash_core::terminal::CommandOutput;
 use panoptes_dash_core::terminal::testing::FakeRunner;
 use panoptes_dash_protocol::{LinkDirection, MessageRole, SessionEndpoint, SessionStatus};
 use rstest::rstest;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -352,6 +352,74 @@ async fn conversation_shows_sent_and_received_peer_messages() {
             Some("from mine-id")
         ]
     );
+}
+
+/// A peer often sends the same text again, such as "Continue".
+#[tokio::test]
+async fn repeated_peer_messages_are_counted_and_shown_each_time() {
+    let send = |id: &str, minute: u32| {
+        [
+            json!({"type": "assistant", "uuid": format!("{id}-call"),
+            "timestamp": format!("2026-12-02T14:{minute:02}:00Z"),
+            "message": {"id": format!("{id}-msg"), "content": [{
+                "type": "tool_use", "id": id, "name": "Bash",
+                "input": {"command": "panoptes send --from a-sess b-sess \"Continue\""}
+            }]}}),
+            json!({"type": "user", "uuid": format!("{id}-result"),
+            "timestamp": format!("2026-12-02T14:{minute:02}:02Z"),
+            "message": {"role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": id, "content": "Sent message to b-sess"
+            }]}}),
+        ]
+    };
+    let delivery = |uuid: &str, minute: u32| {
+        json!({"type": "user", "uuid": uuid,
+            "timestamp": format!("2026-12-02T14:{minute:02}:01Z"),
+            "message": {"role": "user",
+                "content": "[Panoptes Peer from claude-code/a-sess] Continue"}})
+    };
+    let start = json!({"type": "user", "uuid": "start",
+        "message": {"role": "user", "content": "Go"}});
+    let transcript =
+        |lines: &[Value]| -> String { lines.iter().map(|line| format!("{line}\n")).collect() };
+    let [first_call, first_result] = send("t1", 1);
+    let [second_call, second_result] = send("t2", 2);
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "a-sess"));
+    home.write_transcript(
+        "-a",
+        "a-sess",
+        // The first send is recorded twice.
+        &transcript(&[
+            start.clone(),
+            first_call.clone(),
+            first_result.clone(),
+            first_call,
+            first_result,
+            second_call,
+            second_result,
+        ]),
+    );
+    home.write_transcript(
+        "-b",
+        "b-sess",
+        &transcript(&[
+            start,
+            delivery("d1", 1),
+            delivery("d1", 1),
+            delivery("d2", 2),
+        ]),
+    );
+    let adapter = home.adapter();
+    let sessions = poll(&adapter).await;
+
+    let links = adapter.poll_links(&RECENT, &sessions).await.unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].message_count, 2);
+
+    let received = adapter.get_conversation("b-sess").await.unwrap().messages;
+    let received = received.iter().filter(|m| m.role == MessageRole::Peer);
+    assert_eq!(received.count(), 2);
 }
 
 #[tokio::test]

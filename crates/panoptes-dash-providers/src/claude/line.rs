@@ -138,6 +138,16 @@ pub(super) struct RawApiRequestParams {
     pub betas: Option<Vec<String>>,
 }
 
+/// What tells one transcript record from another. A record can be written to a transcript more
+/// than once, and is then the same one, whereas two records with the same content are two events.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum RecordId {
+    /// The line's `uuid`.
+    Uuid(String),
+    /// When it was written, for a line without a `uuid`.
+    Time(Option<u64>),
+}
+
 /// What a transcript line describes, from its `type` (and `subtype` for system lines).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EventKind {
@@ -189,6 +199,14 @@ impl TranscriptLine {
     pub fn timestamp_ms(&self) -> Option<u64> {
         let parsed = DateTime::parse_from_rfc3339(self.timestamp.as_deref()?).ok()?;
         Some(u64::try_from(parsed.timestamp_millis()).unwrap_or(0))
+    }
+
+    /// The record this line holds.
+    pub fn record_id(&self) -> RecordId {
+        match &self.uuid {
+            Some(uuid) => RecordId::Uuid(uuid.clone()),
+            None => RecordId::Time(self.timestamp_ms()),
+        }
     }
 
     /// Whether the line belongs to a subagent (sidechain) rather than the main conversation.

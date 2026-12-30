@@ -58,12 +58,13 @@ pub(crate) struct PanoptesInbound {
 pub(crate) struct PanoptesPeerSession<'a> {
     /// Owning session ID (within the provider's `agent_id`).
     pub session_id: &'a str,
-    /// Confirmed outbound `panoptes send` calls made by this session.
+    /// Confirmed outbound `panoptes send` calls made by this session, each once.
     pub outbound: &'a [PanoptesOutbound],
-    /// Deduplicated inbound `[Panoptes Peer from ...]` messages received by this session.
+    /// Inbound `[Panoptes Peer from ...]` messages received by this session, each once.
     pub inbound: &'a [PanoptesInbound],
 }
 
+/// A text sent from one session to another, once or several times.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct DirectedMessage {
     source: SessionEndpoint,
@@ -71,10 +72,24 @@ struct DirectedMessage {
     body_hash: BodyHash,
 }
 
+/// How often a [`DirectedMessage`] is recorded, and when last.
 #[derive(Debug, Default)]
 struct MessageSighting {
+    /// Times in the sender's transcript.
+    sent: usize,
+    /// Times in the receiver's transcript.
+    received: usize,
     ts_ms: u64,
     summary: Option<String>,
+}
+
+impl MessageSighting {
+    /// How many messages were sent. Each is recorded once in either transcript or in both, so
+    /// adding the two up would count most of them twice. The larger number counts none twice,
+    /// and all of them unless each transcript lacks some that the other has.
+    fn count(&self) -> usize {
+        self.sent.max(self.received)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -116,7 +131,8 @@ impl PairStats {
 /// - Inbound `[Panoptes Peer from <other_agent>/<other_id>]` messages preserve cross-agent
 ///   sender endpoints so the dashboard engine validates and merges them across providers.
 /// - Same-agent messages whose sender/target is missing or equal to itself are ignored.
-/// - Each directed message counts once even when observed in both transcripts.
+/// - Each message counts once even when observed in both transcripts, and a text sent several
+///   times counts each time.
 pub(crate) fn compute_links(
     agent_id: &str,
     sessions: &[PanoptesPeerSession<'_>],
@@ -146,6 +162,7 @@ pub(crate) fn compute_links(
                     body_hash: send.body_hash,
                 })
                 .or_default();
+            sighting.sent = sighting.sent.saturating_add(1);
             sighting.ts_ms = sighting.ts_ms.max(send.ts_ms);
             if send.summary.is_some() {
                 sighting.summary.clone_from(&send.summary);
@@ -171,6 +188,7 @@ pub(crate) fn compute_links(
                     body_hash: inbound.body_hash,
                 })
                 .or_default();
+            sighting.received = sighting.received.saturating_add(1);
             sighting.ts_ms = sighting.ts_ms.max(inbound.ts_ms);
             if sighting.summary.is_none() {
                 sighting.summary.clone_from(&inbound.summary);
@@ -193,10 +211,11 @@ pub(crate) fn compute_links(
             }
         };
         let stats = pairs.entry(pair).or_default();
+        let count = sighting.count();
         if low_to_high {
-            stats.low_to_high = stats.low_to_high.saturating_add(1);
+            stats.low_to_high = stats.low_to_high.saturating_add(count);
         } else {
-            stats.high_to_low = stats.high_to_low.saturating_add(1);
+            stats.high_to_low = stats.high_to_low.saturating_add(count);
         }
         if sighting.ts_ms >= stats.last_activity_ms {
             stats.last_activity_ms = sighting.ts_ms;
@@ -298,6 +317,45 @@ mod tests {
         assert_eq!(links[0].message_count, 2);
         assert_eq!(links[0].last_activity_ms, 25);
         assert_eq!(links[0].last_message_summary.as_deref(), Some("Reply here"));
+    }
+
+    /// `Continue` sent again and again: each one counts, and the sender's and the receiver's
+    /// record of one message count once.
+    #[rstest]
+    #[case::on_both_sides(3, 3, 3)]
+    #[case::only_in_the_sender(3, 0, 3)]
+    #[case::only_in_the_receiver(0, 3, 3)]
+    #[case::one_not_in_the_receiver(3, 2, 3)]
+    #[case::one_not_in_the_sender(2, 3, 3)]
+    fn counts_every_message_with_the_same_text_once(
+        #[case] sent: u64,
+        #[case] received: u64,
+        #[case] expected: usize,
+    ) {
+        let tx: Vec<_> = (0..sent).map(|i| out("rx", "Continue", i * 10)).collect();
+        let rx: Vec<_> = (0..received)
+            .map(|i| inbound("ag", "tx", "Continue", i * 10 + 1))
+            .collect();
+
+        let links = compute_links(
+            "ag",
+            &[
+                PanoptesPeerSession {
+                    session_id: "tx",
+                    outbound: &tx,
+                    inbound: &[],
+                },
+                PanoptesPeerSession {
+                    session_id: "rx",
+                    outbound: &[],
+                    inbound: &rx,
+                },
+            ],
+        );
+
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].direction, LinkDirection::SourceToTarget);
+        assert_eq!(links[0].message_count, expected);
     }
 
     #[test]
