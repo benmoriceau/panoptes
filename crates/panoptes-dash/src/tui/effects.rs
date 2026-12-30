@@ -1,21 +1,35 @@
 //! Performing [`Effect`]s. Each effect runs in the background (a task, or a blocking task for
 //! terminal focus and file writes) and reports back as an [`AppEvent`] on the results channel;
-//! nothing here blocks the event loop.
+//! nothing here blocks the event loop. [`PendingWork`] is what still runs when the dashboard
+//! closes, and decides what quitting waits for.
 
 use super::action::{AppEvent, Effect};
 use crate::group_summaries::{GroupSummaryStore, delete_group_file};
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
+use anyhow::{Result, bail};
 use panoptes_dash_core::engine::ConversationService;
 use panoptes_dash_core::terminal::focus_session;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
-/// How long quitting waits for pending tab group saves.
-const SAVE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long quitting waits for the actions it must not cut short.
+///
+/// Every command an action runs has a timeout of its own (10 s at most). This covers a restart in
+/// which each of them runs out: checking the session, stopping it (5 s), trying to reopen it
+/// beside its group, then in the dashboard's own terminal.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// How long quitting waits before it tells the user what it is waiting for.
+const NOTICE_DELAY: Duration = Duration::from_millis(500);
+
+/// How long quitting waits for a terminal switch: normally enough for `s` directly followed by
+/// `q` to do both, without waiting for a terminal that does not answer.
+const SWITCH_GRACE: Duration = Duration::from_millis(500);
 
 /// Brings a session's terminal to the front.
 pub trait SessionFocus: Send + Sync {
@@ -50,7 +64,10 @@ pub struct EffectRunner {
     dismiss_tx: mpsc::UnboundedSender<SessionEndpoint>,
     focus: Arc<dyn SessionFocus>,
     results: mpsc::UnboundedSender<AppEvent>,
-    saver: TabGroupSaver,
+    tab_groups: mpsc::UnboundedSender<TabGroupStore>,
+    /// Actions that quitting waits for, and the task that saves tab groups.
+    actions: JoinSet<()>,
+    switches: JoinSet<()>,
 }
 
 impl EffectRunner {
@@ -61,24 +78,28 @@ impl EffectRunner {
         focus: Arc<dyn SessionFocus>,
         results: mpsc::UnboundedSender<AppEvent>,
     ) -> Self {
-        let saver = TabGroupSaver::spawn(results.clone());
+        let (tab_groups, saves) = mpsc::unbounded_channel();
+        let mut actions = JoinSet::new();
+        actions.spawn(save_tab_groups(saves, results.clone()));
         Self {
             conversations,
             dismiss_tx,
             focus,
             results,
-            saver,
+            tab_groups,
+            actions,
+            switches: JoinSet::new(),
         }
     }
 
     /// Starts `effect`.
-    pub fn run(&self, effect: Effect) -> Flow {
+    pub fn run(&mut self, effect: Effect) -> Flow {
         match effect {
             Effect::Quit => return Flow::Quit,
             Effect::SwitchSession { session, label } => {
                 let focus = Arc::clone(&self.focus);
                 let results = self.results.clone();
-                tokio::task::spawn_blocking(move || {
+                self.switches.spawn_blocking(move || {
                     let result = focus.focus(&session);
                     let _ = results.send(AppEvent::SwitchDone { label, result });
                 });
@@ -118,18 +139,17 @@ impl EffectRunner {
                 message,
             } => {
                 let conversations = self.conversations.clone();
-                let results = self.results.clone();
-                tokio::spawn(async move {
+                self.spawn_action(async move {
                     let result = conversations
                         .send_to(&target, &message)
                         .await
                         .map(|sent| sent.delivery)
                         .map_err(|err| err.to_string());
-                    let _ = results.send(AppEvent::MessageSent {
+                    AppEvent::MessageSent {
                         target,
                         label,
                         result,
-                    });
+                    }
                 });
             }
             Effect::ResumeSession {
@@ -138,13 +158,12 @@ impl EffectRunner {
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
-                let results = self.results.clone();
-                tokio::spawn(async move {
+                self.spawn_action(async move {
                     let result = conversations
                         .resume_session(&target, None, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
-                    let _ = results.send(AppEvent::SessionResumed { label, result });
+                    AppEvent::SessionResumed { label, result }
                 });
             }
             Effect::RestartSession {
@@ -154,13 +173,12 @@ impl EffectRunner {
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
-                let results = self.results.clone();
-                tokio::spawn(async move {
+                self.spawn_action(async move {
                     let result = conversations
                         .restart_session(&target, model.as_deref(), co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
-                    let _ = results.send(AppEvent::SessionRestarted { label, result });
+                    AppEvent::SessionRestarted { label, result }
                 });
             }
             Effect::LoadModels { agent_id } => {
@@ -180,17 +198,16 @@ impl EffectRunner {
                 model,
             } => {
                 let conversations = self.conversations.clone();
-                let results = self.results.clone();
-                tokio::spawn(async move {
+                self.spawn_action(async move {
                     let result = conversations
                         .set_model(&target, &model)
                         .await
                         .map_err(|err| err.to_string());
-                    let _ = results.send(AppEvent::ModelSet {
+                    AppEvent::ModelSet {
                         label,
                         model,
                         result,
-                    });
+                    }
                 });
             }
             Effect::StartSession {
@@ -201,21 +218,23 @@ impl EffectRunner {
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
-                let results = self.results.clone();
-                tokio::spawn(async move {
+                self.spawn_action(async move {
                     let result = conversations
                         .start_session(&agent_id, &params, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
-                    let _ = results.send(AppEvent::SessionStarted {
+                    AppEvent::SessionStarted {
                         ticket,
                         agent_id,
                         display_name,
                         result,
-                    });
+                    }
                 });
             }
-            Effect::SaveTabGroups(store) => self.saver.save(store),
+            Effect::SaveTabGroups(store) => {
+                // The saving task only stops once this sender is dropped.
+                let _ = self.tab_groups.send(store);
+            }
             Effect::ReloadGroupSummaries(dir) => {
                 let results = self.results.clone();
                 tokio::task::spawn_blocking(move || {
@@ -237,7 +256,7 @@ impl EffectRunner {
                 });
             }
             Effect::DeleteGroupSummary { dir, group } => {
-                tokio::task::spawn_blocking(move || {
+                self.actions.spawn_blocking(move || {
                     if let Err(err) = delete_group_file(&dir, &group) {
                         tracing::warn!("delete group summary '{group}': {err}");
                     }
@@ -247,45 +266,88 @@ impl EffectRunner {
         Flow::Continue
     }
 
-    /// Waits (briefly) for pending tab group saves before the dashboard exits.
-    pub async fn shutdown(self) {
-        self.saver.flush(SAVE_FLUSH_TIMEOUT).await;
-    }
-}
-
-/// Writes tab groups to disk one save at a time, skipping to the newest version when saves
-/// pile up.
-struct TabGroupSaver {
-    tx: mpsc::UnboundedSender<TabGroupStore>,
-    task: JoinHandle<()>,
-}
-
-impl TabGroupSaver {
-    fn spawn(results: mpsc::UnboundedSender<AppEvent>) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<TabGroupStore>();
-        let task = tokio::spawn(async move {
-            while let Some(mut store) = rx.recv().await {
-                while let Ok(newer) = rx.try_recv() {
-                    store = newer;
-                }
-                let result = match tokio::task::spawn_blocking(move || store.save()).await {
-                    Ok(saved) => saved.map_err(|err| err.to_string()),
-                    Err(err) => Err(err.to_string()),
-                };
-                let _ = results.send(AppEvent::TabGroupsSaved(result));
+    /// Runs `action`, which quitting waits for, and reports its result.
+    fn spawn_action(&mut self, action: impl Future<Output = AppEvent> + Send + 'static) {
+        // Drop the ones that are done.
+        while self.actions.try_join_next().is_some() {}
+        let results = self.results.clone();
+        self.actions.spawn(async move {
+            if let Err(mpsc::error::SendError(event)) = results.send(action.await) {
+                tracing::info!(?event, "action finished after the dashboard closed");
             }
         });
-        Self { tx, task }
     }
 
-    fn save(&self, store: TabGroupStore) {
-        // The task only stops once this sender is dropped.
-        let _ = self.tx.send(store);
+    /// Takes no more effects; returns the work that is still running.
+    pub fn close(self) -> PendingWork {
+        // Dropping `tab_groups` ends the saving task once every queued save is written.
+        PendingWork {
+            actions: self.actions,
+            switches: self.switches,
+        }
     }
+}
 
-    async fn flush(self, timeout: Duration) {
-        drop(self.tx);
-        let _ = tokio::time::timeout(timeout, self.task).await;
+/// Work still running after the dashboard has closed. Dropping it gives that work up.
+#[derive(Default)]
+pub struct PendingWork {
+    actions: JoinSet<()>,
+    switches: JoinSet<()>,
+}
+
+impl PendingWork {
+    /// Waits for what quitting must not cut short: a message or `/model` command being typed, a
+    /// session being started, resumed or restarted (which may already have been stopped, and must
+    /// be reopened), and state files being written. Calls `on_wait` if that takes a while.
+    ///
+    /// A terminal switch only gets a short grace period, and nothing else is waited for: what
+    /// is still loading would only have been shown on the closed screen.
+    ///
+    /// # Errors
+    /// An action did not finish in time and is given up.
+    pub async fn finish(mut self, on_wait: impl FnOnce()) -> Result<()> {
+        let drained = drain(&mut self.actions);
+        tokio::pin!(drained);
+        if tokio::time::timeout(NOTICE_DELAY, &mut drained)
+            .await
+            .is_err()
+        {
+            on_wait();
+            if tokio::time::timeout(FINISH_TIMEOUT, drained).await.is_err() {
+                bail!(
+                    "gave up on an action that was still in progress after {} s",
+                    FINISH_TIMEOUT.as_secs()
+                );
+            }
+        }
+        // Nothing to report: the user asked for a switch, then left the dashboard anyway.
+        let _ = tokio::time::timeout(SWITCH_GRACE, drain(&mut self.switches)).await;
+        Ok(())
+    }
+}
+
+async fn drain(tasks: &mut JoinSet<()>) {
+    while tasks.join_next().await.is_some() {}
+}
+
+/// Writes the tab groups received on `saves` to disk one save at a time, skipping to the newest
+/// version when saves pile up. Ends when the sender is dropped.
+async fn save_tab_groups(
+    mut saves: mpsc::UnboundedReceiver<TabGroupStore>,
+    results: mpsc::UnboundedSender<AppEvent>,
+) {
+    while let Some(mut store) = saves.recv().await {
+        while let Ok(newer) = saves.try_recv() {
+            store = newer;
+        }
+        let result = match tokio::task::spawn_blocking(move || store.save()).await {
+            Ok(saved) => saved.map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+        if let Err(err) = &result {
+            tracing::warn!("cannot save the tab groups: {err}");
+        }
+        let _ = results.send(AppEvent::TabGroupsSaved(result));
     }
 }
 
@@ -294,6 +356,8 @@ mod tests {
     use super::*;
     use crate::tui::state::LoadTicket;
     use crate::tui::test_support::{FakeFocus, StubConversations, endpoint, sample_sessions};
+    use panoptes_dash_protocol::StartSessionParams;
+    use rstest::rstest;
     use tempfile::TempDir;
 
     struct Harness {
@@ -323,7 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn quit_stops_the_loop() {
-        let h = harness(StubConversations::default());
+        let mut h = harness(StubConversations::default());
         assert_eq!(h.runner.run(Effect::Quit), Flow::Quit);
     }
 
@@ -444,7 +508,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saves_are_written_and_flushed_on_shutdown() {
+    async fn saves_are_written_before_the_dashboard_exits() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("groups.json");
         let (mut store, warning) = TabGroupStore::load_from_path(path.clone());
@@ -454,12 +518,102 @@ mod tests {
             store.create_group(name).unwrap();
             h.runner.run(Effect::SaveTabGroups(store.clone()));
         }
-        h.runner.shutdown().await;
+        h.runner.close().finish(|| {}).await.unwrap();
         let (saved, _) = TabGroupStore::load_from_path(path);
         assert_eq!(saved.groups(), ["One", "Two"]);
         while let Ok(event) = h.results.try_recv() {
             assert!(matches!(event, AppEvent::TabGroupsSaved(Ok(()))));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quitting_waits_for_an_action_and_says_so() {
+        let mut h = harness(StubConversations::default());
+        let (done_tx, mut done) = tokio::sync::oneshot::channel();
+        h.runner.spawn_action(async move {
+            tokio::time::sleep(FINISH_TIMEOUT - Duration::from_secs(1)).await;
+            done_tx.send(()).unwrap();
+            AppEvent::Tick
+        });
+        // The screen is gone, so nothing listens for the result.
+        drop(h.results);
+
+        let mut notices = 0;
+        h.runner.close().finish(|| notices += 1).await.unwrap();
+
+        assert_eq!(done.try_recv(), Ok(()));
+        assert_eq!(notices, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quitting_gives_up_on_an_action_that_never_ends() {
+        let mut h = harness(StubConversations::default());
+        h.runner.spawn_action(std::future::pending());
+
+        let asked = tokio::time::Instant::now();
+        let err = h.runner.close().finish(|| {}).await.unwrap_err();
+
+        assert_eq!(asked.elapsed(), NOTICE_DELAY + FINISH_TIMEOUT);
+        assert!(err.to_string().contains("still in progress"), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quitting_waits_for_neither_a_load_nor_a_stuck_terminal_switch() {
+        let mut h = harness(StubConversations::default());
+        h.runner.run(Effect::LoadConversation {
+            target: StubConversations::endpoint(),
+            ticket: LoadTicket(0),
+            delay: Duration::from_secs(3600),
+        });
+        h.runner.switches.spawn(std::future::pending());
+
+        let asked = tokio::time::Instant::now();
+        let mut notices = 0;
+        h.runner.close().finish(|| notices += 1).await.unwrap();
+
+        assert_eq!(asked.elapsed(), SWITCH_GRACE);
+        assert_eq!(notices, 0);
+    }
+
+    #[rstest]
+    #[case::message(Effect::SendMessage {
+        target: endpoint("s1"),
+        label: "s1".into(),
+        message: "hello".into(),
+    })]
+    #[case::start(Effect::StartSession {
+        ticket: 0,
+        agent_id: "stub".into(),
+        display_name: "Stub".into(),
+        params: StartSessionParams::default(),
+        co_locate_with: None,
+    })]
+    #[case::resume(Effect::ResumeSession {
+        target: endpoint("s1"),
+        label: "s1".into(),
+        co_locate_with: None,
+    })]
+    #[case::restart(Effect::RestartSession {
+        target: endpoint("s1"),
+        label: "s1".into(),
+        model: None,
+        co_locate_with: None,
+    })]
+    #[case::model(Effect::SetModel {
+        target: endpoint("s1"),
+        label: "s1".into(),
+        model: "m1".into(),
+    })]
+    #[case::delete_summary(Effect::DeleteGroupSummary {
+        dir: std::path::PathBuf::from("/nonexistent"),
+        group: "Backend".into(),
+    })]
+    #[tokio::test]
+    async fn actions_are_finished_before_the_dashboard_exits(#[case] effect: Effect) {
+        let mut h = harness(StubConversations::default());
+        let before = h.runner.actions.len();
+        h.runner.run(effect);
+        assert_eq!(h.runner.actions.len(), before + 1);
     }
 
     #[tokio::test]

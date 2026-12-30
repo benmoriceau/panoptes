@@ -246,6 +246,11 @@ On the dashboard:
 | `r` | Force a redraw |
 | `q` / `Esc` / `Ctrl+C` | Quit |
 
+Quitting closes the dashboard at once and stops whatever only the dashboard needed, such as a
+quota check. An action that is still in progress is finished first: a message being typed, a
+session being started, resumed or restarted, or a file being saved. If that takes a moment, a
+line in the terminal says so, and `Ctrl+C` quits without waiting.
+
 In the conversation window:
 
 | Key | Action |

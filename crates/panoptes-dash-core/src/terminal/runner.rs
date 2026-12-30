@@ -1,8 +1,10 @@
-//! Running external commands with a hard timeout, behind a trait tests can fake.
+//! Running external commands with a hard timeout, behind a trait tests can fake, and stopping
+//! them all when the process exits ([`cancel_commands`]).
 
 use crate::display_text::clean_text;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -142,6 +144,12 @@ pub enum RunError {
         /// The timeout it exceeded.
         timeout: Duration,
     },
+    /// The program was killed, or not started at all, because of [`cancel_commands`].
+    #[error("{program} was stopped because the process is exiting")]
+    Cancelled {
+        /// The program that was stopped.
+        program: String,
+    },
     /// Talking to the running program failed.
     #[error("I/O error while running {program}: {source}")]
     Io {
@@ -166,19 +174,54 @@ pub trait CommandRunner: Send + Sync {
     }
 }
 
-/// The production [`CommandRunner`]: spawns real processes and kills them on timeout.
+/// Set by [`cancel_commands`], never cleared.
+static CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// Kills every command that a [`SystemRunner`] of this process is running, and makes every later
+/// one fail without starting, with [`RunError::Cancelled`].
+///
+/// This cannot be undone: it is for a process about to exit, which must neither wait for a slow
+/// command nor leave it behind. First let whatever must not be cut short finish (a message
+/// being typed, a session being stopped to be relaunched), since its commands stop too.
+///
+/// Returns at once. Each command is killed and reaped by the thread running it, within a few
+/// milliseconds.
+pub fn cancel_commands() {
+    CANCELLED.store(true, Ordering::Relaxed);
+}
+
+/// The production [`CommandRunner`]: spawns real processes, and kills them on timeout or on
+/// [`cancel_commands`].
 #[derive(Debug, Clone, Copy)]
 pub struct SystemRunner {
     poll_interval: Duration,
+    cancelled: &'static AtomicBool,
 }
 
 impl SystemRunner {
     /// A runner that checks for exit every 10 ms.
     pub const fn new() -> Self {
+        Self::cancelled_by(&CANCELLED)
+    }
+
+    /// A runner stopped by `cancelled`, so that a test does not stop the commands of others.
+    const fn cancelled_by(cancelled: &'static AtomicBool) -> Self {
         Self {
             poll_interval: Duration::from_millis(10),
+            cancelled,
         }
     }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+/// How waiting for a command ended.
+enum Waited {
+    Exited(ExitStatus),
+    TimedOut,
+    Cancelled,
 }
 
 impl Default for SystemRunner {
@@ -190,6 +233,9 @@ impl Default for SystemRunner {
 impl CommandRunner for SystemRunner {
     fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError> {
         let program = spec.program.clone();
+        if self.is_cancelled() {
+            return Err(RunError::Cancelled { program });
+        }
         let io_err = |source| RunError::Io {
             program: program.clone(),
             source,
@@ -220,13 +266,17 @@ impl CommandRunner for SystemRunner {
 
         let deadline = Instant::now() + spec.timeout;
         let status = match self.wait_until(&mut child, deadline) {
-            Ok(Some(status)) => status,
-            Ok(None) => {
+            Ok(Waited::Exited(status)) => status,
+            Ok(Waited::TimedOut) => {
                 kill_and_reap(&mut child);
                 return Err(RunError::TimedOut {
                     program,
                     timeout: spec.timeout,
                 });
+            }
+            Ok(Waited::Cancelled) => {
+                kill_and_reap(&mut child);
+                return Err(RunError::Cancelled { program });
             }
             Err(source) => {
                 kill_and_reap(&mut child);
@@ -267,15 +317,18 @@ impl CommandRunner for SystemRunner {
 }
 
 impl SystemRunner {
-    /// Polls `child` until it exits (`Some`) or `deadline` passes (`None`).
-    fn wait_until(&self, child: &mut Child, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+    /// Polls `child` until it exits, `deadline` passes or the runner is cancelled.
+    fn wait_until(&self, child: &mut Child, deadline: Instant) -> io::Result<Waited> {
         loop {
             if let Some(status) = child.try_wait()? {
-                return Ok(Some(status));
+                return Ok(Waited::Exited(status));
+            }
+            if self.is_cancelled() {
+                return Ok(Waited::Cancelled);
             }
             let now = Instant::now();
             if now >= deadline {
-                return Ok(None);
+                return Ok(Waited::TimedOut);
             }
             thread::sleep(self.poll_interval.min(deadline - now));
         }
@@ -310,7 +363,7 @@ fn collect<T>(rx: &Receiver<io::Result<T>>, deadline: Instant) -> Option<io::Res
 
 fn kill_and_reap(child: &mut Child) {
     // Both calls fail only if the child already exited and was reaped, which is the outcome
-    // we want anyway; the caller reports the timeout or I/O error that got us here.
+    // we want anyway; the caller reports what got us here.
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -318,6 +371,7 @@ fn kill_and_reap(child: &mut Child) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::provider_support::process::is_process_alive;
 
     fn sh(script: &str) -> CommandSpec {
         CommandSpec::new("sh").arg("-c").arg(script)
@@ -371,6 +425,57 @@ mod tests {
             "{err}"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn cancelling_kills_and_reaps_the_running_command() {
+        static CANCELLED: AtomicBool = AtomicBool::new(false);
+        let dir = tempfile::TempDir::new().unwrap();
+        let pid_file = dir.path().join("pid");
+        let spec = sh("echo $$ > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec sleep 60")
+            .arg("sh")
+            .arg(pid_file.to_str().unwrap())
+            .timeout(Duration::from_secs(60));
+
+        let command = thread::spawn(move || SystemRunner::cancelled_by(&CANCELLED).run(&spec));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !pid_file.exists() {
+            assert!(Instant::now() < deadline, "the command never started");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(is_process_alive(pid));
+
+        let cancelled_at = Instant::now();
+        CANCELLED.store(true, Ordering::Relaxed);
+        let err = command.join().unwrap().unwrap_err();
+
+        assert!(
+            matches!(err, RunError::Cancelled { ref program } if program == "sh"),
+            "{err}"
+        );
+        assert!(cancelled_at.elapsed() < Duration::from_secs(20));
+        // A zombie would still count as alive.
+        assert!(!is_process_alive(pid));
+    }
+
+    #[test]
+    fn a_cancelled_runner_starts_nothing() {
+        static CANCELLED: AtomicBool = AtomicBool::new(true);
+        let dir = tempfile::TempDir::new().unwrap();
+        let marker = dir.path().join("started");
+        let spec = CommandSpec::new("touch").arg(marker.to_str().unwrap());
+
+        let err = SystemRunner::cancelled_by(&CANCELLED)
+            .run(&spec)
+            .unwrap_err();
+
+        assert!(matches!(err, RunError::Cancelled { .. }), "{err}");
+        assert!(!marker.exists());
     }
 
     #[test]

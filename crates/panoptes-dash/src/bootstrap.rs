@@ -3,6 +3,7 @@
 //! Every command starts from a [`Runtime`]; the interactive dashboard then spawns the engine
 //! with [`EngineTask`].
 
+pub mod async_runtime;
 pub mod logging;
 pub mod paths;
 

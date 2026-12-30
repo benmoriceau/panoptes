@@ -14,14 +14,21 @@ mod text;
 mod tui;
 
 use bootstrap::Runtime;
+use bootstrap::async_runtime::AsyncRuntime;
 use bootstrap::logging::{self, LogSink};
 use clap::Parser;
 use cli::{Cli, Command};
 use std::process::ExitCode;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run().await {
+fn main() -> ExitCode {
+    let runtime = match AsyncRuntime::start() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            commands::print_error(&err);
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             commands::print_error(&err);

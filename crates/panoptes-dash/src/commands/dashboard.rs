@@ -7,14 +7,19 @@ use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use crate::tui;
 use anyhow::Result;
+use panoptes_dash_core::terminal::cancel_commands;
+use std::io::{self, Write};
 use tracing::warn;
 
 /// Loads the user's tile groups and runs the TUI until the user quits. Group-store problems
-/// are shown in the TUI as startup warnings and logged; nothing is printed, because the TUI
-/// owns the terminal.
+/// are shown in the TUI as startup warnings and logged; nothing is printed while the TUI owns
+/// the terminal.
+///
+/// Quitting restores the terminal first, then lets the actions in progress finish, and only then
+/// stops the external commands still running (a quota check, a poll) and the engine.
 ///
 /// # Errors
-/// The terminal could not be driven, or the engine task failed.
+/// The terminal could not be driven, an action did not finish, or the engine task failed.
 pub async fn run(mut runtime: Runtime, global: &GlobalArgs) -> Result<()> {
     let (groups, group_warning) = TabGroupStore::load_default();
     runtime
@@ -37,7 +42,7 @@ pub async fn run(mut runtime: Runtime, global: &GlobalArgs) -> Result<()> {
     let dismiss_tx = runtime.engine.dismiss_sender();
     let engine = EngineTask::spawn(runtime.engine);
 
-    let ui = tui::run_tui(
+    let (ui, pending) = tui::run_tui(
         state_rx,
         conversations,
         dismiss_tx,
@@ -51,6 +56,17 @@ pub async fn run(mut runtime: Runtime, global: &GlobalArgs) -> Result<()> {
     )
     .await;
 
+    let finished = pending.finish(print_wait_notice).await;
+    cancel_commands();
     let stopped = engine.stop().await;
-    ui.and(stopped)
+    ui.and(finished).and(stopped)
+}
+
+/// Tells the user, whose dashboard is already closed, why the prompt is not back yet.
+fn print_wait_notice() {
+    // Nothing to do when stderr is closed.
+    let _ = writeln!(
+        io::stderr(),
+        "Finishing the action in progress (Ctrl+C to quit without waiting)..."
+    );
 }

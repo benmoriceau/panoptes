@@ -10,7 +10,11 @@ use common::pty::{Key, PtySession};
 use common::screen::Screen;
 use common::sim_claude::{SimClaudeOpts, SimRig};
 use common::sim_plugin;
-use std::time::Duration;
+use rustix::process::{Pid, test_kill_process};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// Generous, because a loaded machine (or macOS checking each new script on its first launch) can
 /// be slow; a wait returns as soon as its condition holds.
@@ -568,4 +572,122 @@ fn tui_displays_live_panoptes_peer_connection_cluster() {
     });
 
     tui.quit_and_wait();
+}
+
+/// How long the fake quota tools below would run if nothing stopped them.
+const SLOW_TOOL_SECS: u64 = 60;
+
+/// Longer than any orderly exit takes, even on a loaded machine, and far shorter than
+/// [`SLOW_TOOL_SECS`]: exiting within it proves that the dashboard did not wait for them.
+const EXIT_LIMIT: Duration = Duration::from_secs(5);
+
+/// Installs `name` on the rig's `PATH` as a tool that writes its PID to the returned file, then
+/// runs for [`SLOW_TOOL_SECS`].
+fn install_slow_tool(rig: &SimRig, name: &str) -> PathBuf {
+    let pid_file = rig.terminal().state_dir().join(format!("{name}.pid"));
+    let tool = rig.terminal().bin_dir().join(name);
+    common::write_executable(
+        &tool,
+        &format!(
+            "#!/bin/sh\n\
+             [ \"$1\" = --warm-up ] && exit 0\n\
+             printf '%s\\n' \"$$\" > {pid}.tmp && mv {pid}.tmp {pid}\n\
+             exec sleep {SLOW_TOOL_SECS}\n",
+            pid = common::sh_quote(pid_file.to_str().expect("fixture paths are UTF-8")),
+        ),
+    );
+    // macOS checks a new executable on its first launch, which can take seconds.
+    let warmed_up = Command::new(&tool)
+        .arg("--warm-up")
+        .env("PATH", rig.terminal().path_env())
+        .status()
+        .unwrap();
+    assert!(warmed_up.success(), "{name} --warm-up: {warmed_up}");
+    pid_file
+}
+
+/// Waits for the tool behind `pid_file` to start.
+fn wait_for_pid(pid_file: &Path) -> Pid {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Ok(raw) = fs::read_to_string(pid_file) {
+            let pid = raw.trim().parse().expect("the tool wrote its PID");
+            return Pid::from_raw(pid).expect("a PID is not zero");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} was never written",
+            pid_file.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn quitting_during_a_slow_quota_check_is_prompt_and_stops_its_commands() {
+    let rig = SimRig::new();
+    // Without `security` on the `PATH`, the token can only come from this file, and the only
+    // `curl` that can receive it is the fake one.
+    let claude_dir = rig.fixture().home().join(".claude");
+    fs::create_dir_all(&claude_dir).unwrap();
+    fs::write(
+        claude_dir.join(".credentials.json"),
+        r#"{"accessToken":"simulated-token"}"#,
+    )
+    .unwrap();
+    let agy_pid_file = install_slow_tool(&rig, "agy");
+    let curl_pid_file = install_slow_tool(&rig, "curl");
+
+    let mut tui = spawn_tui(&rig, &[]);
+    tui.wait_for_text("Start", WAIT);
+    let tools = [wait_for_pid(&agy_pid_file), wait_for_pid(&curl_pid_file)];
+
+    tui.send_key(Key::Char('q'));
+    let (status, _) = tui.wait_closed(EXIT_LIMIT);
+
+    assert!(status.success(), "{status}");
+    for pid in tools {
+        assert!(
+            test_kill_process(pid).is_err(),
+            "process {pid:?} outlived the dashboard"
+        );
+    }
+}
+
+#[test]
+fn quitting_during_a_restart_still_reopens_the_session() {
+    let rig = SimRig::new();
+    let mut tui = spawn_tui(&rig, &["--no-quota"]);
+    tui.wait_for_text("Start", WAIT);
+
+    // Started from the dashboard, the session is not a child of this test, which would have to
+    // reap it before the restart sees that it has exited.
+    tui.send_key(Key::Char('+'));
+    tui.wait_for_text("Claude Code", WAIT);
+    tui.send_key(Key::Tab);
+    tui.send_key(Key::Tab);
+    tui.send_text("Restarted while quitting");
+    tui.send_key(Key::Enter);
+    tui.wait_for_predicate("the new session to be idle", WAIT, |screen| {
+        screen.contains("Restarted while quitting") && screen.contains("● idle: 1")
+    });
+    select_claude_tile(&mut tui);
+
+    // Confirm the restart and quit at once: checking and stopping the session and opening a new
+    // terminal window take several commands, so the restart has hardly begun when `q` is read.
+    tui.send_key(Key::Char('R'));
+    tui.wait_for_text("Restart Session", WAIT);
+    tui.send_text("\rq");
+    let (status, _) = tui.wait_closed(Duration::from_secs(60));
+
+    assert!(status.success(), "{status}");
+    let calls = rig.terminal().tmux_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call[0] == "new-window"
+                && call.iter().any(|arg| arg.starts_with("--resume="))),
+        "the session was never reopened: {calls:?}\n{}",
+        fs::read_to_string(rig.fixture().home().join("panoptes-e2e.log")).unwrap_or_default()
+    );
 }
