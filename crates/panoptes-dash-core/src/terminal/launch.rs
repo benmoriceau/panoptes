@@ -127,15 +127,21 @@ const TERMINAL_APP_COLOCATE_SCRIPT: &str = r#"on run argv
     activate
     set index of targetWin to 1
     set frontmost of targetWin to true
+    set raiseDeadline to 10
+    repeat while ((id of window 1) is not foundId) and (raiseDeadline > 0)
+      delay 0.05
+      set raiseDeadline to raiseDeadline - 1
+    end repeat
   end tell
   try
     tell application "System Events"
       tell process "Terminal"
+        set frontmost to true
         keystroke "t" using command down
       end tell
     end tell
-  on error
-    return "accessibility_error"
+  on error errMsg number errNum
+    return "accessibility_error:" & errNum & ":" & errMsg
   end try
   tell application "Terminal"
     set targetWin to window id foundId
@@ -183,10 +189,14 @@ pub fn launch_in_terminal_with(
         StartSessionError::InvalidCwd("working directory is not valid UTF-8".into())
     })?;
 
+    let mut colocate_note: Option<&'static str> = None;
     if let Some(anchor_pid) = cmd.anchor_pid {
         match try_colocated_launch(env, anchor_pid, cwd, cmd) {
             Ok(launched) => return Ok(launched),
             Err(err) => {
+                if is_terminal_app_accessibility_error(&err) {
+                    colocate_note = Some("grant Accessibility to Terminal.app for tabs");
+                }
                 tracing::warn!(
                     anchor_pid,
                     error = %err,
@@ -203,28 +213,44 @@ pub fn launch_in_terminal_with(
             behind_tmux: false,
         });
 
-    if detection.behind_tmux {
-        return launch_tmux(env, None, cwd, cmd).map_err(launch_err);
-    }
+    let launched = if detection.behind_tmux {
+        launch_tmux(env, None, cwd, cmd).map_err(launch_err)?
+    } else {
+        match detection.host {
+            HostTerminal::WezTerm { .. } => {
+                launch_wezterm(env, None, cwd, cmd).map_err(launch_err)?
+            }
+            HostTerminal::Kitty { .. } => launch_kitty(env, None, cwd, cmd).map_err(launch_err)?,
+            HostTerminal::ITerm2 if env.platform.is_macos() => {
+                launch_iterm2(env, cwd, cmd).map_err(launch_err)?
+            }
+            HostTerminal::TerminalApp if env.platform.is_macos() => {
+                launch_terminal_app(env, cwd, cmd).map_err(launch_err)?
+            }
+            HostTerminal::AppBundle { .. } | HostTerminal::Unknown if env.platform.is_macos() => {
+                launch_terminal_app(env, cwd, cmd).map_err(launch_err)?
+            }
+            _ => {
+                return Err(StartSessionError::Launch(
+                    "cannot detect a supported terminal (tmux, WezTerm, kitty, iTerm2, or Terminal.app) \
+                     to launch a new session"
+                        .into(),
+                ));
+            }
+        }
+    };
 
-    match detection.host {
-        HostTerminal::WezTerm { .. } => launch_wezterm(env, None, cwd, cmd).map_err(launch_err),
-        HostTerminal::Kitty { .. } => launch_kitty(env, None, cwd, cmd).map_err(launch_err),
-        HostTerminal::ITerm2 if env.platform.is_macos() => {
-            launch_iterm2(env, cwd, cmd).map_err(launch_err)
-        }
-        HostTerminal::TerminalApp if env.platform.is_macos() => {
-            launch_terminal_app(env, cwd, cmd).map_err(launch_err)
-        }
-        HostTerminal::AppBundle { .. } | HostTerminal::Unknown if env.platform.is_macos() => {
-            launch_terminal_app(env, cwd, cmd).map_err(launch_err)
-        }
-        _ => Err(StartSessionError::Launch(
-            "cannot detect a supported terminal (tmux, WezTerm, kitty, iTerm2, or Terminal.app) \
-             to launch a new session"
-                .into(),
-        )),
-    }
+    Ok(match colocate_note {
+        Some(note) => format!("{launched}; {note}"),
+        None => launched,
+    })
+}
+
+fn is_terminal_app_accessibility_error(err: &TerminalError) -> bool {
+    matches!(
+        err,
+        TerminalError::TargetNotFound(msg) if msg.contains("accessibility_error")
+    )
 }
 
 fn try_colocated_launch(
@@ -855,6 +881,12 @@ mod tests {
         assert!(
             TERMINAL_APP_COLOCATE_SCRIPT.contains("set prevCount to count of tabs of targetWin")
         );
+        let raise_wait = TERMINAL_APP_COLOCATE_SCRIPT
+            .find("(id of window 1) is not foundId")
+            .expect("must wait for targetWin to become front window");
+        let frontmost = TERMINAL_APP_COLOCATE_SCRIPT
+            .find("set frontmost to true\n        keystroke \"t\" using command down")
+            .expect("must make Terminal process frontmost before Cmd+T");
         let tab_check = TERMINAL_APP_COLOCATE_SCRIPT
             .find("return \"tab_not_created\"")
             .expect("must check tab count increased");
@@ -869,16 +901,28 @@ mod tests {
             1,
             "must only run do script once"
         );
+        assert!(raise_wait < frontmost);
+        assert!(frontmost < tab_check);
         assert!(tab_check < do_script);
         assert!(same_tab_check < do_script);
     }
 
     #[rstest]
-    #[case::accessibility("accessibility_error")]
-    #[case::tab_not_created("tab_not_created")]
-    #[case::same_tab("same_tab")]
-    #[case::not_found("not_found")]
-    fn terminal_app_colocation_failure_falls_back_to_default_launch(#[case] reply: &str) {
+    #[case::accessibility(
+        "accessibility_error:1002:osascript is not allowed to send keystrokes",
+        "Terminal.app window; grant Accessibility to Terminal.app for tabs"
+    )]
+    #[case::accessibility_bare(
+        "accessibility_error",
+        "Terminal.app window; grant Accessibility to Terminal.app for tabs"
+    )]
+    #[case::tab_not_created("tab_not_created", "Terminal.app window")]
+    #[case::same_tab("same_tab", "Terminal.app window")]
+    #[case::not_found("not_found", "Terminal.app window")]
+    fn terminal_app_colocation_failure_falls_back_to_default_launch(
+        #[case] reply: &str,
+        #[case] expected: &str,
+    ) {
         let fake = FakeRunner::new()
             .on_os(Platform::MacOs)
             .with_processes(&[
@@ -907,7 +951,7 @@ mod tests {
             );
 
         let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
-        assert_eq!(launched, "Terminal.app window");
+        assert_eq!(launched, expected);
         assert_eq!(
             fake.argvs().last().unwrap(),
             &[
