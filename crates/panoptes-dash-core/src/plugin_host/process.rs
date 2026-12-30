@@ -3,7 +3,7 @@
 use super::Timeouts;
 use super::error::PluginHostError;
 use super::rpc::RpcClient;
-use crate::display_text::{clean_line_in_place, has_unsafe_chars};
+use crate::display_text::{clean_line_in_place, is_usable_id};
 use crate::error::error_chain;
 use panoptes_dash_protocol::{PluginNotification, ProviderManifest, methods};
 use std::fmt;
@@ -146,7 +146,7 @@ impl PluginProcess {
                 plugin: self.label.clone(),
                 source,
             })?;
-        if has_unsafe_chars(&manifest.agent_id) {
+        if !is_usable_id(&manifest.agent_id) {
             return Err(PluginHostError::InvalidAgentId {
                 plugin: self.label.clone(),
             });

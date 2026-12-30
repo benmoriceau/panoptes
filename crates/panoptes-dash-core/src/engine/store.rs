@@ -8,10 +8,14 @@ use super::display;
 use super::pushed_conversations::PushedConversations;
 use super::retention::{Retention, Unreported};
 use crate::conversation::Conversation;
+use crate::display_text::start_of;
 use panoptes_dash_protocol::{
     PluginNotification, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// How much of a refused id is logged, in bytes.
+const LOGGED_ID_BYTES: usize = 64;
 
 /// The endpoint identifying `session`.
 pub(super) fn endpoint_of(session: &SessionSnapshot) -> SessionEndpoint {
@@ -25,10 +29,11 @@ pub(super) fn endpoint_of(session: &SessionSnapshot) -> SessionEndpoint {
 fn accepts_push(key: &SessionEndpoint) -> bool {
     let accepted = display::is_displayable(key);
     if !accepted {
-        // `Debug` escapes those characters.
+        // `Debug` escapes the characters that cannot be shown.
         tracing::warn!(
-            ?key,
-            "ignoring a push with control or invisible characters in its id"
+            agent_id = ?start_of(&key.agent_id, LOGGED_ID_BYTES),
+            session_id = ?start_of(&key.session_id, LOGGED_ID_BYTES),
+            "ignoring a push whose id is too long, or has control or invisible characters"
         );
     }
     accepted
@@ -199,7 +204,7 @@ impl SessionStore {
             }
             if undisplayable > 0 {
                 refused.push(format!(
-                    "{}: ignored {undisplayable} session(s) with control or invisible characters in their id",
+                    "{}: ignored {undisplayable} session(s) whose id is too long, or has control or invisible characters",
                     poll.agent_id
                 ));
             }
@@ -931,9 +936,8 @@ mod tests {
     #[case::control_characters("s1\x1b]0;OWNED\x07")]
     #[case::zero_width_space("s1\u{200B}")]
     #[case::right_to_left_override("\u{202E}1s")]
-    fn polled_sessions_with_unsafe_characters_in_their_id_are_refused_and_reported(
-        #[case] id: &str,
-    ) {
+    #[case::too_long(&"s1".repeat(1_000))]
+    fn polled_sessions_whose_id_cannot_be_shown_are_refused_and_reported(#[case] id: &str) {
         let mut store = store();
         let hostile = session("ag", id).build();
         store.apply_polls(
@@ -942,7 +946,9 @@ mod tests {
         );
         assert_eq!(
             store.refused().collect::<Vec<_>>(),
-            vec!["ag: ignored 1 session(s) with control or invisible characters in their id"]
+            vec![
+                "ag: ignored 1 session(s) whose id is too long, or has control or invisible characters"
+            ]
         );
         let ids: Vec<_> = store.sessions().keys().map(|k| &k.session_id).collect();
         assert_eq!(ids, vec!["s1"]);

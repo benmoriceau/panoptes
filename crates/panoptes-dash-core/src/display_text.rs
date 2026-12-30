@@ -7,8 +7,10 @@
 //! cleans every displayed string with this module as it enters; see `engine/display.rs`.
 //!
 //! - [`clean_text`] keeps newlines and tabs, for multi-line text such as messages.
-//! - [`clean_line`] turns them into spaces, for text shown on one line such as titles.
-//! - [`has_unsafe_chars`] finds identifiers that cannot be shown and must not be altered.
+//! - [`clean_line`] turns them into spaces and cuts text that is very long, for text shown on one
+//!   line such as titles.
+//! - [`is_usable_id`] tells identifiers that can be shown from those that cannot, which must not
+//!   be altered.
 //! - [`is_unsafe_char`] is the rule for one character, for code that filters text itself.
 //!
 //! The invisible characters ([`is_deceptive`]) change the order in which text is displayed, or
@@ -34,6 +36,13 @@ const MAX_STRING_SEQUENCE: usize = 8 * 1024;
 /// Longest CSI sequence removed together with its parameters, in bytes.
 const MAX_CSI: usize = 64;
 
+/// Longest text [`clean_line`] returns, in bytes. More than anyone reads on one line, and little
+/// enough to keep some for each of thousands of sessions.
+const MAX_LINE: usize = 4 * 1024;
+
+/// Longest identifier that [`is_usable_id`] accepts, in bytes. Agents use UUIDs and file names.
+const MAX_ID: usize = 512;
+
 /// How many bytes [`first_dirty`] checks at a time.
 const SCAN_CHUNK: usize = 64;
 
@@ -55,9 +64,25 @@ pub fn clean_text(text: &str) -> Cow<'_, str> {
 }
 
 /// `text` without terminal escape sequences or unsafe characters ([`is_unsafe_char`]), on a
-/// single line: newlines and tabs become spaces.
+/// single line: newlines and tabs become spaces. More than 4 KiB of it is cut, and ends in `…`.
 pub fn clean_line(text: &str) -> Cow<'_, str> {
-    clean(text, Layout::SingleLine)
+    let line = clean(text, Layout::SingleLine);
+    if line.len() <= MAX_LINE {
+        return line;
+    }
+    Cow::Owned(format!("{}…", start_of(&line, MAX_LINE - '…'.len_utf8())))
+}
+
+/// The start of `text`: as many of its characters as fit in `max_bytes`.
+pub(crate) fn start_of(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// Replaces `text` with [`clean_text`] of it, without touching it when it is already clean.
@@ -74,10 +99,16 @@ pub fn clean_line_in_place(text: &mut String) {
     }
 }
 
-/// Whether `text` contains any unsafe character ([`is_unsafe_char`]), newlines and tabs included.
+/// Whether the identifier `id` can be shown as it is: it has at most 512 bytes, and no unsafe
+/// character ([`has_unsafe_chars`]).
 ///
-/// For identifiers, which are compared and passed on verbatim: one with such a character is
-/// refused instead of cleaned, because cleaning could make it equal to another identifier.
+/// Identifiers are compared and passed on verbatim. One that cannot be shown is refused instead
+/// of cleaned or cut, because either could make it equal to another identifier.
+pub fn is_usable_id(id: &str) -> bool {
+    id.len() <= MAX_ID && !has_unsafe_chars(id)
+}
+
+/// Whether `text` contains any unsafe character ([`is_unsafe_char`]), newlines and tabs included.
 pub fn has_unsafe_chars(text: &str) -> bool {
     first_dirty(text, Layout::SingleLine).is_some()
 }
@@ -311,6 +342,47 @@ mod tests {
     #[case::joiners("a\u{200C}b\u{200D}c", false)]
     fn has_unsafe_chars_cases(#[case] text: &str, #[case] expected: bool) {
         assert_eq!(has_unsafe_chars(text), expected);
+    }
+
+    #[rstest]
+    #[case::uuid("0b6c1a52-7f0e-4b7e-9d53-1f2f0c8f7a11", true)]
+    #[case::as_long_as_allowed(&"é".repeat(MAX_ID / 2), true)]
+    #[case::too_long(&"x".repeat(MAX_ID + 1), false)]
+    #[case::escape("a\x1b", false)]
+    #[case::looks_like_another("claude\u{200B}-code", false)]
+    fn is_usable_id_cases(#[case] id: &str, #[case] expected: bool) {
+        assert_eq!(is_usable_id(id), expected);
+    }
+
+    #[rstest]
+    #[case::fits(&"x".repeat(MAX_LINE), &"x".repeat(MAX_LINE))]
+    #[case::one_byte_too_long(&"x".repeat(MAX_LINE + 1), &format!("{}…", "x".repeat(MAX_LINE - 3)))]
+    #[case::inside_a_character(&"é".repeat(MAX_LINE), &format!("{}…", "é".repeat(MAX_LINE / 2 - 2)))]
+    #[case::fits_once_clean(&format!("{}\x1b[0m", "x".repeat(MAX_LINE)), &"x".repeat(MAX_LINE))]
+    fn a_line_is_cut_where_it_gets_too_long(#[case] raw: &str, #[case] expected: &str) {
+        let line = clean_line(raw);
+        assert!(
+            line == expected,
+            "{} bytes ending in {:?}",
+            line.len(),
+            line.chars().last()
+        );
+        assert_eq!(
+            clean_line(&line),
+            line,
+            "cutting twice changes nothing more"
+        );
+        assert_eq!(
+            clean_text(raw).len() > MAX_LINE,
+            raw.len() > MAX_LINE && !raw.contains('\x1b')
+        );
+    }
+
+    #[test]
+    fn cutting_a_line_gives_its_memory_back() {
+        let mut text = "x".repeat(MAX_LINE * 100);
+        clean_line_in_place(&mut text);
+        assert!(text.capacity() <= MAX_LINE * 2, "{}", text.capacity());
     }
 
     #[test]

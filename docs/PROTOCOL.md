@@ -21,7 +21,7 @@ For internal system architecture and how components communicate inside `panoptes
 
 Every type below is defined in [`crates/panoptes-dash-protocol/src/`](../crates/panoptes-dash-protocol/src/); its [`lib.rs`](../crates/panoptes-dash-protocol/src/lib.rs) lists them by file.
 
-Displayed strings may contain anything, but the core removes terminal escape sequences, control characters and deceptive invisible characters from them. Those are direction marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and the zero-width U+200B, U+2060 and U+FEFF. Newlines and tabs are kept in `ConversationMessage::content` and become spaces in one-line fields such as `title`. Identifiers are never altered, so they must not contain control characters or those invisible ones: a plugin whose `agent_id` does is refused at the handshake, and sessions and transcripts whose `agent_id` or `session_id` does are ignored.
+Displayed strings may contain anything, but the core removes terminal escape sequences, control characters and deceptive invisible characters from them. Those are direction marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and the zero-width U+200B, U+2060 and U+FEFF. Newlines and tabs are kept in `ConversationMessage::content` and become spaces in one-line fields such as `title`. Identifiers are never altered, so they must be at most 512 bytes long, without control characters or those invisible ones: a plugin with another `agent_id` is refused at the handshake, and sessions and transcripts with another `agent_id` or `session_id` are ignored.
 
 ### 2.1 `ProviderManifest`
 
@@ -441,6 +441,11 @@ Any notification targeting a session the user dismissed (`x` in the TUI) is igno
 - An agent has room for 2,000 pushed transcripts, and for 64 MiB of them. Those pushed longest ago are dropped first.
 
 A dropped session is not hidden for good, as a dismissed one is: the plugin can push it again.
+
+**So is the text of a session**, polled or pushed:
+
+- `pending_question` is cut to 240 characters, and any other text (such as `title`, `status_detail`, `peer_name`, `cwd` and the summary of a link) to 4 KiB.
+- Entries of `metadata` are kept while they fit in 16 KiB of JSON, in the order of their keys. One that does not fit is dropped whole.
 
 ### 3.6 Error Codes & Host Resilience
 

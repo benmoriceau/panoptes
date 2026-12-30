@@ -1,31 +1,46 @@
-//! Cleans the text the engine publishes or returns.
+//! Cleans the text the engine publishes or returns, and limits its size.
 //!
 //! Providers and plugins report text that agents read from anywhere, so every displayed string
-//! goes through [`display_text`](crate::display_text) once, where it enters the engine.
-//! Identifiers are looked up and passed on verbatim, so one with control characters, or invisible
-//! ones that make it look like another, is refused ([`is_displayable`]) instead of altered:
-//! altering it could make it name something else.
+//! goes through [`display_text`](crate::display_text) once, where it enters the engine. That
+//! also cuts one-line text to 4 KiB, and [`clean_session`] limits the rest of a session: the
+//! engine keeps thousands of them.
+//!
+//! Identifiers are looked up and passed on verbatim, so one that is too long, or has control
+//! characters or invisible ones that make it look like another, is refused ([`is_displayable`])
+//! instead of altered: altering it could make it name something else.
 
 use crate::conversation::Conversation;
 use crate::display_text::{
-    clean_line, clean_line_in_place, clean_text, clean_text_in_place, has_unsafe_chars,
+    clean_line, clean_line_in_place, clean_text, clean_text_in_place, is_usable_id, start_of,
 };
 use panoptes_dash_protocol::question::normalize_snapshot_question;
 use panoptes_dash_protocol::title::normalize_snapshot_title;
 use panoptes_dash_protocol::{
     ConversationMessage, ModelOption, ProviderQuota, SessionEndpoint, SessionLink, SessionSnapshot,
 };
+use serde_json::Value;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
+
+/// How much of a session's `metadata` is kept, in bytes of JSON.
+const MAX_METADATA: usize = 16 * 1024;
+
+/// How much of a session's `cwd` is kept, in bytes. No system opens a path this long (Linux
+/// stops at 4 KiB, macOS at 1 KiB), so a `cwd` that is cut still names no directory, and
+/// resuming a session in it is still refused.
+const MAX_CWD: usize = 8 * 1024;
 
 /// Whether `endpoint` can be shown as it is, which every published session's must be.
 pub(super) fn is_displayable(endpoint: &SessionEndpoint) -> bool {
-    !has_unsafe_chars(&endpoint.agent_id) && !has_unsafe_chars(&endpoint.session_id)
+    is_usable_id(&endpoint.agent_id) && is_usable_id(&endpoint.session_id)
 }
 
-/// Normalizes the title and pending question of `session` and cleans its displayed strings,
-/// except `cwd`: see [`clean_cwd`]. A detail left empty stays `Some`, because its presence is
-/// what blocks messages to a session waiting on a prompt.
+/// Normalizes the title and pending question of `session`, cleans its displayed strings and
+/// limits the size of its metadata. `cwd` is only cut when no directory can have it: see
+/// [`clean_cwd`]. A detail left empty stays `Some`, because its presence is what blocks messages
+/// to a session waiting on a prompt.
 pub(super) fn clean_session(session: &mut SessionSnapshot) {
     session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
     clean_line_in_place(&mut session.title);
@@ -40,9 +55,46 @@ pub(super) fn clean_session(session: &mut SessionSnapshot) {
     if let Some(usage) = &mut session.usage {
         clean_note(&mut usage.model);
     }
+    if let Some(cwd) = &mut session.cwd
+        && cwd.len() > MAX_CWD
+    {
+        *cwd = start_of(cwd, MAX_CWD).to_string();
+    }
+    limit_metadata(&mut session.metadata);
 }
 
-/// Cleans the `cwd` of a session that is published. The provider-verified copy keeps it exact,
+/// Drops the entries of `metadata` that do not fit in [`MAX_METADATA`] together with those
+/// before them. The others are kept as reported: a value cut short could mean something else.
+fn limit_metadata(metadata: &mut BTreeMap<String, Value>) {
+    let mut room = Room(MAX_METADATA);
+    metadata.retain(|key, value| {
+        let before = room.0;
+        let fits = serde_json::to_writer(&mut room, &(key, &*value)).is_ok();
+        if !fits {
+            room.0 = before;
+        }
+        fits
+    });
+}
+
+/// Takes what is written to it as long as it fits in this many bytes, and keeps none of it.
+struct Room(usize);
+
+impl io::Write for Room {
+    fn write(&mut self, written: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(written.len())
+            .ok_or(io::ErrorKind::FileTooLarge)?;
+        Ok(written.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Cleans the `cwd` of a session that is published. The provider-verified copy keeps it as is,
 /// because sessions are resumed and restarted in that directory.
 pub(super) fn clean_cwd(session: &mut SessionSnapshot) {
     clean_note(&mut session.cwd);
@@ -75,7 +127,7 @@ pub(super) fn clean_conversation(conversation: &mut Conversation) {
 
 /// Cleans quota labels, leaving out quotas whose `agent_id` cannot be shown.
 pub(super) fn clean_quotas(mut quotas: Vec<ProviderQuota>) -> Vec<ProviderQuota> {
-    quotas.retain(|quota| !has_unsafe_chars(&quota.agent_id));
+    quotas.retain(|quota| is_usable_id(&quota.agent_id));
     for quota in &mut quotas {
         clean_line_in_place(&mut quota.label);
     }
@@ -85,7 +137,7 @@ pub(super) fn clean_quotas(mut quotas: Vec<ProviderQuota>) -> Vec<ProviderQuota>
 /// Cleans model names, leaving out models whose `id` cannot be shown: selecting one is refused
 /// anyway.
 pub(super) fn clean_models(mut models: Vec<ModelOption>) -> Vec<ModelOption> {
-    models.retain(|model| !has_unsafe_chars(&model.id));
+    models.retain(|model| is_usable_id(&model.id));
     for model in &mut models {
         clean_note(&mut model.display_name);
     }
@@ -101,6 +153,7 @@ pub(super) fn clean_note(note: &mut Option<String>) {
 
 #[cfg(test)]
 mod tests {
+    use super::{MAX_CWD, MAX_METADATA, clean_cwd, clean_session, limit_metadata};
     use crate::adapter::{AdapterRegistry, PollContext};
     use crate::engine::DashboardEngine;
     use crate::error::{ResumeSessionError, SendError, StartSessionError};
@@ -108,11 +161,18 @@ mod tests {
     use crate::test_support::{
         FakeAdapter, ResumeFailure, SendFailure, StartFailure, endpoint, lock, session,
     };
+    use panoptes_dash_protocol::question::MAX_QUESTION_CHARS;
     use panoptes_dash_protocol::{
-        ModelOption, ProviderQuota, SessionSnapshot, SessionStatus, StartSessionParams,
+        ModelOption, ProviderQuota, SessionSnapshot, SessionStatus, SessionUsage,
+        StartSessionParams,
     };
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::Duration;
+
+    /// Length of a line that was cut, in bytes.
+    const LINE: usize = 4 * 1024;
 
     /// A note that would write the clipboard, set colors and reverse its text, and what is left
     /// of it.
@@ -154,6 +214,89 @@ mod tests {
         *lock(&adapter.links_error) = Some(HOSTILE.into());
         let state = engine_with(&adapter).tick_once().await;
         assert_eq!(state.errors, vec![format!("ag: link poll failed: {CLEAN}")]);
+    }
+
+    #[tokio::test]
+    async fn long_poll_errors_are_cut() {
+        let adapter = capable_adapter();
+        *lock(&adapter.poll_error) = Some("x".repeat(1_000_000));
+        let state = engine_with(&adapter).tick_once().await;
+        let [error] = &state.errors[..] else {
+            panic!("{} errors", state.errors.len());
+        };
+        assert!(error.starts_with("ag: xxx") && error.ends_with('…'));
+        assert_eq!(error.len(), LINE);
+    }
+
+    #[test]
+    fn long_texts_of_a_session_are_cut() {
+        let long = || Some("x".repeat(1_000_000));
+        let mut session = session("ag", "s1").build();
+        session.title = "x".repeat(1_000_000);
+        session.agent_display_name = "x".repeat(1_000_000);
+        session.status_detail = long();
+        session.pending_question = long();
+        session.peer_name = long();
+        session.cwd = long();
+        session.usage = Some(SessionUsage {
+            model: long(),
+            ..SessionUsage::default()
+        });
+        clean_session(&mut session);
+        let model = session
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.model.as_ref());
+        for text in [
+            Some(&session.title),
+            Some(&session.agent_display_name),
+            session.status_detail.as_ref(),
+            session.peer_name.as_ref(),
+            model,
+        ] {
+            assert_eq!(text.map(String::len), Some(LINE));
+        }
+        let question = session.pending_question.as_deref().unwrap();
+        assert!(question.chars().count() <= MAX_QUESTION_CHARS);
+        assert_eq!(session.cwd.as_deref().map(str::len), Some(MAX_CWD));
+
+        clean_cwd(&mut session);
+        assert_eq!(session.cwd.as_deref().map(str::len), Some(LINE));
+    }
+
+    /// The copy that sessions are resumed with keeps what no other directory can have.
+    #[test]
+    fn a_cwd_that_was_cut_names_no_directory() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut session = session("ag", "s1").build();
+        // `/./././…` leads to `dir`, for as long as the system accepts it.
+        session.cwd = Some(format!("{}{}", dir.path().display(), "/.".repeat(MAX_CWD)));
+        clean_session(&mut session);
+        let cwd = session.cwd.unwrap();
+        assert_eq!(cwd.len(), MAX_CWD);
+        assert!(std::fs::metadata(cwd).is_err());
+
+        let short = format!("{}{}", dir.path().display(), "/.".repeat(100));
+        assert!(std::fs::metadata(short).is_ok());
+    }
+
+    #[test]
+    fn metadata_keeps_the_entries_that_fit() {
+        let text = |len: usize| Value::String("x".repeat(len));
+        let mut metadata = BTreeMap::from([
+            ("a-small".to_string(), json!({ "nested": [1, 2.5, null] })),
+            ("b-large".to_string(), text(MAX_METADATA)),
+            ("c-half".to_string(), text(MAX_METADATA / 2)),
+            ("d-other-half".to_string(), text(MAX_METADATA / 2)),
+            ("e-last".to_string(), json!(true)),
+            ("k".repeat(MAX_METADATA), json!(1)),
+        ]);
+        let all = metadata.clone();
+        limit_metadata(&mut metadata);
+        let kept: Vec<_> = metadata.keys().map(String::as_str).collect();
+        assert_eq!(kept, ["a-small", "c-half", "e-last"]);
+        assert!(metadata.iter().all(|(key, value)| all[key] == *value));
+        assert!(serde_json::to_vec(&metadata).unwrap().len() <= MAX_METADATA);
     }
 
     #[tokio::test]

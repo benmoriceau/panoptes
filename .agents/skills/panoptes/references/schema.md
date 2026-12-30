@@ -2,7 +2,7 @@
 
 Reference schemas matching the types in `crates/panoptes-dash-protocol/src/` printed by `panoptes list --json`, `panoptes show <id> --json`, `panoptes send --json`, `panoptes start --json`, and `panoptes resume --json`.
 
-Text fields carry no terminal escape sequences, control characters (except newlines and tabs in message `content`) or invisible characters that disguise text, such as right-to-left overrides and zero-width spaces. `metadata` is passed through as the provider reported it.
+Text fields carry no terminal escape sequences, control characters (except newlines and tabs in message `content`) or invisible characters that disguise text, such as right-to-left overrides and zero-width spaces. Very long ones are cut and end in `…`. `metadata` is passed through as the provider reported it, without the entries that do not fit in 16 KiB of JSON.
 
 ## `DashboardState` (`list --json`)
 

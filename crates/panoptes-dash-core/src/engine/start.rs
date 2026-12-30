@@ -7,7 +7,7 @@
 
 use super::display;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions};
-use crate::display_text::has_unsafe_chars;
+use crate::display_text::is_usable_id;
 use crate::error::{SendError, StartSessionError, error_chain};
 use crate::provider_support::process::validate_model_name;
 use crate::terminal;
@@ -29,7 +29,7 @@ pub(super) async fn launch(
         .map_err(into_start_error)?;
     display::clean_note(&mut result.launch);
     // Such a session would never be published, so its id is of no use to the caller.
-    result.session_id = result.session_id.filter(|id| !has_unsafe_chars(id));
+    result.session_id = result.session_id.filter(|id| is_usable_id(id));
     if !result.ok {
         let reason = result
             .launch

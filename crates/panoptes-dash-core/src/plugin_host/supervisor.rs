@@ -455,7 +455,8 @@ mod tests {
             [
                 "plugin stopped, restarting it (attempt 1 of 5): exit status: 1",
                 "plugin stopped, restarting it (attempt 2 of 5): \
-                 plugin `p` declares an agent id with control or invisible characters",
+                 plugin `p` declares an agent id that is too long, or has control or \
+                 invisible characters",
             ]
         );
     }

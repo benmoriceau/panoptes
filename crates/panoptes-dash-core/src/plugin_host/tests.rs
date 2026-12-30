@@ -231,8 +231,9 @@ async fn start_fails_for_an_invalid_manifest() {
 #[rstest]
 #[case::control_characters("fake\u{1b}]0;OWNED\u{7}")]
 #[case::looks_like_a_built_in_agent("claude\u{200B}-code")]
+#[case::too_long(&"x".repeat(1_000))]
 #[tokio::test]
-async fn start_refuses_an_agent_id_with_unsafe_characters(#[case] agent_id: &str) {
+async fn start_refuses_an_agent_id_that_cannot_be_shown(#[case] agent_id: &str) {
     let installed = install(FakePlugin::capable(agent_id));
     let (result, _) = start(via_sh(&installed)).await;
     let err = result.err().expect("hostile agent id must fail");

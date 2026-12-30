@@ -86,7 +86,7 @@ the top of every module, which says what that module owns.
 | Polling, merging, closing and dismissing sessions | `crates/panoptes-dash-core/src/engine/{mod,poll,store}.rs` |
 | How long closed sessions stay, and how many sessions and transcripts a plugin can push | `crates/panoptes-dash-core/src/engine/{retention,pushed_conversations}.rs` |
 | Account quota checks, and how long their figures are kept | `crates/panoptes-dash-core/src/engine/quotas.rs`; the lookups are `crates/panoptes-dash-providers/src/*/quota.rs` |
-| Stripping terminal control codes and disguising invisible characters from displayed text | `crates/panoptes-dash-core/src/display_text.rs`, applied to each field in `engine/display.rs` |
+| Stripping terminal control codes and disguising invisible characters from displayed text, and limiting its length | `crates/panoptes-dash-core/src/display_text.rs`, applied to each field in `engine/display.rs` |
 | The transcript as the providers, the engine and the dashboard share it | `crates/panoptes-dash-core/src/conversation.rs` |
 | Communication links and clusters | `crates/panoptes-dash-core/src/engine/{links,clustering}.rs` |
 | Message routing, session launch, resume and restart, model and title changes, and their trust policy | `crates/panoptes-dash-core/src/engine/{send,start,resume,restart,model,title,conversation}.rs` |
