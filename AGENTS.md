@@ -172,9 +172,10 @@ each frame: layout::update (geometry) ─► view.rs + widgets (render only)
   terminal, saving tab groups) is an `Effect`. `effects.rs` runs it in the background and it
   comes back as an `AppEvent`.
 - Colours and icons come from `Theme` (`tui/theme.rs`); widgets never name a `Color`.
-- Keys come from `tui/keymap.rs`, the single source of truth: add a `Binding` to the table for
-  that mode, handle its command, and describe it in `tui/help.rs`. Footer, tab bar and dialog
-  hints and the help overlay are derived from those tables; never hard-code hint text.
+- Keys come from `tui/keymap/`, the single source of truth: add a `Binding` to the table for that
+  mode (in `dashboard.rs`, `detail.rs` or `dialogs.rs`), handle its command, and describe it in
+  `tui/help.rs`. Footer, tab bar and dialog hints and the help overlay are derived from those
+  tables; never hard-code hint text.
 - Overlays are variants of `state::modal::Modal`, so only one can be open at a time. Add a
   variant rather than another `Option` or boolean.
 - The selection is anchored to a session (`state/selection.rs`). Act on the anchored session,
