@@ -8,6 +8,7 @@
 pub mod centered;
 pub mod detail;
 pub mod graph;
+pub mod grid_rect;
 pub mod navigation;
 pub mod scene;
 pub mod scroll;

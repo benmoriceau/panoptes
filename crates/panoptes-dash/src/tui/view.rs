@@ -202,9 +202,9 @@ mod tests {
         NOTICE_MS, NewTabGroupState, Notice,
     };
     use crate::tui::test_support::{
-        FIXED_NOW_MS, IDLE_ID, WAITING_ID, WORKING_ID, app, app_with, app_with_groups,
-        conversation, endpoint, key, link, message, open_detail, press, render_screen,
-        sample_dashboard, select,
+        FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, app, app_with,
+        app_with_groups, conversation, dashboard, endpoint, key, link, message, open_detail, press,
+        render_screen, sample_dashboard, select, selected_id,
     };
     use crossterm::event::KeyCode;
     use panoptes_dash_protocol::{
@@ -949,5 +949,22 @@ mod tests {
         assert!(!rendered.contains("Quota"), "{rendered}");
         let last = rendered.lines().last().expect("the screen has rows");
         assert!(last.contains("q: Quit"), "{rendered}");
+    }
+
+    #[test]
+    fn a_grid_taller_than_65535_rows_still_shows_the_selected_tile() {
+        // One column of 9-row tiles: the last session starts at row 71,991.
+        let last = 7_999;
+        let sessions = (0..=last)
+            .map(|i| SessionBuilder::new(&format!("sess-{i}")).build())
+            .collect();
+        let mut app = app_with(dashboard(sessions), TabGroupStore::new_in_memory());
+        select(&mut app, last);
+        let rendered = render_screen(&mut app, 80, 30);
+        assert_eq!(app.grid.rects[last].y, 71_991);
+        assert_contains_all(&rendered, &["ID: sess-7998", "ID: sess-7999"]);
+
+        press(&mut app, key(KeyCode::Up));
+        assert_eq!(selected_id(&app).as_deref(), Some("sess-7998"));
     }
 }

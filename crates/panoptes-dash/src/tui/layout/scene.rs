@@ -3,6 +3,7 @@
 //! top-left of the (scrollable) grid canvas.
 
 use crate::tui::layout::graph::{ClusterLayout, compute_cluster_layout};
+use crate::tui::layout::grid_rect::GridRect;
 use panoptes_dash_protocol::{DashboardState, SessionGroup, SessionSnapshot};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use std::collections::{HashMap, HashSet};
@@ -32,14 +33,14 @@ pub enum SceneBand {
         /// The cluster.
         group: SessionGroup,
         /// Frame rectangle, borders included.
-        rect: Rect,
+        rect: GridRect,
         /// Graph layout of the cluster's tiles and wires (relative to the frame's inside).
         layout: ClusterLayout,
     },
     /// A row of standalone tiles: `(cell, tile rect)`.
     Row {
         /// Tiles in the row.
-        cells: Vec<(SceneCell, Rect)>,
+        cells: Vec<(SceneCell, GridRect)>,
     },
 }
 
@@ -49,11 +50,11 @@ pub struct DashboardScene {
     /// Bands from top to bottom.
     pub bands: Vec<SceneBand>,
     /// Tile rectangle of each visible session, by visible index.
-    pub tile_rects: Vec<Rect>,
+    pub tile_rects: Vec<GridRect>,
     /// Node number (`#n`) of each clustered session, by `(agent_id, session_id)`.
     pub node_numbers: HashMap<(String, String), usize>,
     /// Total height of all bands.
-    pub total_height: u16,
+    pub total_height: u32,
 }
 
 impl DashboardScene {
@@ -89,7 +90,7 @@ pub fn build_scene(
 ) -> DashboardScene {
     let total_tiles = visible.len() + usize::from(include_new_session);
     let mut scene = DashboardScene {
-        tile_rects: vec![Rect::default(); total_tiles],
+        tile_rects: vec![GridRect::default(); total_tiles],
         ..DashboardScene::default()
     };
     let clustered = add_cluster_bands(&mut scene, state, visible, width, selected_idx);
@@ -148,16 +149,15 @@ fn add_cluster_bands(
         }
 
         let layout = compute_cluster_layout(group, visible, &members, selected, inner_w);
-        let rect = Rect::new(0, scene.total_height, width, layout.inner_height + 2);
+        let rect = GridRect::new(0, scene.total_height, width, layout.framed_height());
         for node in &layout.nodes {
-            scene.tile_rects[node.visible_idx] = Rect::new(
-                rect.x + 1 + node.rect.x,
-                rect.y + 1 + node.rect.y,
-                node.rect.width,
-                node.rect.height,
-            );
+            let tile = GridRect::below(node.rect, rect.y + 1);
+            scene.tile_rects[node.visible_idx] = GridRect {
+                x: tile.x + 1,
+                ..tile
+            };
         }
-        scene.total_height += rect.height;
+        scene.total_height = rect.bottom();
         scene.bands.push(SceneBand::Cluster {
             cluster_index,
             group: group.clone(),
@@ -177,16 +177,17 @@ fn add_standalone_rows(
     width: u16,
 ) {
     let ratio_den = u32::try_from(cols).unwrap_or(u32::MAX);
+    // Every row has the same columns, so they are solved once: the solver is slow, and this runs
+    // on every frame.
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints((0..cols).map(|_| Constraint::Ratio(1, ratio_den)))
+        .split(Rect::new(0, 0, width, STANDALONE_TILE_HEIGHT));
     for chunk in remaining.chunks(cols) {
-        let row_rect = Rect::new(0, scene.total_height, width, STANDALONE_TILE_HEIGHT);
-        let col_areas = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints((0..cols).map(|_| Constraint::Ratio(1, ratio_den)))
-            .split(row_rect);
-        let cells: Vec<(SceneCell, Rect)> = chunk
+        let cells: Vec<(SceneCell, GridRect)> = chunk
             .iter()
-            .enumerate()
-            .map(|(col, &cell)| (cell, col_areas[col]))
+            .zip(columns.iter())
+            .map(|(&cell, &column)| (cell, GridRect::below(column, scene.total_height)))
             .collect();
         for &(cell, rect) in &cells {
             let rect_idx = match cell {
@@ -195,7 +196,7 @@ fn add_standalone_rows(
             };
             scene.tile_rects[rect_idx] = rect;
         }
-        scene.total_height += STANDALONE_TILE_HEIGHT;
+        scene.total_height += u32::from(STANDALONE_TILE_HEIGHT);
         scene.bands.push(SceneBand::Row { cells });
     }
 }
@@ -223,10 +224,10 @@ mod tests {
         let state = sample_dashboard();
         let scene = build_scene(&state, &state.sessions, 2, 120, 0, false);
         assert_eq!(scene.bands.len(), 2);
-        assert_eq!(scene.total_height, 2 * STANDALONE_TILE_HEIGHT);
-        assert_eq!(scene.tile_rects[0], Rect::new(0, 0, 60, 9));
-        assert_eq!(scene.tile_rects[1], Rect::new(60, 0, 60, 9));
-        assert_eq!(scene.tile_rects[2], Rect::new(0, 9, 60, 9));
+        assert_eq!(scene.total_height, 2 * u32::from(STANDALONE_TILE_HEIGHT));
+        assert_eq!(scene.tile_rects[0], GridRect::new(0, 0, 60, 9));
+        assert_eq!(scene.tile_rects[1], GridRect::new(60, 0, 60, 9));
+        assert_eq!(scene.tile_rects[2], GridRect::new(0, 9, 60, 9));
     }
 
     #[test]
@@ -234,10 +235,10 @@ mod tests {
         let state = sample_dashboard();
         let scene = build_scene(&state, &state.sessions, 2, 120, 4, true);
         assert_eq!(scene.tile_rects.len(), 5);
-        assert_eq!(scene.tile_rects[4], Rect::new(0, 18, 60, 9));
+        assert_eq!(scene.tile_rects[4], GridRect::new(0, 18, 60, 9));
 
         let empty_scene = build_scene(&state, &[], 2, 120, 0, true);
-        assert_eq!(empty_scene.tile_rects, [Rect::new(0, 0, 60, 9)]);
+        assert_eq!(empty_scene.tile_rects, [GridRect::new(0, 0, 60, 9)]);
         assert_eq!(empty_scene.bands.len(), 1);
     }
 

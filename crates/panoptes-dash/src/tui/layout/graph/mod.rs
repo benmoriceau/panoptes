@@ -22,7 +22,7 @@ mod wire_canvas;
 
 use panoptes_dash_protocol::{SessionGroup, SessionSnapshot};
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use std::collections::HashMap;
 
@@ -131,14 +131,21 @@ pub fn compute_cluster_layout(
 }
 
 impl ClusterLayout {
+    /// Rows of the cluster box, borders included.
+    pub fn framed_height(&self) -> u16 {
+        self.inner_height.saturating_add(2)
+    }
+
     /// Draws the wiring into `buf` with the inside of the cluster box at
-    /// `(origin_x, origin_y)`, clipped to the buffer. Highlighted cells are bold light magenta,
-    /// bare labels gray, everything else `base_color`.
-    pub fn render_wires(&self, buf: &mut Buffer, origin_x: u16, origin_y: u16, base_color: Color) {
+    /// `(origin_x, origin_y)`, which can lie above the buffer, clipped to the buffer.
+    /// Highlighted cells are bold light magenta, bare labels gray, everything else `base_color`.
+    pub fn render_wires(&self, buf: &mut Buffer, origin_x: u16, origin_y: i32, base_color: Color) {
         for (&(x, y), cell) in &self.wire_cells {
             let bx = origin_x.saturating_add(x);
-            let by = origin_y.saturating_add(y);
-            if bx >= buf.area.right() || by >= buf.area.bottom() {
+            let Ok(by) = u16::try_from(origin_y.saturating_add(i32::from(y))) else {
+                continue;
+            };
+            if !buf.area.contains(Position::new(bx, by)) {
                 continue;
             }
             let Some(ch) = cell_glyph(cell) else {

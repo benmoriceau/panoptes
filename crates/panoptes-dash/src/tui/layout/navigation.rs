@@ -1,6 +1,6 @@
 //! Moving the selection between tiles by screen position.
 
-use ratatui::layout::Rect;
+use super::grid_rect::GridRect;
 
 /// Direction of a selection move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,17 +15,22 @@ pub enum SpatialDir {
     Down,
 }
 
+/// Row of the middle of `rect`.
+fn centre_y(rect: GridRect) -> u32 {
+    rect.y.saturating_add(u32::from(rect.height) / 2)
+}
+
 /// Index of the nearest tile from `current` in direction `dir`, if any.
 ///
 /// Vertical moves pick the closest row, then the closest horizontal centre; horizontal moves
 /// only consider tiles overlapping the current row.
-pub fn move_spatial(rects: &[Rect], current: usize, dir: SpatialDir) -> Option<usize> {
+pub fn move_spatial(rects: &[GridRect], current: usize, dir: SpatialDir) -> Option<usize> {
     let cur = *rects.get(current)?;
     if cur.width == 0 || cur.height == 0 {
         return None;
     }
     let cur_cx = i32::from(cur.x) + i32::from(cur.width) / 2;
-    let cur_cy = i32::from(cur.y) + i32::from(cur.height) / 2;
+    let cur_cy = centre_y(cur);
 
     match dir {
         SpatialDir::Up => rects
@@ -33,7 +38,7 @@ pub fn move_spatial(rects: &[Rect], current: usize, dir: SpatialDir) -> Option<u
             .enumerate()
             .filter(|&(i, r)| i != current && r.width > 0 && r.bottom() <= cur.y)
             .min_by_key(|&(_, r)| {
-                let dy = i32::from(cur.y - r.bottom());
+                let dy = cur.y - r.bottom();
                 let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
                 (dy, (r_cx - cur_cx).abs())
             })
@@ -43,7 +48,7 @@ pub fn move_spatial(rects: &[Rect], current: usize, dir: SpatialDir) -> Option<u
             .enumerate()
             .filter(|&(i, r)| i != current && r.width > 0 && r.y >= cur.bottom())
             .min_by_key(|&(_, r)| {
-                let dy = i32::from(r.y - cur.bottom());
+                let dy = r.y - cur.bottom();
                 let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
                 (dy, (r_cx - cur_cx).abs())
             })
@@ -61,8 +66,7 @@ pub fn move_spatial(rects: &[Rect], current: usize, dir: SpatialDir) -> Option<u
             })
             .min_by_key(|&(_, r)| {
                 let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
-                let r_cy = i32::from(r.y) + i32::from(r.height) / 2;
-                ((cur_cx - r_cx).abs(), (r_cy - cur_cy).abs())
+                ((cur_cx - r_cx).abs(), centre_y(*r).abs_diff(cur_cy))
             })
             .map(|(i, _)| i),
         SpatialDir::Right => rects
@@ -78,8 +82,7 @@ pub fn move_spatial(rects: &[Rect], current: usize, dir: SpatialDir) -> Option<u
             })
             .min_by_key(|&(_, r)| {
                 let r_cx = i32::from(r.x) + i32::from(r.width) / 2;
-                let r_cy = i32::from(r.y) + i32::from(r.height) / 2;
-                ((r_cx - cur_cx).abs(), (r_cy - cur_cy).abs())
+                ((r_cx - cur_cx).abs(), centre_y(*r).abs_diff(cur_cy))
             })
             .map(|(i, _)| i),
     }
@@ -91,12 +94,12 @@ mod tests {
     use rstest::rstest;
 
     /// A 2x2 grid of 20x8 tiles.
-    fn grid() -> Vec<Rect> {
+    fn grid() -> Vec<GridRect> {
         vec![
-            Rect::new(0, 0, 20, 8),
-            Rect::new(20, 0, 20, 8),
-            Rect::new(0, 8, 20, 8),
-            Rect::new(20, 8, 20, 8),
+            GridRect::new(0, 0, 20, 8),
+            GridRect::new(20, 0, 20, 8),
+            GridRect::new(0, 8, 20, 8),
+            GridRect::new(20, 8, 20, 8),
         ]
     }
 
@@ -120,15 +123,18 @@ mod tests {
 
     #[test]
     fn empty_current_rect_cannot_move() {
-        assert_eq!(move_spatial(&[Rect::default()], 0, SpatialDir::Down), None);
+        assert_eq!(
+            move_spatial(&[GridRect::default()], 0, SpatialDir::Down),
+            None
+        );
     }
 
     #[test]
     fn down_prefers_the_horizontally_closest_tile() {
         let rects = vec![
-            Rect::new(30, 0, 20, 8),
-            Rect::new(0, 8, 20, 8),
-            Rect::new(35, 8, 20, 8),
+            GridRect::new(30, 0, 20, 8),
+            GridRect::new(0, 8, 20, 8),
+            GridRect::new(35, 8, 20, 8),
         ];
         assert_eq!(move_spatial(&rects, 0, SpatialDir::Down), Some(2));
     }

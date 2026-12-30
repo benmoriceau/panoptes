@@ -28,8 +28,8 @@ pub use tabs::{ActiveTab, TabSummary, neighbour_tab, numbered_tab, tab_index, ta
 pub use text_area::TextArea;
 
 use crate::tab_groups::TabGroupStore;
+use crate::tui::layout::grid_rect::GridRect;
 use panoptes_dash_protocol::{DashboardState, SessionEndpoint, SessionSnapshot, SessionStatus};
-use ratatui::layout::Rect;
 use std::collections::HashSet;
 
 /// What the user chose to see: filters, sort order and detail-view preferences.
@@ -103,7 +103,7 @@ pub fn visible_sessions(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GridView {
     /// Vertical scroll of the tile grid, in rows.
-    pub scroll_y: u16,
+    pub scroll_y: u32,
     /// Width of the grid in the last frame (`None` before the first frame).
     pub width: Option<u16>,
     /// The sessions of the last frame's tiles, in visible order.
@@ -111,7 +111,7 @@ pub struct GridView {
     /// Whether the last frame included the trailing `+` "New Session" tile.
     pub has_new_session: bool,
     /// Their rectangles, in grid coordinates (trailing entry is the `+` tile when present).
-    pub rects: Vec<Rect>,
+    pub rects: Vec<GridRect>,
 }
 
 impl GridView {
@@ -121,7 +121,7 @@ impl GridView {
         width: u16,
         visible: &[SessionSnapshot],
         has_new_session: bool,
-        rects: &[Rect],
+        rects: &[GridRect],
     ) {
         self.width = Some(width);
         self.tiles = visible.iter().map(endpoint_of).collect();
@@ -138,7 +138,11 @@ impl GridView {
     }
 
     /// The recorded rectangles, if they were laid out for exactly `visible` and `has_new_session`.
-    pub fn rects_for(&self, visible: &[SessionSnapshot], has_new_session: bool) -> Option<&[Rect]> {
+    pub fn rects_for(
+        &self,
+        visible: &[SessionSnapshot],
+        has_new_session: bool,
+    ) -> Option<&[GridRect]> {
         let same = self.has_new_session == has_new_session
             && self.tiles.len() == visible.len()
             && self
@@ -304,7 +308,7 @@ mod tests {
     fn grid_rects_are_reused_only_for_the_same_tiles() {
         let state = sample_dashboard();
         let mut grid = GridView::default();
-        let rects = vec![Rect::new(0, 0, 1, 1); state.sessions.len()];
+        let rects = vec![GridRect::new(0, 0, 1, 1); state.sessions.len()];
         grid.record(120, &state.sessions, false, &rects);
         assert_eq!(
             grid.rects_for(&state.sessions, false),

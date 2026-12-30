@@ -17,6 +17,9 @@ pub struct ClusterFrame<'a> {
     pub layout: &'a ClusterLayout,
     /// Messages exchanged inside the cluster.
     pub message_count: usize,
+    /// Rows of the frame scrolled out above the area it is drawn on. An area too short for the
+    /// other rows shows the first of them: the frame is only closed where its real ends are.
+    pub first_row: u16,
     /// Colours.
     pub theme: &'a Theme,
 }
@@ -30,16 +33,23 @@ impl Widget for ClusterFrame<'_> {
             self.layout.nodes.len(),
             self.message_count
         );
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
+        let mut block = Block::default().border_type(BorderType::Rounded);
+        let mut borders = Borders::LEFT | Borders::RIGHT;
+        if self.first_row == 0 {
+            borders |= Borders::TOP;
+            block = block.title(Span::styled(title, self.theme.bold(color)));
+        }
+        if self.first_row.saturating_add(area.height) >= self.layout.framed_height() {
+            borders |= Borders::BOTTOM;
+        }
+        block
+            .borders(borders)
             .border_style(self.theme.fg(color))
-            .title(Span::styled(title, self.theme.bold(color)))
             .render(area, buf);
         self.layout.render_wires(
             buf,
             area.x.saturating_add(1),
-            area.y.saturating_add(1),
+            i32::from(area.y) + 1 - i32::from(self.first_row),
             color,
         );
     }
@@ -55,10 +65,7 @@ mod tests {
     };
     use panoptes_dash_protocol::{LinkDirection, SessionGroup};
 
-    #[test]
-    fn renders_title_and_wires() {
-        let theme = Theme::default();
-        let sessions = sample_sessions();
+    fn layout() -> ClusterLayout {
         let links = vec![
             link(IDLE_ID, WAITING_ID, LinkDirection::SourceToTarget, 1),
             link(WAITING_ID, WORKING_ID, LinkDirection::Bidirectional, 3),
@@ -73,14 +80,44 @@ mod tests {
             links,
             last_activity_ms: 0,
         };
-        let layout = compute_cluster_layout(&group, &sessions, &[0, 1, 2], None, 98);
-        let frame = ClusterFrame {
+        compute_cluster_layout(&group, &sample_sessions(), &[0, 1, 2], None, 98)
+    }
+
+    fn frame<'a>(layout: &'a ClusterLayout, theme: &'a Theme) -> ClusterFrame<'a> {
+        ClusterFrame {
             cluster_index: 0,
-            layout: &layout,
+            layout,
             message_count: 4,
-            theme: &theme,
-        };
-        let buf = render_widget(frame, 100, layout.inner_height + 2);
+            first_row: 0,
+            theme,
+        }
+    }
+
+    #[test]
+    fn renders_title_and_wires() {
+        let (theme, layout) = (Theme::default(), layout());
+        let buf = render_widget(frame(&layout, &theme), 100, layout.framed_height());
         insta::assert_snapshot!(buffer_text(&buf));
+    }
+
+    #[test]
+    fn a_cut_frame_shows_the_rows_that_are_left() {
+        let (theme, layout) = (Theme::default(), layout());
+        let rows = layout.framed_height();
+        let whole = render_widget(frame(&layout, &theme), 100, rows);
+        for (first_row, height) in [(0, rows - 1), (1, rows - 1), (5, 4), (rows - 1, 1)] {
+            let cut = ClusterFrame {
+                first_row,
+                ..frame(&layout, &theme)
+            };
+            let buf = render_widget(cut, 100, height);
+            for (x, y) in (0..100).flat_map(|x| (0..height).map(move |y| (x, y))) {
+                assert_eq!(
+                    buf[(x, y)],
+                    whole[(x, first_row + y)],
+                    "({x}, {y}) of {height} rows from {first_row}"
+                );
+            }
+        }
     }
 }
