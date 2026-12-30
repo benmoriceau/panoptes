@@ -338,7 +338,7 @@ sequenceDiagram
 |---|---|---|
 | `agent.handshake` | `3 s` | Failure aborts loading that plugin. |
 | `agent.list_sessions` | `800 ms` | Runs sequentially before `agent.list_links` within the engine's `850 ms` per-adapter poll budget. |
-| `agent.list_links` | `800 ms` | Must complete together with `agent.list_sessions` inside `850 ms`. |
+| `agent.list_links` | `800 ms` | Should complete together with `agent.list_sessions` inside `850 ms`. Later than that, the sessions are still used, the previous links are kept, and the timeout is reported. |
 | `agent.get_conversation` | `1500 ms` | On-demand when opening a session detail view, or for `show`. |
 | `agent.send_message` | `3 s` | Only invoked if `supports_send_message` is `true` and the session is verified in the plugin's own poll. |
 | `agent.start_session` | `5 s` | Only invoked if `supports_start_session` is `true`. |

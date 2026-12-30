@@ -215,6 +215,8 @@ pub(crate) struct FakeAdapter {
     pub(crate) links_error: Mutex<Option<String>>,
     pub(crate) conversation_error: Mutex<Option<String>>,
     pub(crate) poll_delay: Mutex<Option<Duration>>,
+    /// How long `poll_links` takes.
+    pub(crate) links_delay: Mutex<Option<Duration>>,
     /// When set, `poll_sessions` waits for this to be notified first.
     pub(crate) poll_gate: Mutex<Option<Arc<Notify>>>,
     pub(crate) send_failure: Mutex<Option<SendFailure>>,
@@ -257,6 +259,7 @@ impl FakeAdapter {
             links_error: Mutex::new(None),
             conversation_error: Mutex::new(None),
             poll_delay: Mutex::new(None),
+            links_delay: Mutex::new(None),
             poll_gate: Mutex::new(None),
             send_failure: Mutex::new(None),
             sent: Mutex::new(Vec::new()),
@@ -435,6 +438,10 @@ impl AgentAdapter for FakeAdapter {
         _ctx: &PollContext,
         _sessions: &[SessionSnapshot],
     ) -> AdapterResult<Vec<SessionLink>> {
+        let delay = *lock(&self.links_delay);
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         if let Some(err) = lock(&self.links_error).clone() {
             return Err(AdapterError::other(err));
         }

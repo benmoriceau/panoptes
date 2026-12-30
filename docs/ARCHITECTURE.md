@@ -139,7 +139,7 @@ sequenceDiagram
         Eng->>Store: "drain ingest_rx, then dismiss_rx"
         par Concurrent adapter poll (850ms timeout each)
             Eng->>Ad: "poll_sessions(&ctx) then poll_links(&ctx, &sessions)"
-            Ad-->>Eng: "sessions + links (or error/timeout)"
+            Ad-->>Eng: "sessions, then links (either may fail or time out)"
         and Keep draining ingest_rx
             Eng->>Store: "apply_notification(notification)"
         end
@@ -332,6 +332,7 @@ Startup order in `Runtime::start`:
   - Maintains `sessions` (merged display view), `verified` (provider-polled copies only), `pushed` (endpoints written by push notifications not yet observed in a poll), `dismissed` (ignored for the remainder of the run), `arrival_seq` (monotonically increasing sequence assigned when each endpoint first enters `sessions`), `polled_links`, and `pushed_links`.
   - Within one arrival batch (`apply_polls` or `SessionsSnapshot`), new endpoints are ordered closed-before-open, then older `started_at_ms` (fallback `updated_at_ms`) before newer (tie-breaking on endpoint reversed) before assigning sequences, matching the initial screen layout. Once assigned, an endpoint keeps its arrival sequence across status/timestamp updates and close/resume until `dismiss`.
   - When a `supports_poll` provider stops reporting a previously open non-pushed session, `SessionStore` retains it with `status = SessionStatus::Close`, `pid = None`, and `status_detail = Some("session closed")`.
+  - Sessions that arrived are applied even when the links of their provider fail or miss the deadline. The provider then keeps its previous links, and the problem is reported in `DashboardState::errors`.
   - Polled sessions with an empty `agent_id` inherit the adapter's `agent_id`; sessions claiming another `agent_id` are dropped and reported in `DashboardState::errors`.
   - `SessionUpsert` with `updated_at_ms == 0` is stamped with the engine's current clock (`now_ms()`).
 - **Display Text (`display.rs`, on top of `display_text.rs`)**:
