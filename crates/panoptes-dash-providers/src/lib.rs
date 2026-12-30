@@ -10,6 +10,7 @@ pub mod antigravity;
 pub mod claude;
 pub(crate) mod panoptes_peers;
 pub(crate) mod pricing;
+pub(crate) mod timestamp;
 pub(crate) mod transcript_cache;
 
 use antigravity::AntigravityAdapter;

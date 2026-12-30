@@ -3,7 +3,9 @@
 //! and `workspace_uris` parsing.
 
 use super::discovery::{CMD_TIMEOUT, hex_val, is_valid_session_id};
-use chrono::{DateTime, NaiveDateTime};
+use crate::timestamp::rfc3339_ms;
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use panoptes_dash_core::provider_support::jsonl::modified_ms;
 use panoptes_dash_core::terminal::{CommandRunner, CommandSpec, RunError};
 use serde::Deserialize;
@@ -406,29 +408,16 @@ fn parse_summary_rows(raw: &str, db_path: &Path) -> Option<HashMap<String, DbSum
 /// Parses RFC 3339 or SQLite/Go space-separated timestamps into Unix epoch milliseconds.
 pub(super) fn parse_timestamp_ms(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return u64::try_from(dt.timestamp_millis()).ok();
-    }
-    // Go `time.Time` / SQLite drivers often write `YYYY-MM-DD HH:MM:SS.ffffff+00:00`.
-    let normalized = if trimmed.len() > 10 && trimmed.as_bytes()[10] == b' ' {
-        let mut owned = trimmed.to_string();
-        owned.replace_range(10..11, "T");
-        owned
-    } else {
-        trimmed.to_string()
-    };
-    if let Ok(dt) = DateTime::parse_from_rfc3339(&normalized) {
-        return u64::try_from(dt.timestamp_millis()).ok();
-    }
-    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(&normalized, fmt) {
-            return u64::try_from(naive.and_utc().timestamp_millis()).ok();
-        }
-    }
-    None
+    // Go `time.Time` / SQLite drivers often write `YYYY-MM-DD HH:MM:SS.ffffff+00:00`, which reads
+    // as RFC 3339. Without an offset, the time is UTC.
+    let ms = rfc3339_ms(trimmed).or_else(|| {
+        let time = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"]
+            .iter()
+            .find_map(|format| DateTime::strptime(format, trimmed).ok())?;
+        let utc = TimeZone::UTC.to_timestamp(time).ok()?;
+        Some(utc.as_millisecond())
+    })?;
+    u64::try_from(ms).ok()
 }
 
 /// Extracts the first local workspace path from `workspace_uris` (`["file:///..."]`).
@@ -492,7 +481,19 @@ mod tests {
     #[rstest]
     #[case::rfc3339("2026-12-10T06:26:57.681Z", Some(1_796_884_017_681))]
     #[case::sqlite_space_offset("2026-12-10 06:26:57.681+00:00", Some(1_796_884_017_681))]
+    #[case::sqlite_offset("2026-12-10 11:56:57.681234+05:30", Some(1_796_884_017_681))]
+    #[case::sqlite_utc("2026-12-10 06:26:57Z", Some(1_796_884_017_000))]
     #[case::sqlite_naive("2026-12-10 06:26:57", Some(1_796_884_017_000))]
+    #[case::sqlite_naive_fraction("2026-12-10 06:26:57.681234567", Some(1_796_884_017_681))]
+    #[case::naive_with_a_t("2026-12-10T06:26:57.6", Some(1_796_884_017_600))]
+    #[case::surrounding_space(" 2026-12-10 06:26:57\n", Some(1_796_884_017_000))]
+    #[case::go_zero_time("0001-01-01 00:00:00+00:00", None)]
+    #[case::go_string("2026-12-10 06:26:57.681 +0000 UTC", None)]
+    #[case::date("2026-12-10", None)]
+    #[case::unix_time("1796884017", None)]
+    #[case::no_such_day("2026-02-30 06:26:57", None)]
+    #[case::hour_24("2026-12-10 24:00:00", None)]
+    #[case::not_ascii("２０２６-12-10 06:26:57", None)]
     #[case::empty("", None)]
     #[case::garbage("not-a-time", None)]
     fn parses_timestamp_formats(#[case] raw: &str, #[case] expected: Option<u64>) {

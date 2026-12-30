@@ -1,7 +1,8 @@
 //! Human-readable formatting shared by CLI output and the TUI: session status icons, token
 //! counts, USD costs, relative ages, wall-clock times and home-relative paths.
 
-use chrono::{DateTime, Local, Utc};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use panoptes_dash_protocol::{SessionStatus, SessionUsage};
 
 /// How a session status is displayed.
@@ -246,16 +247,17 @@ pub enum ClockZone {
 impl ClockZone {
     /// Formats a Unix timestamp in milliseconds as `HH:MM:SS`, or `--:--:--` when out of range.
     pub fn format_ms(self, ms: u64) -> String {
-        let Some(utc) = i64::try_from(ms / 1000)
+        let Some(time) = i64::try_from(ms)
             .ok()
-            .and_then(|secs| DateTime::<Utc>::from_timestamp(secs, 0))
+            .and_then(|ms| Timestamp::from_millisecond(ms).ok())
         else {
             return "--:--:--".to_string();
         };
-        match self {
-            ClockZone::Local => DateTime::<Local>::from(utc).format("%H:%M:%S").to_string(),
-            ClockZone::Utc => utc.format("%H:%M:%S").to_string(),
-        }
+        let zone = match self {
+            ClockZone::Local => TimeZone::system(),
+            ClockZone::Utc => TimeZone::UTC,
+        };
+        zone.to_datetime(time).strftime("%H:%M:%S").to_string()
     }
 }
 
@@ -436,12 +438,65 @@ mod tests {
         assert_eq!(ClockZone::Utc.format_ms(1_700_000_000_000), "22:13:20");
     }
 
+    /// The times that [`prints_local_times`] prints, in Unix milliseconds.
+    const LOCAL_TIMES_MS: &str = "PANOPTES_TEST_LOCAL_TIMES_MS";
+
+    /// Prints local times in the time zone of its own process, which a test cannot change for
+    /// itself. Run by [`local_times_in`].
     #[test]
-    fn local_clock_matches_chrono_local_conversion() {
-        let expected = DateTime::<Utc>::from_timestamp(1_700_000_000, 0)
-            .map(|dt| DateTime::<Local>::from(dt).format("%H:%M:%S").to_string())
+    #[ignore = "run by the tests that need another time zone"]
+    fn prints_local_times() {
+        let times = std::env::var(LOCAL_TIMES_MS).unwrap_or_default();
+        for ms in times.split_whitespace() {
+            println!("local {}", ClockZone::Local.format_ms(ms.parse().unwrap()));
+        }
+    }
+
+    /// What [`ClockZone::Local`] makes of `times_ms` when `TZ` is `time_zone`.
+    fn local_times_in(time_zone: &str, times_ms: &[u64]) -> Vec<String> {
+        let times: Vec<String> = times_ms.iter().map(u64::to_string).collect();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "format::tests::prints_local_times"])
+            .args(["--ignored", "--nocapture"])
+            .env(LOCAL_TIMES_MS, times.join(" "))
+            .env("TZ", time_zone)
+            .output()
             .unwrap();
-        assert_eq!(ClockZone::Local.format_ms(1_700_000_000_000), expected);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| Some(line.split_once("local ")?.1.to_string()))
+            .collect()
+    }
+
+    /// Central European Time as a rule, which needs no time zone database.
+    const CENTRAL_EUROPE: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
+
+    #[rstest]
+    #[case::fixed_offset("IST-5:30", 1_700_000_000_000, "03:43:20")]
+    #[case::before_the_clocks_go_forward(CENTRAL_EUROPE, 1_774_745_999_999, "01:59:59")]
+    #[case::after_the_clocks_went_forward(CENTRAL_EUROPE, 1_774_746_000_000, "03:00:00")]
+    #[case::before_the_clocks_go_back(CENTRAL_EUROPE, 1_792_889_999_999, "02:59:59")]
+    #[case::after_the_clocks_went_back(CENTRAL_EUROPE, 1_792_890_000_000, "02:00:00")]
+    fn local_clock_follows_the_time_zone_and_its_daylight_saving(
+        #[case] time_zone: &str,
+        #[case] ms: u64,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(local_times_in(time_zone, &[ms]), [expected]);
+    }
+
+    #[test]
+    fn local_clock_knows_the_named_time_zones() {
+        if !std::path::Path::new("/usr/share/zoneinfo/America/New_York").exists() {
+            return;
+        }
+        // A winter and a summer time.
+        assert_eq!(
+            local_times_in("America/New_York", &[1_700_000_000_000, 1_720_000_000_000]),
+            ["17:13:20", "05:46:40"]
+        );
     }
 
     #[rstest]

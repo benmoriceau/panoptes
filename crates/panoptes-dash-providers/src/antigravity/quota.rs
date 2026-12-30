@@ -134,8 +134,7 @@ fn format_group_label(name: &str, multiple: bool) -> String {
 }
 
 fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
-    let dt = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
-    u64::try_from(dt.timestamp_millis()).ok()
+    u64::try_from(crate::timestamp::rfc3339_ms(raw)?).ok()
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //! Only the fields the dashboard reads are declared, so multi-megabyte payloads such as
 //! `toolUseResult` or `api-request-blob` are skipped by serde without building a JSON tree.
 
-use chrono::DateTime;
+use crate::timestamp::rfc3339_ms;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -197,8 +197,8 @@ impl TranscriptLine {
 
     /// The line's RFC 3339 `timestamp` in Unix milliseconds (clamped at 0), if it parses.
     pub fn timestamp_ms(&self) -> Option<u64> {
-        let parsed = DateTime::parse_from_rfc3339(self.timestamp.as_deref()?).ok()?;
-        Some(u64::try_from(parsed.timestamp_millis()).unwrap_or(0))
+        let parsed = rfc3339_ms(self.timestamp.as_deref()?)?;
+        Some(u64::try_from(parsed).unwrap_or(0))
     }
 
     /// The record this line holds.

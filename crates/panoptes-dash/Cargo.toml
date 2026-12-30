@@ -27,11 +27,12 @@ panoptes-dash-core = { workspace = true }
 panoptes-dash-protocol = { workspace = true }
 panoptes-dash-providers = { workspace = true }
 anyhow = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true }
 crossterm = { workspace = true }
 dirs = { workspace = true }
 futures-util = { workspace = true }
+# The bundled time zones are for Windows, which has none of its own; Unix builds leave them out.
+jiff = { workspace = true, features = ["tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 ratatui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -238,7 +238,7 @@ fn setup_antigravity_fixture() -> (TempDir, PathBuf, KillOnDrop) {
     )
     .unwrap();
 
-    let now_rfc = chrono::Utc::now().to_rfc3339();
+    let now_rfc = jiff::Timestamp::now().to_string();
     let sql = format!(
         r#"
         CREATE TABLE conversation_summaries (
@@ -403,7 +403,7 @@ async fn antigravity_keeps_valid_rows_next_to_unexpected_sqlite_types() {
     let agy_dir = dir.path().join("antigravity_home");
     let app_dir = agy_dir.join("antigravity");
     fs::create_dir_all(&app_dir).unwrap();
-    let now_rfc = chrono::Utc::now().to_rfc3339();
+    let now_rfc = jiff::Timestamp::now().to_string();
     let sql = format!(
         r#"
         CREATE TABLE conversation_summaries (
