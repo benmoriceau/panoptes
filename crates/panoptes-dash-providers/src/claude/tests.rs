@@ -1,13 +1,15 @@
 //! End-to-end tests of `ClaudeAdapter` over a temporary `~/.claude` directory.
 
 use super::test_support::{
-    ClaudeHome, DEAD_PID, PidJson, RecordingDelivery, append_line, live_pid, session_snapshot,
-    set_mtime,
+    ClaudeHome, DEAD_PID, OTHER_LIVE_PID, PidJson, RecordingDelivery, append_line, live_pid,
+    session_snapshot, set_mtime,
 };
 use super::*;
-use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, PollContext};
+use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, LaunchOptions, PollContext};
 use panoptes_dash_core::engine::DashboardEngine;
-use panoptes_dash_core::error::{AdapterError, ResumeSessionError, SendError};
+use panoptes_dash_core::error::{
+    AdapterError, RestartSessionError, ResumeSessionError, SendError, StartSessionError,
+};
 use panoptes_dash_core::terminal::CommandOutput;
 use panoptes_dash_core::terminal::testing::FakeRunner;
 use panoptes_dash_protocol::{LinkDirection, MessageRole, SessionEndpoint, SessionStatus};
@@ -782,6 +784,245 @@ async fn session_whose_project_was_deleted_is_not_resumed_elsewhere() {
         ),
         "{err:?}"
     );
+    assert!(launcher.launched().is_empty());
+}
+
+/// Has the test process run `session_id` in `project`, and returns the session as polled.
+async fn live_session_in(
+    home: &ClaudeHome,
+    adapter: &ClaudeAdapter,
+    session_id: &str,
+    project: &Path,
+) -> SessionSnapshot {
+    home.write_pid_file(
+        &PidJson::new(live_pid(), session_id)
+            .set("status", "idle")
+            .set("cwd", project.display().to_string()),
+    );
+    let session = find(&poll(adapter).await, session_id).clone();
+    assert_eq!(session.status, SessionStatus::Idle);
+    assert_eq!(session.pid, Some(live_pid()));
+    session
+}
+
+async fn restart_refusal(
+    adapter: &ClaudeAdapter,
+    session: &SessionSnapshot,
+) -> RestartSessionError {
+    match adapter
+        .restart_session(session, None, &LaunchOptions::default())
+        .await
+    {
+        Err(AdapterError::RestartSession(err)) => err,
+        other => panic!("expected a restart refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn restart_stops_the_process_once_and_resumes_in_the_project_directory() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(project.join("sub")).unwrap();
+    closed_session_in(&home, "restart-me", &project);
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    assert!(adapter.manifest().supports_restart_session);
+    let session = live_session_in(&home, &adapter, "restart-me", &project.join("sub")).await;
+
+    let res = adapter
+        .restart_session(
+            &session,
+            Some("opus"),
+            &LaunchOptions {
+                anchor_pid: Some(4321),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(res.ok);
+    assert_eq!(res.launch.as_deref(), Some("recorded-terminal"));
+    assert_eq!(terminator.stopped(), [live_pid()]);
+    let launched = launcher.launched();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].program, "claude");
+    assert_eq!(launched[0].args, ["--resume=restart-me", "--model=opus"]);
+    assert_eq!(launched[0].cwd, project);
+    assert_eq!(launched[0].anchor_pid, Some(4321));
+}
+
+#[tokio::test]
+async fn restart_of_a_session_that_exited_since_the_last_poll_stops_nothing() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    closed_session_in(&home, "exited", &project);
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    let session = live_session_in(&home, &adapter, "exited", &project).await;
+    fs::remove_file(home.sessions_dir().join(format!("{}.json", live_pid()))).unwrap();
+
+    adapter
+        .restart_session(&session, None, &LaunchOptions::default())
+        .await
+        .unwrap();
+
+    assert!(terminator.stopped().is_empty());
+    assert_eq!(launcher.launched().len(), 1);
+}
+
+#[tokio::test]
+async fn restart_leaves_a_session_without_a_transcript_running() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    let session = live_session_in(&home, &adapter, "fresh", &project).await;
+
+    assert_eq!(
+        restart_refusal(&adapter, &session).await,
+        RestartSessionError::NotRestartable("the conversation is no longer on disk".into())
+    );
+    assert!(terminator.stopped().is_empty());
+    assert!(launcher.launched().is_empty());
+}
+
+#[tokio::test]
+async fn restart_leaves_a_session_in_an_unknown_directory_running() {
+    let home = ClaudeHome::new();
+    home.write_transcript("-work-app", "nowhere", "{}\n");
+    home.write_pid_file(&PidJson::new(live_pid(), "nowhere").set("status", "idle"));
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    let session = find(&poll(&adapter).await, "nowhere").clone();
+    assert_eq!(session.cwd, None);
+
+    assert_eq!(
+        restart_refusal(&adapter, &session).await,
+        RestartSessionError::NotRestartable("the directory the session ran in is unknown".into())
+    );
+    assert!(terminator.stopped().is_empty());
+    assert!(launcher.launched().is_empty());
+}
+
+#[tokio::test]
+async fn restart_leaves_a_session_whose_project_was_deleted_running() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    closed_session_in(&home, "orphan", &project);
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    let session = live_session_in(&home, &adapter, "orphan", &project).await;
+    fs::remove_dir_all(&project).unwrap();
+
+    let err = restart_refusal(&adapter, &session).await;
+
+    assert!(
+        matches!(&err, RestartSessionError::NotRestartable(reason)
+            if reason.contains("working directory")),
+        "{err:?}"
+    );
+    assert!(terminator.stopped().is_empty());
+    assert!(launcher.launched().is_empty());
+}
+
+#[tokio::test]
+async fn restart_leaves_a_session_with_no_terminal_to_reopen_it_in_running() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    closed_session_in(&home, "no-terminal", &project);
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    let session = live_session_in(&home, &adapter, "no-terminal", &project).await;
+    launcher.refuse(StartSessionError::Launch("no supported terminal".into()));
+
+    assert_eq!(
+        restart_refusal(&adapter, &session).await,
+        RestartSessionError::Launch("no supported terminal".into())
+    );
+    assert!(terminator.stopped().is_empty());
+    assert!(launcher.launched().is_empty());
+}
+
+/// Stopping the session's own process would not close it, so it is not stopped for nothing.
+#[tokio::test]
+async fn restart_leaves_a_session_that_another_process_also_runs_running() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    closed_session_in(&home, "shared", &project);
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    let session = live_session_in(&home, &adapter, "shared", &project).await;
+    home.write_pid_file(&PidJson::new(OTHER_LIVE_PID, "shared").set("kind", "daemon-worker"));
+
+    assert_eq!(
+        restart_refusal(&adapter, &session).await,
+        ResumeSessionError::StillOpen.into()
+    );
+    assert!(terminator.stopped().is_empty());
+    assert!(launcher.launched().is_empty());
+}
+
+#[tokio::test]
+async fn restart_never_stops_a_session_waiting_for_input() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    closed_session_in(&home, "waiting", &project);
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    let stale_idle = live_session_in(&home, &adapter, "waiting", &project).await;
+    home.write_pid_file(
+        &PidJson::new(live_pid(), "waiting")
+            .set("status", "waiting")
+            .set("waitingFor", "permission prompt"),
+    );
+
+    assert_eq!(
+        restart_refusal(&adapter, &stale_idle).await,
+        RestartSessionError::WaitingForInput {
+            detail: "permission prompt".into()
+        }
+    );
+    assert!(terminator.stopped().is_empty());
+    assert!(launcher.launched().is_empty());
+}
+
+#[tokio::test]
+async fn restart_never_stops_a_background_process() {
+    let home = ClaudeHome::new();
+    let project = home.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    closed_session_in(&home, "worker", &project);
+    home.write_pid_file(&PidJson::new(live_pid(), "worker").set("kind", "daemon-worker"));
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    let session = SessionSnapshot {
+        cwd: Some(project.display().to_string()),
+        ..session_snapshot("worker", Some(live_pid()))
+    };
+
+    assert_eq!(
+        restart_refusal(&adapter, &session).await,
+        RestartSessionError::NotFound
+    );
+    assert!(terminator.stopped().is_empty());
+    assert!(launcher.launched().is_empty());
+}
+
+#[tokio::test]
+async fn restart_does_not_launch_a_session_reopened_while_it_was_stopping() {
+    let home = Arc::new(ClaudeHome::new());
+    let project = home.path().join("app");
+    fs::create_dir_all(&project).unwrap();
+    closed_session_in(&home, "reopened", &project);
+    let (adapter, launcher, terminator) = home.restarting_adapter();
+    let session = live_session_in(&home, &adapter, "reopened", &project).await;
+    let reopening = Arc::clone(&home);
+    terminator.on_stop(move || {
+        reopening.write_pid_file(&PidJson::new(OTHER_LIVE_PID, "reopened"));
+    });
+
+    assert_eq!(
+        restart_refusal(&adapter, &session).await,
+        ResumeSessionError::StillOpen.into()
+    );
+    assert_eq!(terminator.stopped(), [live_pid()]);
     assert!(launcher.launched().is_empty());
 }
 

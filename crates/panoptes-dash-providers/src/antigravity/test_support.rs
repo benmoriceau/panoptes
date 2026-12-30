@@ -3,6 +3,8 @@
 use super::state::AntigravityEnv;
 use super::{AGENT_ID, AntigravityAdapter};
 use panoptes_dash_core::clock::FixedClock;
+use panoptes_dash_core::error::StartSessionError;
+use panoptes_dash_core::provider_support::CheckLaunch;
 use panoptes_dash_core::terminal::testing::FakeRunner;
 use panoptes_dash_core::terminal::{CommandOutput, LaunchCommand};
 use panoptes_dash_protocol::{SendMessageResult, SessionSnapshot, SessionStatus};
@@ -16,6 +18,9 @@ use tempfile::TempDir;
 
 /// A PID that does not correspond to a running process.
 pub(super) const DEAD_PID: u32 = 999_999_999;
+
+/// `init`/`launchd`: a PID that is alive and is not this test process.
+pub(super) const OTHER_LIVE_PID: u32 = 1;
 
 /// Fixed timestamp used across deterministic unit tests (2026-12-10T06:30:00Z).
 pub(super) const NOW_MS: u64 = 1_796_884_200_000;
@@ -152,6 +157,7 @@ impl AntigravityHome {
                 })
             }),
             launch: Box::new(|_| Ok("recorded-terminal".into())),
+            check_launch: Box::new(|_| Ok(())),
             terminate: Box::new(|_| Ok(())),
             runner,
             clock: Arc::new(FixedClock(now_ms)),
@@ -171,8 +177,21 @@ impl AntigravityHome {
         &self,
         runner: FakeRunner,
     ) -> (AntigravityAdapter, RecordingLaunch) {
+        let (adapter, launcher, _) = self.restarting_adapter(runner);
+        (adapter, launcher)
+    }
+
+    /// Like [`Self::launching_adapter_with`], also returning the recorder of stopped
+    /// processes. No process is signalled; [`RecordingTerminate::on_stop`] says what stopping
+    /// one changes.
+    pub fn restarting_adapter(
+        &self,
+        runner: FakeRunner,
+    ) -> (AntigravityAdapter, RecordingLaunch, RecordingTerminate) {
         let launcher = RecordingLaunch::default();
         let sink = launcher.clone();
+        let terminator = RecordingTerminate::default();
+        let terminate_sink = terminator.clone();
         let env = AntigravityEnv {
             deliver: Box::new(|_, _| {
                 Ok(SendMessageResult {
@@ -184,13 +203,18 @@ impl AntigravityHome {
                 sink.record(cmd);
                 Ok("recorded-terminal".into())
             }),
-            terminate: Box::new(|_| Ok(())),
+            check_launch: launcher.checker(),
+            terminate: Box::new(move |pid| {
+                terminate_sink.record(pid);
+                Ok(())
+            }),
             runner: Arc::new(runner),
             clock: Arc::new(FixedClock(NOW_MS)),
         };
         (
             AntigravityAdapter::with_env(self.path().to_path_buf(), env),
             launcher,
+            terminator,
         )
     }
 }
@@ -221,15 +245,53 @@ impl RecordingDelivery {
 #[derive(Clone, Default)]
 pub(super) struct RecordingLaunch {
     launched: Arc<Mutex<Vec<LaunchCommand>>>,
+    refusal: Arc<Mutex<Option<StartSessionError>>>,
 }
 
 impl RecordingLaunch {
+    /// Has the check made ahead of a launch refuse with `err` from now on.
+    pub fn refuse(&self, err: StartSessionError) {
+        *self.refusal.lock().unwrap() = Some(err);
+    }
+
+    fn checker(&self) -> CheckLaunch {
+        let refusal = Arc::clone(&self.refusal);
+        Box::new(move |_| refusal.lock().unwrap().clone().map_or(Ok(()), Err))
+    }
+
     fn record(&self, cmd: &LaunchCommand) {
         self.launched.lock().unwrap().push(cmd.clone());
     }
 
     pub fn take(&self) -> Vec<LaunchCommand> {
         std::mem::take(&mut *self.launched.lock().unwrap())
+    }
+}
+
+type StopHook = Box<dyn FnOnce() + Send>;
+
+/// Records every pid the fake process termination was asked to stop.
+#[derive(Clone, Default)]
+pub(super) struct RecordingTerminate {
+    stopped: Arc<Mutex<Vec<u32>>>,
+    on_stop: Arc<Mutex<Option<StopHook>>>,
+}
+
+impl RecordingTerminate {
+    /// Runs `hook` once the next process has been stopped.
+    pub fn on_stop(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.on_stop.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    fn record(&self, pid: u32) {
+        self.stopped.lock().unwrap().push(pid);
+        if let Some(hook) = self.on_stop.lock().unwrap().take() {
+            hook();
+        }
+    }
+
+    pub fn take(&self) -> Vec<u32> {
+        std::mem::take(&mut *self.stopped.lock().unwrap())
     }
 }
 

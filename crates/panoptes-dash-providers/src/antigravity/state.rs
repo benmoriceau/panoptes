@@ -11,7 +11,7 @@ use super::discovery::{
     query_lock_owners, read_live_hub_daemons, transcript_path,
 };
 use super::peers::{LinkActivity, build_links};
-use super::resume::{resume_args, verify_resume_target};
+use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::verify_send_target;
 use super::snapshot::{CandidateInputs, RankedSnapshot, build_snapshot, deduplicate_snapshots};
 use super::summary_db::{DbStamp, DbSummaryRow, parse_timestamp_ms, read_summary_db};
@@ -24,8 +24,8 @@ use panoptes_dash_core::error::{
 use panoptes_dash_core::provider_support::jsonl::{IncrementalFile, modified_ms, refresh_cached};
 use panoptes_dash_core::provider_support::process::{is_process_alive, validate_model_name};
 use panoptes_dash_core::provider_support::{
-    Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd, system_deliver,
-    system_launch, system_terminate,
+    CheckLaunch, Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd,
+    system_check_launch, system_deliver, system_launch, system_terminate,
 };
 use panoptes_dash_core::terminal::{
     CommandRunner, CommandSpec, LaunchCommand, SanitizedMessage, SystemRunner, sanitize_message,
@@ -52,6 +52,8 @@ pub(super) const LOCK_PROBE_RETRY_MS: u64 = 30_000;
 pub(super) struct AntigravityEnv {
     pub deliver: Deliver,
     pub launch: Launch,
+    /// Tells whether `launch` would be refused, before a session is stopped to be relaunched.
+    pub check_launch: CheckLaunch,
     pub terminate: Terminate,
     pub runner: Arc<dyn CommandRunner>,
     pub clock: Arc<dyn Clock>,
@@ -62,6 +64,7 @@ impl AntigravityEnv {
         Self {
             deliver: system_deliver(),
             launch: system_launch(),
+            check_launch: system_check_launch(),
             terminate: system_terminate(),
             runner: Arc::new(SystemRunner::new()),
             clock: Arc::new(SystemClock),
@@ -577,14 +580,7 @@ impl AntigravityState {
             ResumeSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         verify_resume_target(&app_dirs, session)?;
-        let home = dirs::home_dir();
-        let cwd = resolve_launch_cwd(session.cwd.as_deref(), home.as_deref(), home.as_deref())?;
-        let cmd = LaunchCommand {
-            program: "agy".to_string(),
-            args: resume_args(&session.session_id, model),
-            cwd,
-            anchor_pid: options.anchor_pid,
-        };
+        let cmd = reopen_command(session, model, options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -595,6 +591,10 @@ impl AntigravityState {
     /// Restarts an Antigravity CLI conversation: if live, re-verifies the presence lock and
     /// `agy` CLI process (refusing IDE hubs), terminates it with `SIGTERM`, and reopens it via
     /// `agy --conversation=<id> [--model=<model>]`.
+    ///
+    /// Whatever can refuse the restart is checked before the process is stopped, so that a
+    /// refused conversation is left running. That it is closed and resumable is checked again
+    /// once `agy` has stopped, in case something reopened it meanwhile.
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
@@ -608,6 +608,8 @@ impl AntigravityState {
             match verify_send_target(&app_dirs, &*self.env.runner, session) {
                 Ok(verified) => {
                     if let Some(pid) = verified.pid {
+                        verify_restart_target(&app_dirs, &*self.env.runner, session, pid)?;
+                        (self.env.check_launch)(&reopen_command(session, model, options)?)?;
                         (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
                     }
                 }
@@ -628,14 +630,7 @@ impl AntigravityState {
             ..session.clone()
         };
         verify_resume_target(&app_dirs, &closed)?;
-        let home = dirs::home_dir();
-        let cwd = resolve_launch_cwd(session.cwd.as_deref(), home.as_deref(), home.as_deref())?;
-        let cmd = LaunchCommand {
-            program: "agy".to_string(),
-            args: resume_args(&session.session_id, model),
-            cwd,
-            anchor_pid: options.anchor_pid,
-        };
+        let cmd = reopen_command(session, model, options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(RestartSessionResult {
             ok: true,
@@ -674,6 +669,22 @@ impl AntigravityState {
             detail: sent.delivery,
         })
     }
+}
+
+/// The command that reopens the conversation of `session` in its workspace, which must still
+/// exist (the home directory when it has none).
+fn reopen_command(
+    session: &SessionSnapshot,
+    model: Option<&str>,
+    options: &LaunchOptions,
+) -> Result<LaunchCommand, ResumeSessionError> {
+    let home = dirs::home_dir();
+    Ok(LaunchCommand {
+        program: "agy".to_string(),
+        args: resume_args(&session.session_id, model),
+        cwd: resolve_launch_cwd(session.cwd.as_deref(), home.as_deref(), home.as_deref())?,
+        anchor_pid: options.anchor_pid,
+    })
 }
 
 struct DirScan {

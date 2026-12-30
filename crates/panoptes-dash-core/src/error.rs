@@ -134,7 +134,7 @@ pub enum RestartSessionError {
     /// Stopping the running process failed or timed out.
     #[error("failed to stop running session: {0}")]
     StopFailed(String),
-    /// Reopening the session after stopping failed.
+    /// Reopening the session failed, or was found impossible before stopping it.
     #[error("restart launch failed: {0}")]
     Launch(String),
 }

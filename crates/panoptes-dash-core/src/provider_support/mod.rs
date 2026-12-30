@@ -39,6 +39,17 @@ pub fn system_launch() -> Launch {
     Box::new(terminal::launch_in_terminal)
 }
 
+/// Callback that checks, without side effects, whether a [`Launch`] of a command would be refused.
+///
+/// A provider calls it before stopping a session it is about to relaunch. Production providers
+/// use [`system_check_launch`]; tests substitute a fixed answer.
+pub type CheckLaunch = Box<dyn Fn(&LaunchCommand) -> Result<(), StartSessionError> + Send + Sync>;
+
+/// Default [`CheckLaunch`] implementation backed by [`terminal::check_launch_in_terminal`].
+pub fn system_check_launch() -> CheckLaunch {
+    Box::new(terminal::check_launch_in_terminal)
+}
+
 /// Callback that sends `SIGTERM` to a verified process PID and waits briefly for it to exit.
 ///
 /// Production providers use [`system_terminate`]; tests substitute an in-memory recorder.

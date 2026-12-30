@@ -6,14 +6,16 @@ use super::snapshot::{resolve_live_status, resolve_title};
 use super::state::LOCK_PROBE_RETRY_MS;
 use super::summary_db::DbSummaryRow;
 use super::test_support::{
-    AntigravityHome, DEAD_PID, NOW_MS, db_row, live_pid, lsof_output, session_snapshot,
-    set_mtime_ms,
+    AntigravityHome, DEAD_PID, HeldLock, NOW_MS, OTHER_LIVE_PID, RecordingLaunch,
+    RecordingTerminate, db_row, live_pid, lsof_output, session_snapshot, set_mtime_ms,
 };
 use super::transcript::{TranscriptMetadata, TranscriptStep};
 use super::*;
-use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, PollContext};
+use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, LaunchOptions, PollContext};
 use panoptes_dash_core::engine::DashboardEngine;
-use panoptes_dash_core::error::{AdapterError, ResumeSessionError, SendError};
+use panoptes_dash_core::error::{
+    AdapterError, RestartSessionError, ResumeSessionError, SendError, StartSessionError,
+};
 use panoptes_dash_core::terminal::testing::FakeRunner;
 use panoptes_dash_core::terminal::{CommandOutput, sanitize_message};
 use panoptes_dash_protocol::{LinkDirection, MessageRole, SessionStatus};
@@ -276,6 +278,7 @@ async fn direct_app_dir_fallback_works_without_sqlite_db() {
             super::state::AntigravityEnv {
                 deliver: Box::new(|_, _| unreachable!()),
                 launch: Box::new(|_| unreachable!()),
+                check_launch: Box::new(|_| unreachable!()),
                 terminate: Box::new(|_| unreachable!()),
                 runner: Arc::new(FakeRunner::new()),
                 clock: Arc::new(panoptes_dash_core::clock::FixedClock(NOW_MS)),
@@ -1566,6 +1569,284 @@ async fn closed_ide_conversation_is_not_resumed_with_agy() {
         AdapterError::ResumeSession(ResumeSessionError::NotResumable(_))
     ));
     assert!(launcher.take().is_empty());
+}
+
+/// A live `agy` conversation in `antigravity-cli`, run by the test process, and the recorders of
+/// the adapter that polled it.
+#[cfg(unix)]
+struct LiveConversation {
+    adapter: AntigravityAdapter,
+    session: SessionSnapshot,
+    lock: HeldLock,
+    launcher: RecordingLaunch,
+    terminator: RecordingTerminate,
+}
+
+#[cfg(unix)]
+impl LiveConversation {
+    /// Takes the presence lock of conversation `id` and polls it, with the commands `runner`
+    /// does not script answered as for a live `agy` process.
+    async fn open(home: &AntigravityHome, id: &str, runner: FakeRunner) -> Self {
+        let lock = home.hold_lock("antigravity-cli", id);
+        let runner = runner
+            .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
+            .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+        let (adapter, launcher, terminator) = home.restarting_adapter(runner);
+        let session = find(&adapter.poll_sessions(&RECENT).await.unwrap(), id).clone();
+        assert_eq!(session.pid, Some(live_pid()));
+        Self {
+            adapter,
+            session,
+            lock,
+            launcher,
+            terminator,
+        }
+    }
+
+    /// Asserts that restarting is refused without stopping or launching anything.
+    async fn refusal_while_running(&self) -> RestartSessionError {
+        let err = restart_refusal(&self.adapter, &self.session).await;
+        assert!(self.terminator.take().is_empty(), "stopped, then: {err:?}");
+        assert!(self.launcher.take().is_empty());
+        err
+    }
+}
+
+#[cfg(unix)]
+async fn restart_refusal(
+    adapter: &AntigravityAdapter,
+    session: &SessionSnapshot,
+) -> RestartSessionError {
+    match adapter
+        .restart_session(session, None, &LaunchOptions::default())
+        .await
+    {
+        Err(AdapterError::RestartSession(err)) => err,
+        other => panic!("expected a restart refusal, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "restart-me", &workspace);
+    let live = LiveConversation::open(&home, "restart-me", runner).await;
+    assert!(live.adapter.manifest().supports_restart_session);
+    let lock = live.lock;
+    live.terminator.on_stop(move || drop(lock));
+
+    let res = live
+        .adapter
+        .restart_session(
+            &live.session,
+            Some("gemini-4-neon-high"),
+            &LaunchOptions {
+                anchor_pid: Some(8765),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(res.ok);
+    assert_eq!(res.launch.as_deref(), Some("recorded-terminal"));
+    assert_eq!(live.terminator.take(), [live_pid()]);
+    let launched = live.launcher.take();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].program, "agy");
+    assert_eq!(
+        launched[0].args,
+        ["--conversation=restart-me", "--model=gemini-4-neon-high"]
+    );
+    assert_eq!(launched[0].cwd, workspace);
+    assert_eq!(launched[0].anchor_pid, Some(8765));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_of_a_conversation_that_exited_since_the_last_poll_stops_nothing() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "exited", &workspace);
+    let live = LiveConversation::open(&home, "exited", runner).await;
+    drop(live.lock);
+
+    live.adapter
+        .restart_session(&live.session, None, &LaunchOptions::default())
+        .await
+        .unwrap();
+
+    assert!(live.terminator.take().is_empty());
+    assert_eq!(live.launcher.take().len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_leaves_a_conversation_that_is_not_on_disk_running() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "fresh", &workspace);
+    fs::remove_dir_all(home.app_dir("antigravity-cli").join("brain")).unwrap();
+    let live = LiveConversation::open(&home, "fresh", runner).await;
+
+    assert_eq!(
+        live.refusal_while_running().await,
+        RestartSessionError::NotRestartable("the conversation is no longer on disk".into())
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_leaves_a_conversation_whose_workspace_was_deleted_running() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "orphan", &workspace);
+    let live = LiveConversation::open(&home, "orphan", runner).await;
+    fs::remove_dir(&workspace).unwrap();
+
+    let err = live.refusal_while_running().await;
+
+    assert!(
+        matches!(&err, RestartSessionError::NotRestartable(reason)
+            if reason.contains("working directory")),
+        "{err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::subagent("parent_session_id", "parent-1", "subagent conversations")]
+#[case::listed_as_an_ide_conversation("surface", "ide", "Antigravity IDE")]
+#[tokio::test]
+async fn restart_leaves_a_conversation_agy_cannot_reopen_running(
+    #[case] key: &str,
+    #[case] value: &str,
+    #[case] expected: &str,
+) {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "kind", &workspace);
+    let mut live = LiveConversation::open(&home, "kind", runner).await;
+    live.session.metadata.insert(key.into(), json!(value));
+
+    let err = live.refusal_while_running().await;
+
+    assert!(
+        matches!(&err, RestartSessionError::NotRestartable(reason) if reason.contains(expected)),
+        "{err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_never_stops_the_ide_hub() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "in-the-hub", &workspace);
+    let live = LiveConversation::open(&home, "in-the-hub", runner).await;
+    home.write_hub_daemon("antigravity-cli", 61697, live_pid(), "1.2.3");
+
+    let err = live.refusal_while_running().await;
+
+    assert!(
+        matches!(&err, RestartSessionError::NotRestartable(reason)
+            if reason.contains("Antigravity IDE")),
+        "{err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_never_stops_a_conversation_waiting_for_input() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "waiting", &workspace);
+    let live = LiveConversation::open(&home, "waiting", runner).await;
+    assert_ne!(live.session.status, SessionStatus::WaitingForInput);
+    home.write_transcript(
+        "antigravity-cli",
+        "waiting",
+        &[json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{ "name": "exit_plan_mode", "args": {} }]
+        })],
+    );
+
+    assert_eq!(
+        live.refusal_while_running().await,
+        RestartSessionError::WaitingForInput {
+            detail: "plan approval".into()
+        }
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_leaves_a_conversation_with_no_terminal_to_reopen_it_in_running() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "no-terminal", &workspace);
+    let live = LiveConversation::open(&home, "no-terminal", runner).await;
+    live.launcher
+        .refuse(StartSessionError::Launch("no supported terminal".into()));
+
+    assert_eq!(
+        live.refusal_while_running().await,
+        RestartSessionError::Launch("no supported terminal".into())
+    );
+}
+
+/// Stopping `agy` would not close the conversation, so it is not stopped for nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_leaves_a_conversation_another_process_also_has_open_running() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let polled = closed_cli_conversation(&home, "shared", &workspace);
+    let session = LiveConversation::open(&home, "shared", polled)
+        .await
+        .session;
+
+    let cli_lock = home.hold_lock("antigravity-cli", "shared");
+    let other_lock = home.hold_lock("antigravity-ide", "shared");
+    let runner = FakeRunner::new()
+        .on_program("sqlite3", CommandOutput::ok("[]"))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"))
+        .on_program(
+            "lsof",
+            lsof_output(&[
+                (live_pid(), &cli_lock.path),
+                (OTHER_LIVE_PID, &other_lock.path),
+            ]),
+        );
+    let (adapter, launcher, terminator) = home.restarting_adapter(runner);
+
+    assert_eq!(
+        restart_refusal(&adapter, &session).await,
+        ResumeSessionError::StillOpen.into()
+    );
+    assert!(terminator.take().is_empty());
+    assert!(launcher.take().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_does_not_launch_a_conversation_reopened_while_it_was_stopping() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "reopened", &workspace);
+    // Its presence lock stays held after the process was stopped.
+    let live = LiveConversation::open(&home, "reopened", runner).await;
+
+    assert_eq!(
+        restart_refusal(&live.adapter, &live.session).await,
+        ResumeSessionError::StillOpen.into()
+    );
+    assert_eq!(live.terminator.take(), [live_pid()]);
+    assert!(live.launcher.take().is_empty());
 }
 
 #[cfg(unix)]

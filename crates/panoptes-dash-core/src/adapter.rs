@@ -137,6 +137,10 @@ pub trait AgentAdapter: Send + Sync {
     /// Restarts a session: terminates any live process after re-verifying it on disk, waits for
     /// exit, and reopens it with the agent's resume command (optionally with `model`).
     ///
+    /// Implementations check everything that can refuse the restart *before* terminating the
+    /// process, so that a refused session is left running, and re-check that the session is
+    /// closed before launching.
+    ///
     /// Called only by the engine's restart path, when this adapter's manifest declares
     /// `supports_restart_session`, with the session exactly as this adapter's own poll last
     /// reported it.
