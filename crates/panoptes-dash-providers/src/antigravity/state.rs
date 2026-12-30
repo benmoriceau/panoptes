@@ -11,7 +11,7 @@ use super::discovery::{
 };
 use super::peers::build_links;
 use super::resume::{resume_args, verify_restart_target, verify_resume_target};
-use super::send::verify_send_target;
+use super::send::{verify_owner, verify_send_target};
 use super::snapshot::{CandidateInputs, RankedSnapshot, build_snapshot, deduplicate_snapshots};
 use super::summary_db::{DbStamp, DbSummaryRow, parse_timestamp_ms, read_summary_db};
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
@@ -556,8 +556,10 @@ impl AntigravityState {
     /// `agy --conversation=<id> [--model=<model>]`.
     ///
     /// Whatever can refuse the restart is checked before the process is stopped, so that a
-    /// refused conversation is left running. That it is closed and resumable is checked again
-    /// once `agy` has stopped, in case something reopened it meanwhile.
+    /// refused conversation is left running. Those checks take time, so right before the signal
+    /// the PID is verified again to be the `agy` that holds the presence lock. That the
+    /// conversation is closed and resumable is checked again once `agy` has stopped, in case
+    /// something reopened it meanwhile.
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
@@ -567,24 +569,15 @@ impl AntigravityState {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             RestartSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
-        if session.status.is_open() {
-            match verify_send_target(&app_dirs, &*self.env.runner, session) {
-                Ok(verified) => {
-                    if let Some(pid) = verified.pid {
-                        verify_restart_target(&app_dirs, &*self.env.runner, session, pid)?;
-                        (self.env.check_launch)(&reopen_command(session, model, options)?)?;
-                        (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
-                    }
-                }
-                Err(SendError::Closed) => {}
-                Err(SendError::WaitingForInput { detail }) => {
-                    return Err(RestartSessionError::WaitingForInput { detail });
-                }
-                Err(SendError::NotFound) => return Err(RestartSessionError::NotFound),
-                Err(SendError::Delivery(reason)) => {
-                    return Err(RestartSessionError::NotRestartable(reason));
-                }
-                Err(other) => return Err(RestartSessionError::StopFailed(other.to_string())),
+        let runner = &*self.env.runner;
+        if session.status.is_open()
+            && let Some(verified) = unless_exited(verify_send_target(&app_dirs, runner, session))?
+            && let Some(pid) = verified.pid
+        {
+            verify_restart_target(&app_dirs, runner, session, pid)?;
+            (self.env.check_launch)(&reopen_command(session, model, options)?)?;
+            if let Some((pid, _)) = unless_exited(verify_owner(&app_dirs, runner, session))? {
+                (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
             }
         }
         let closed = SessionSnapshot {
@@ -631,6 +624,21 @@ impl AntigravityState {
             ok: sent.ok,
             detail: sent.delivery,
         })
+    }
+}
+
+/// What was verified about a process to stop, or `None` when it has exited: nothing is left to
+/// stop then.
+fn unless_exited<T>(verified: Result<T, SendError>) -> Result<Option<T>, RestartSessionError> {
+    match verified {
+        Ok(verified) => Ok(Some(verified)),
+        Err(SendError::Closed) => Ok(None),
+        Err(SendError::WaitingForInput { detail }) => {
+            Err(RestartSessionError::WaitingForInput { detail })
+        }
+        Err(SendError::NotFound) => Err(RestartSessionError::NotFound),
+        Err(SendError::Delivery(reason)) => Err(RestartSessionError::NotRestartable(reason)),
+        Err(other) => Err(RestartSessionError::StopFailed(other.to_string())),
     }
 }
 

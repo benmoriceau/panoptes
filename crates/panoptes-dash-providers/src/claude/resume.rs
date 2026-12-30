@@ -278,7 +278,7 @@ mod tests {
     fn unreadable_pid_files_leave_whether_it_runs_unknown() {
         let home = ClaudeHome::new();
         // A directory where a pid file is expected cannot be read as one.
-        fs::create_dir_all(home.sessions_dir().join("123.json")).unwrap();
+        fs::create_dir_all(home.sessions_dir().join(format!("{}.json", live_pid()))).unwrap();
         let err = verify(&home, &closed(Some("/work/app")), None).unwrap_err();
         assert!(matches!(err, AdapterError::Io { .. }), "{err:?}");
     }

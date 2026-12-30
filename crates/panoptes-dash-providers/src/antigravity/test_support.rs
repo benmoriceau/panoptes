@@ -140,7 +140,8 @@ impl AntigravityHome {
     /// An environment that reaches no terminal or process, running commands through `runner`.
     pub fn env(&self, runner: FakeRunner) -> AntigravityEnv {
         AntigravityEnv {
-            deliver: Box::new(|_, _| {
+            deliver: Box::new(|_, verify| {
+                verify()?;
                 Ok(SendMessageResult {
                     ok: true,
                     delivery: Some("recorded".into()),
@@ -175,11 +176,9 @@ impl AntigravityHome {
                     delivery: Some("recorded".into()),
                 })
             }),
-            launch: Box::new(|_| Ok("recorded-terminal".into())),
-            check_launch: Box::new(|_| Ok(())),
-            terminate: Box::new(|_| Ok(())),
             runner,
             clock: Arc::new(FixedClock(now_ms)),
+            ..self.env(FakeRunner::new())
         };
         (
             AntigravityAdapter::with_env(self.path().to_path_buf(), env),
@@ -212,13 +211,6 @@ impl AntigravityHome {
         let terminator = RecordingTerminate::default();
         let terminate_sink = terminator.clone();
         let env = AntigravityEnv {
-            deliver: Box::new(|_, verify| {
-                verify()?;
-                Ok(SendMessageResult {
-                    ok: true,
-                    delivery: Some("recorded".into()),
-                })
-            }),
             launch: Box::new(move |cmd| {
                 sink.record(cmd);
                 Ok("recorded-terminal".into())
@@ -228,8 +220,7 @@ impl AntigravityHome {
                 terminate_sink.record(pid);
                 Ok(())
             }),
-            runner: Arc::new(runner),
-            clock: Arc::new(FixedClock(NOW_MS)),
+            ..self.env(runner)
         };
         (
             AntigravityAdapter::with_env(self.path().to_path_buf(), env),
@@ -280,6 +271,7 @@ impl RecordingDelivery {
 pub(super) struct RecordingLaunch {
     launched: Arc<Mutex<Vec<LaunchCommand>>>,
     refusal: Arc<Mutex<Option<StartSessionError>>>,
+    on_check: Arc<Mutex<Option<Hook>>>,
 }
 
 impl RecordingLaunch {
@@ -288,9 +280,20 @@ impl RecordingLaunch {
         *self.refusal.lock().unwrap() = Some(err);
     }
 
+    /// Runs `hook` during the next check made ahead of a launch.
+    pub fn on_check(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.on_check.lock().unwrap() = Some(Box::new(hook));
+    }
+
     fn checker(&self) -> CheckLaunch {
         let refusal = Arc::clone(&self.refusal);
-        Box::new(move |_| refusal.lock().unwrap().clone().map_or(Ok(()), Err))
+        let on_check = Arc::clone(&self.on_check);
+        Box::new(move |_| {
+            if let Some(hook) = on_check.lock().unwrap().take() {
+                hook();
+            }
+            refusal.lock().unwrap().clone().map_or(Ok(()), Err)
+        })
     }
 
     fn record(&self, cmd: &LaunchCommand) {

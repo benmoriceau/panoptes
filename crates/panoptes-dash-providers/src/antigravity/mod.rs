@@ -20,7 +20,8 @@
 //! re-verification of the presence lock, `lsof` owner PID, `ps` command line, and disk status.
 //! Closed `agy` CLI conversations are resumed with `agy --conversation=<id>` in a new terminal
 //! tab, after the checks in `resume` (still on disk, not running again, not an IDE
-//! conversation).
+//! conversation). A live one is restarted by stopping `agy` first, right after verifying again
+//! that the PID holds the presence lock and runs `agy`.
 
 mod annotations;
 mod cache;

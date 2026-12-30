@@ -14,6 +14,7 @@ use super::process_start::process_start_ms;
 use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::verify_send_target;
 use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
+use super::stop::process_to_stop;
 use super::transcript::TranscriptMetadata;
 use crate::transcript_cache::{ConversationCache, TranscriptCache, is_gone};
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
@@ -371,36 +372,27 @@ impl ClaudeState {
         })
     }
 
-    /// Restarts `session`: if live, re-verifies its PID file, sends `SIGTERM` and waits for
-    /// exit, then reopens it via `claude --resume=<id> [--model=<model>]`.
+    /// Restarts `session`: if live, sends `SIGTERM` to its process and waits for it to exit,
+    /// then reopens it via `claude --resume=<id> [--model=<model>]`.
     ///
     /// Whatever can refuse the restart is checked before the process is stopped, so that a
-    /// refused session is left running. That the session is closed and resumable is checked
-    /// again once it has stopped, in case something reopened it meanwhile.
+    /// refused session is left running. Those checks take time, so the PID is verified again
+    /// right before the signal: it must still be the session's own process (see `stop`). That
+    /// the session is closed and resumable is checked again once it has stopped, in case
+    /// something reopened it meanwhile.
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
         model: Option<&str>,
         options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
-        if session.status.is_open() {
-            let process_start = |pid| process_start_ms(&*self.env.runner, pid, self.now_ms());
-            match verify_send_target(&self.sessions_dir(), session, &process_start) {
-                Ok(verified) => {
-                    if let Some(pid) = verified.pid {
-                        self.check_restart(session, pid, model, options)
-                            .map_err(into_restart_refusal)?;
-                        (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
-                    }
-                }
-                Err(SendError::Closed) => {
-                    // Already exited since last poll; proceed to resume.
-                }
-                Err(SendError::WaitingForInput { detail }) => {
-                    return Err(RestartSessionError::WaitingForInput { detail }.into());
-                }
-                Err(SendError::NotFound) => return Err(RestartSessionError::NotFound.into()),
-                Err(other) => return Err(RestartSessionError::StopFailed(other.to_string()).into()),
+        if session.status.is_open()
+            && let Some(pid) = self.process_to_stop(session)?
+        {
+            self.check_restart(session, pid, model, options)
+                .map_err(into_restart_refusal)?;
+            if let Some(pid) = self.process_to_stop(session)? {
+                (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
             }
         }
         let dir =
@@ -412,6 +404,19 @@ impl ClaudeState {
             ok: true,
             launch: Some(launch),
         })
+    }
+
+    /// The verified live process of `session`, or `None` when it has exited.
+    fn process_to_stop(
+        &self,
+        session: &SessionSnapshot,
+    ) -> Result<Option<u32>, RestartSessionError> {
+        process_to_stop(
+            &self.sessions_dir(),
+            session,
+            &*self.env.runner,
+            self.now_ms(),
+        )
     }
 
     /// Checks, without side effects, that `session` can be reopened once its verified live

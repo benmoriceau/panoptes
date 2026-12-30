@@ -21,12 +21,19 @@ use std::collections::HashSet;
 
 const IDE_SEND_REFUSAL: &str = "direct message delivery is only supported for terminal Antigravity CLI (agy) sessions, not Antigravity IDE (press 's' to switch to the session)";
 
-/// Re-verifies `session` live on disk and via OS process state before typing `message`.
-pub(super) fn verify_send_target(
-    app_dirs: &[AppDir],
+/// Checks that the process of `session` is still the terminal `agy` that runs it: it is alive,
+/// it is the one that holds the presence lock, and its command is the Antigravity CLI. Returns
+/// its PID and the data directory of the lock.
+///
+/// # Errors
+/// - [`SendError::Closed`]: no process holds the lock, or it has exited.
+/// - [`SendError::NotFound`]: another process holds the lock, or it is not Antigravity.
+/// - [`SendError::Delivery`]: the session runs in the IDE, or `lsof` or `ps` cannot tell.
+pub(super) fn verify_owner<'a>(
+    app_dirs: &'a [AppDir],
     runner: &dyn CommandRunner,
     session: &SessionSnapshot,
-) -> Result<SessionSnapshot, SendError> {
+) -> Result<(u32, &'a AppDir), SendError> {
     if session.agent_id != AGENT_ID || !is_valid_session_id(&session.session_id) {
         return Err(SendError::NotFound);
     }
@@ -70,6 +77,19 @@ pub(super) fn verify_send_target(
             )));
         }
     }
+    Ok((pid, app_dir))
+}
+
+/// Re-verifies `session` live on disk and via OS process state before typing `message`.
+///
+/// # Errors
+/// As [`verify_owner`], or [`SendError::WaitingForInput`] when it is blocked on a prompt.
+pub(super) fn verify_send_target(
+    app_dirs: &[AppDir],
+    runner: &dyn CommandRunner,
+    session: &SessionSnapshot,
+) -> Result<SessionSnapshot, SendError> {
+    let (pid, app_dir) = verify_owner(app_dirs, runner, session)?;
 
     let db_path = app_dir.path.join("conversation_summaries.db");
     let db_rows = if db_path.is_file() {

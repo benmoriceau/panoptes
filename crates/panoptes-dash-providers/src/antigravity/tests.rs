@@ -1663,6 +1663,93 @@ async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() 
     assert_eq!(launched[0].anchor_pid, Some(8765));
 }
 
+/// Restarting must never kill a process that is not shown to be the conversation's `agy`, be it
+/// before or after checking that the conversation can be reopened.
+#[cfg(unix)]
+#[rstest]
+#[case::lsof_finds_no_owner("lsof", CommandOutput::failed(""))]
+#[case::ps_finds_no_process("ps", CommandOutput::failed(""))]
+#[case::another_program("ps", CommandOutput::ok("/bin/zsh -l"))]
+#[tokio::test]
+async fn restart_stops_no_process_that_may_not_be_agy(
+    #[case] program: &'static str,
+    #[case] answer: CommandOutput,
+    #[values(false, true)] from_the_start: bool,
+) {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "unproven", &workspace);
+    let session = LiveConversation::open(&home, "unproven", runner)
+        .await
+        .session;
+
+    let lock = home.hold_lock("antigravity-cli", "unproven");
+    let changed = Arc::new(AtomicBool::new(from_the_start));
+    let is_changed = Arc::clone(&changed);
+    let runner = FakeRunner::new()
+        .on_program("sqlite3", CommandOutput::ok("[]"))
+        .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"))
+        .on(
+            move |spec| spec.program == program && is_changed.load(Ordering::SeqCst),
+            answer,
+        );
+    let (adapter, launcher, terminator) = home.restarting_adapter(runner);
+    launcher.on_check(move || changed.store(true, Ordering::SeqCst));
+
+    let err = restart_refusal(&adapter, &session).await;
+
+    assert!(terminator.take().is_empty(), "stopped, then: {err:?}");
+    assert!(launcher.take().is_empty());
+}
+
+#[cfg(unix)]
+#[rstest]
+#[tokio::test]
+async fn restart_stops_no_process_when_its_owner_cannot_be_checked(
+    #[values("lsof", "ps")] program: &'static str,
+) {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "unproven", &workspace);
+    let session = LiveConversation::open(&home, "unproven", runner)
+        .await
+        .session;
+
+    let lock = home.hold_lock("antigravity-cli", "unproven");
+    let runner = FakeRunner::new()
+        .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
+        .on_program_err(program, FakeRunner::timeout);
+    let (adapter, launcher, terminator) = home.restarting_adapter(runner);
+
+    assert!(matches!(
+        restart_refusal(&adapter, &session).await,
+        RestartSessionError::NotRestartable(_)
+    ));
+    assert!(terminator.take().is_empty());
+    assert!(launcher.take().is_empty());
+}
+
+/// Checking that the conversation can be reopened takes time, in which it can be closed.
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_stops_nothing_when_the_conversation_exits_during_the_checks() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "exiting", &workspace);
+    let live = LiveConversation::open(&home, "exiting", runner).await;
+    let lock = live.lock;
+    live.launcher.on_check(move || drop(lock));
+
+    live.adapter
+        .restart_session(&live.session, None, &LaunchOptions::default())
+        .await
+        .unwrap();
+
+    assert!(live.terminator.take().is_empty());
+    assert_eq!(live.launcher.take().len(), 1);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn restart_of_a_conversation_that_exited_since_the_last_poll_stops_nothing() {

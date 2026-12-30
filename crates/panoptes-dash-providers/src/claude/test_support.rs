@@ -56,7 +56,8 @@ impl ClaudeHome {
     /// a `ps` that knows nothing.
     pub fn env(&self) -> ClaudeEnv {
         ClaudeEnv {
-            deliver: Box::new(|_, _| {
+            deliver: Box::new(|_, verify| {
+                verify()?;
                 Ok(SendMessageResult {
                     ok: true,
                     delivery: Some("recorded".into()),
@@ -91,8 +92,6 @@ impl ClaudeHome {
     ) -> (ClaudeAdapter, RecordingDelivery) {
         let recorder = RecordingDelivery::default();
         let sink = recorder.clone();
-        let launcher = RecordingLaunch::default();
-        let launch_sink = launcher.clone();
         let env = ClaudeEnv {
             deliver: Box::new(move |message, verify| {
                 verify()?;
@@ -103,14 +102,8 @@ impl ClaudeHome {
                     delivery: Some("recorded".into()),
                 })
             }),
-            launch: Box::new(move |cmd| {
-                launch_sink.record(cmd);
-                Ok("recorded-terminal".into())
-            }),
-            check_launch: Box::new(|_| Ok(())),
-            terminate: Box::new(|_| Ok(())),
             runner: Arc::new(runner),
-            clock: Arc::new(SystemClock),
+            ..self.env()
         };
         (
             ClaudeAdapter::with_env(self.path().to_path_buf(), env),
@@ -126,20 +119,22 @@ impl ClaudeHome {
 
     /// Like [`Self::launching_adapter`], also returning the recorder of stopped processes.
     /// No process is signalled: "stopping" one removes its pid file, as if it had exited.
+    /// `ps` describes every process as a `claude` that has been running for an hour.
     pub fn restarting_adapter(&self) -> (ClaudeAdapter, RecordingLaunch, RecordingTerminate) {
+        self.restarting_adapter_with_ps(ps_reporting("01:00:00\n", "claude\n"))
+    }
+
+    /// Like [`Self::restarting_adapter`], with `ps` answered by `runner`.
+    pub fn restarting_adapter_with_ps(
+        &self,
+        runner: FakeRunner,
+    ) -> (ClaudeAdapter, RecordingLaunch, RecordingTerminate) {
         let launcher = RecordingLaunch::default();
         let launch_sink = launcher.clone();
         let terminator = RecordingTerminate::default();
         let terminate_sink = terminator.clone();
         let sessions_dir = self.sessions_dir();
         let env = ClaudeEnv {
-            deliver: Box::new(|_, verify| {
-                verify()?;
-                Ok(SendMessageResult {
-                    ok: true,
-                    delivery: Some("recorded".into()),
-                })
-            }),
             launch: Box::new(move |cmd| {
                 launch_sink.record(cmd);
                 Ok("recorded-terminal".into())
@@ -150,8 +145,8 @@ impl ClaudeHome {
                 terminate_sink.record(pid);
                 Ok(())
             }),
-            runner: Arc::new(FakeRunner::new().on_program("ps", CommandOutput::failed(""))),
-            clock: Arc::new(SystemClock),
+            runner: Arc::new(runner),
+            ..self.env()
         };
         (
             ClaudeAdapter::with_env(self.path().to_path_buf(), env),
@@ -187,6 +182,13 @@ impl ClaudeHome {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
     }
+}
+
+/// A `ps` that gives every process this elapsed time and this command line.
+pub(super) fn ps_reporting(elapsed: &str, command: &str) -> FakeRunner {
+    FakeRunner::new()
+        .on_prefix(&["ps", "-o", "etime="], CommandOutput::ok(elapsed))
+        .on_prefix(&["ps", "-ww", "-o", "args="], CommandOutput::ok(command))
 }
 
 /// Appends one JSON line to a transcript.
@@ -299,10 +301,11 @@ impl RecordingDelivery {
 }
 
 /// Fake terminal launcher that records every [`LaunchCommand`].
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(super) struct RecordingLaunch {
     launched: Arc<Mutex<Vec<LaunchCommand>>>,
     refusal: Arc<Mutex<Option<StartSessionError>>>,
+    on_check: Arc<Mutex<Option<Hook>>>,
 }
 
 impl RecordingLaunch {
@@ -311,9 +314,20 @@ impl RecordingLaunch {
         *self.refusal.lock().unwrap() = Some(err);
     }
 
+    /// Runs `hook` during the next check made ahead of a launch.
+    pub fn on_check(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.on_check.lock().unwrap() = Some(Box::new(hook));
+    }
+
     fn checker(&self) -> CheckLaunch {
         let refusal = Arc::clone(&self.refusal);
-        Box::new(move |_| refusal.lock().unwrap().clone().map_or(Ok(()), Err))
+        let on_check = Arc::clone(&self.on_check);
+        Box::new(move |_| {
+            if let Some(hook) = on_check.lock().unwrap().take() {
+                hook();
+            }
+            refusal.lock().unwrap().clone().map_or(Ok(()), Err)
+        })
     }
 
     fn record(&self, cmd: &LaunchCommand) {

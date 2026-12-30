@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 /// One `~/.claude/sessions/<pid>.json` file, written by a running Claude Code process.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -165,26 +167,40 @@ pub(super) fn read_pid_records_cached(
     Ok(records)
 }
 
+/// How many times a malformed pid file is read again, and how long apart. Claude Code rewrites
+/// the file whenever its status changes, so a read can catch it half-written.
+const MALFORMED_REREADS: u32 = 5;
+const REREAD_DELAY: Duration = Duration::from_millis(20);
+
 /// Whether a live process other than `except` still runs `session_id`, according to the pid
 /// files in `sessions_dir`. Background processes count too: whatever runs the session, a
 /// second process must not be started on it.
 ///
-/// A missing directory means none. Pid files that vanish or cannot be parsed while we scan
-/// are skipped (and logged).
+/// A missing directory means none. Pid files that vanish while we scan are skipped, and so are
+/// (logged) ones that cannot be read or parsed when the process they are named after is gone.
+///
+/// Blocking: it can sleep for a moment, waiting for a half-written pid file.
 ///
 /// # Errors
-/// `sessions_dir`, or one of its pid files, cannot be read: whether the session still runs
-/// is then unknown.
+/// `sessions_dir` cannot be read, or a live process has a pid file that cannot be read or
+/// parsed: whether it runs the session is then unknown.
 pub(super) fn session_has_live_process(
     sessions_dir: &Path,
     session_id: &str,
     except: Option<u32>,
 ) -> io::Result<bool> {
+    let mut unknown = None;
     for path in list_dir(sessions_dir)? {
         if !is_pid_session_file(&path) {
             continue;
         }
-        match read_pid_file(&path) {
+        // A dead process, or the one the caller knows about, need not be waited for.
+        let pid = pid_in_name(&path).filter(|&pid| Some(pid) != except && is_process_alive(pid));
+        let record = match pid {
+            Some(_) => read_settled(|| read_pid_file(&path)),
+            None => read_pid_file(&path),
+        };
+        match record {
             Ok(record)
                 if record.session_id == session_id
                     && Some(record.pid) != except
@@ -193,13 +209,45 @@ pub(super) fn session_has_live_process(
                 return Ok(true);
             }
             Ok(_) | Err(PidFileError::Missing) => {}
-            Err(PidFileError::Unreadable(err)) => return Err(err),
-            Err(err @ PidFileError::Malformed(_)) => {
+            Err(err) if pid.is_some() => unknown = Some(unusable_pid_file(&path, &err)),
+            Err(err) => {
                 tracing::debug!(path = %path.display(), %err, "skipping pid file");
             }
         }
     }
-    Ok(false)
+    unknown.map_or(Ok(false), Err)
+}
+
+/// The PID that the pid file `path` is named after.
+fn pid_in_name(path: &Path) -> Option<u32> {
+    path.file_stem()?.to_str()?.parse().ok()
+}
+
+/// Calls `read` until the pid file it reads is no longer malformed, or [`MALFORMED_REREADS`]
+/// more times.
+fn read_settled(
+    mut read: impl FnMut() -> Result<PidSessionRecord, PidFileError>,
+) -> Result<PidSessionRecord, PidFileError> {
+    let mut result = read();
+    for _ in 0..MALFORMED_REREADS {
+        if !matches!(result, Err(PidFileError::Malformed(_))) {
+            break;
+        }
+        thread::sleep(REREAD_DELAY);
+        result = read();
+    }
+    result
+}
+
+/// `err`, met with the pid file `path`, as an I/O error that names the file: the user may have
+/// to delete it.
+fn unusable_pid_file(path: &Path, err: &PidFileError) -> io::Error {
+    let kind = match err {
+        PidFileError::Missing => io::ErrorKind::NotFound,
+        PidFileError::Unreadable(source) => source.kind(),
+        PidFileError::Malformed(_) => io::ErrorKind::InvalidData,
+    };
+    io::Error::new(kind, format!("{}: {err}", path.display()))
 }
 
 /// Lists `<projects_dir>/<project>/*.jsonl` transcripts, without descending further (into
@@ -559,7 +607,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
         let live = std::process::id();
-        fs::write(dir.join("1.json"), "{not-json").unwrap();
+        fs::write(dir.join("999999998.json"), "{not-json").unwrap();
         fs::write(dir.join("notes.json"), r#"{"pid":1,"sessionId":"s1"}"#).unwrap();
         fs::write(
             dir.join("999999999.json"),
@@ -578,6 +626,70 @@ mod tests {
         assert!(!session_has_live_process(dir, "exited", None).unwrap());
         assert!(!session_has_live_process(dir, "s1", None).unwrap());
         assert!(!session_has_live_process(&dir.join("missing"), "bg", None).unwrap());
+    }
+
+    /// Whatever runs there may run the session: a second process must not be started on it.
+    #[rstest]
+    #[case::malformed(false)]
+    #[case::unreadable(true)]
+    fn a_live_process_whose_pid_file_cannot_be_used_may_run_the_session(#[case] unreadable: bool) {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let live = std::process::id();
+        let write_unusable = |pid: u32| {
+            let path = dir.join(format!("{pid}.json"));
+            if unreadable {
+                // A directory cannot be read as a file.
+                fs::create_dir(path).unwrap();
+            } else {
+                fs::write(path, "{").unwrap();
+            }
+        };
+
+        write_unusable(999_999_999);
+        assert!(!session_has_live_process(dir, "s1", None).unwrap());
+
+        write_unusable(live);
+        let err = session_has_live_process(dir, "s1", None).unwrap_err();
+        assert!(err.to_string().contains(&format!("{live}.json")), "{err}");
+        assert!(!session_has_live_process(dir, "s1", Some(live)).unwrap());
+
+        // Another pid file can still settle it.
+        fs::write(dir.join("1.json"), r#"{"pid":1,"sessionId":"s1"}"#).unwrap();
+        assert!(session_has_live_process(dir, "s1", None).unwrap());
+    }
+
+    #[test]
+    fn a_pid_file_caught_half_written_is_read_again() {
+        let malformed =
+            || serde_json::from_str::<PidSessionRecord>("{").map_err(PidFileError::Malformed);
+        let mut reads = 0;
+        let record = read_settled(|| {
+            reads += 1;
+            if reads < 3 {
+                malformed()
+            } else {
+                Ok(record(None, None))
+            }
+        });
+        assert!(record.is_ok());
+        assert_eq!(reads, 3);
+
+        let mut reads = 0;
+        let record = read_settled(|| {
+            reads += 1;
+            malformed()
+        });
+        assert!(matches!(record, Err(PidFileError::Malformed(_))));
+        assert_eq!(reads, 1 + MALFORMED_REREADS);
+
+        let mut reads = 0;
+        let record = read_settled(|| {
+            reads += 1;
+            Err(PidFileError::Missing)
+        });
+        assert!(matches!(record, Err(PidFileError::Missing)));
+        assert_eq!(reads, 1);
     }
 
     #[test]
