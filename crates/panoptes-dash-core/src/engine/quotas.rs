@@ -11,8 +11,13 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 
-/// How often the quotas of each provider are refreshed in the background.
+/// How often the quotas of each provider are refreshed in the background, as long as its checks
+/// succeed (see [`retry_delay`]).
 const QUOTA_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The longest pause after a failed check. Well below [`QUOTA_MAX_AGE`], so that figures are not
+/// dropped just because the provider is rarely checked.
+const QUOTA_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 
 /// How long [`check_all`] waits for the providers.
 const SINGLE_REFRESH_TIMEOUT: Duration = Duration::from_secs(12);
@@ -126,8 +131,19 @@ pub(super) async fn check_all(registry: &AdapterRegistry) -> Vec<QuotaCheck> {
     checks
 }
 
-/// Checks every provider now and then every [`QUOTA_POLL_INTERVAL`], sending each successful
-/// check to `checks_tx` as soon as it is done. Dropping the returned set stops the checks.
+/// The pause after `failures` failed checks in a row (at least one): [`QUOTA_POLL_INTERVAL`] at
+/// first, so that a passing failure does not make the figures old, then twice as long each time,
+/// up to [`QUOTA_RETRY_MAX`]. A service that is down or refuses the request is left alone.
+fn retry_delay(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1);
+    QUOTA_POLL_INTERVAL
+        .saturating_mul(2_u32.saturating_pow(doublings))
+        .min(QUOTA_RETRY_MAX)
+}
+
+/// Checks every provider now and then every [`QUOTA_POLL_INTERVAL`], or less often while its
+/// checks fail (see [`retry_delay`]), sending each successful check to `checks_tx` as soon as it
+/// is done. Dropping the returned set stops the checks.
 ///
 /// Every provider is checked in a task of its own, one check after the other: a slow one delays
 /// only its own figures, and never has two checks running. There is no timeout, because it
@@ -142,11 +158,16 @@ pub(super) fn spawn_pollers(
         pollers.spawn(async move {
             let mut ticker = tokio::time::interval(QUOTA_POLL_INTERVAL);
             ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            let mut failures = 0_u32;
             loop {
                 ticker.tick().await;
-                if let Some(checked) = check(provider, &adapter).await
-                    && checks_tx.send(checked).await.is_err()
-                {
+                let Some(checked) = check(provider, &adapter).await else {
+                    failures = failures.saturating_add(1);
+                    ticker.reset_after(retry_delay(failures));
+                    continue;
+                };
+                failures = 0;
+                if checks_tx.send(checked).await.is_err() {
                     break;
                 }
             }
@@ -285,6 +306,63 @@ mod tests {
         flaky.set_quotas(Vec::new());
         assert!(dashboard.shown_at(61_000).await.is_empty());
         dashboard.stop().await;
+    }
+
+    /// The checks of `adapter` started `seconds` after the start of `dashboard`.
+    async fn checks_at(dashboard: &Dashboard, adapter: &FakeAdapter, seconds: u64) -> usize {
+        dashboard.shown_at(seconds * 1_000).await;
+        adapter.quota_polls.started()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_provider_is_checked_less_and_less_often_and_the_others_are_not() {
+        let (failing, steady) = (adapter("failing"), adapter("steady"));
+        *lock(&failing.quota_error) = Some("network is down".into());
+        let dashboard = Dashboard::run(engine_with(&[&failing, &steady]));
+
+        // 30 s after the first failure, then 1, 2 and 4 min after the next ones, then every 5.
+        for (checks, second) in [0, 30, 90, 210, 450, 750, 1_050].into_iter().enumerate() {
+            if second > 0 {
+                assert_eq!(checks_at(&dashboard, &failing, second - 1).await, checks);
+            }
+            assert_eq!(
+                checks_at(&dashboard, &failing, second + 1).await,
+                checks + 1
+            );
+        }
+        assert_eq!(steady.quota_polls.started(), 1 + 1_050 / 30);
+        dashboard.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_successful_check_ends_the_back_off() {
+        let flaky = adapter("flaky");
+        *lock(&flaky.quota_error) = Some("network is down".into());
+        let dashboard = Dashboard::run(engine_with(&[&flaky]));
+        assert_eq!(checks_at(&dashboard, &flaky, 91).await, 3);
+
+        *lock(&flaky.quota_error) = None;
+        assert_eq!(dashboard.shown_at(209_000).await, Vec::<String>::new());
+        assert_eq!(dashboard.shown_at(211_000).await, ["flaky"]);
+        assert_eq!(checks_at(&dashboard, &flaky, 271).await, 6);
+
+        // The next failures count from the start again.
+        *lock(&flaky.quota_error) = Some("network is down".into());
+        assert_eq!(checks_at(&dashboard, &flaky, 301).await, 7);
+        assert_eq!(checks_at(&dashboard, &flaky, 331).await, 8);
+        assert_eq!(checks_at(&dashboard, &flaky, 389).await, 8);
+        assert_eq!(checks_at(&dashboard, &flaky, 391).await, 9);
+        dashboard.stop().await;
+    }
+
+    /// Two failures in a row are what makes figures count as old, and dropping them is for a
+    /// provider that has not answered for a long time, not for one that is rarely asked.
+    #[test]
+    fn the_back_off_leaves_the_age_rules_alone() {
+        assert_eq!(retry_delay(1), QUOTA_POLL_INTERVAL);
+        assert!(QUOTA_POLL_INTERVAL + retry_delay(1) < QUOTA_STALE_AFTER);
+        assert!(2 * QUOTA_RETRY_MAX < QUOTA_MAX_AGE);
+        assert_eq!(retry_delay(u32::MAX), QUOTA_RETRY_MAX);
     }
 
     #[tokio::test(start_paused = true)]

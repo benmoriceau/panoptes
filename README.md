@@ -384,7 +384,7 @@ The full set of rules is in
 ### Quota check
 
 To show your remaining quotas in the footer, the dashboard does this when it opens, then every
-30 seconds:
+30 seconds, or less often while it fails:
 
 - **Claude Code**, if `claude` is on your `PATH`: it reads your Claude Code OAuth token from
   `~/.claude/.credentials.json` (or the directory set with `--provider-dir claude-code=DIR`). On
@@ -399,6 +399,11 @@ shows their age once they are more than a minute old: `(3m old)`. After 15 minut
 successful check it drops them. It also drops a figure whose session or week has ended since it
 was read. Logging out of Claude Code, or uninstalling either tool, removes its figures at the
 next check.
+
+After a failure, the dashboard tries again 30 seconds later. If that fails too, it waits twice as
+long each time, up to 5 minutes, until a check succeeds. Claude Code and Antigravity are counted
+separately. So figures can take up to 5 minutes to come back once you are online or logged in
+again; restart the dashboard to check at once.
 
 Nothing about your sessions is sent, and Panoptes makes no other network request itself. The
 agent CLIs it runs for you (to start or resume a session, or to list models with `agy models`)
