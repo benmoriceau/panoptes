@@ -15,4 +15,4 @@ expression: rendered
 ║                                      ║
 ║[y/Enter] Confirm    [n/Esc/q] Cancel ║
 ╚══════════════════════════════════════╝
- q: Quit • ?: Help • hjkl: Move
+ Enter: Open • q: Quit • ?: Help

@@ -4,13 +4,13 @@ expression: "render_screen(&mut app, 100, 40)"
 ---
  ⚡ PANO╔ Keyboard Shortcuts · lines 1-37 of 102 ══════════════════════════════════════════╗t: $22.1
  Provide║Conversation window                                                               ║every 1s
-  1:╔ Ag║  jk/↓↑         Scroll                                                            ║═══╗
-────║⠋ w║  ud/PgUp/PgDn  Scroll half a page                                                ║   ║────
-╭ Su║Tit║  g/Home        Go to the first message                                           ║   ║───╮
-│ Th║Usa║  G/End         Go to the end and follow new messages                             ║   ║   │
-╰───║───║  t             Show or hide tool calls                                           ║───║───╯
-╭ Ag║Loa║  i/m           Write a message                                                   ║   ║━━━┓
-│◆ w║   ║  s             Switch to the session's terminal, or resume it if it is closed    ║   ║   ┃
+  1:╔ Ag║  i/m           Write a message                                                   ║═══╗
+────║⠋ w║  jk/↓↑         Scroll                                                            ║   ║────
+╭ Su║Tit║  s             Switch to the session's terminal, or resume it if it is closed    ║   ║───╮
+│ Th║Usa║  ud/PgUp/PgDn  Scroll half a page                                                ║   ║   │
+╰───║───║  g/Home        Go to the first message                                           ║───║───╯
+╭ Ag║Loa║  G/End         Go to the end and follow new messages                             ║   ║━━━┓
+│◆ w║   ║  t             Show or hide tool calls                                           ║   ║   ┃
 │Bui║   ║  R             Restart the session                                               ║   ║   ┃
 │   ║   ║  M             Change the model                                                  ║   ║   ┃
 │ID:║   ║  ?             Show this help                                                    ║   ║   ┃
@@ -27,18 +27,18 @@ expression: "render_screen(&mut app, 100, 40)"
 │/tm║   ║  S-Tab/[       Previous tab (S-Tab is Shift+Tab)                                 ║   ║   │
 │   ║   ║  Tab/]         Next tab                                                          ║   ║   │
 ╰───║   ║  1-9           Jump to the tab with this number                                  ║   ║───╯
-╭ Ne║   ║  q             Quit                                                              ║   ║
-│   ║   ║  ?             Show this help                                                    ║   ║
+╭ Ne║   ║  Enter/Space   Open the conversation, or start a session on the + tile           ║   ║
+│   ║   ║  m/i           Write a message to the session                                    ║   ║
+│   ║   ║  s             Switch to the session's terminal, or resume a closed session      ║   ║
+│   ║   ║  n/+           Start a new session                                               ║   ║
+│   ║   ║  /             Search by title, folder, id, peer name or agent                   ║   ║
+│   ║   ║  Esc           Clear the search                                                  ║   ║
 │   ║   ║  hjkl/←↓↑→     Move between tiles                                                ║   ║
 │   ║   ║  Home          Go to the first tile                                              ║   ║
-│   ║   ║  End           Go to the last tile                                               ║   ║
-│   ║   ║  PgUp/PgDn     Move one screen up or down                                        ║   ║
-│   ║   ║  Enter/Space   Open the conversation, or start a session on the + tile           ║   ║
-│   ║   ║  m/i           Write a message to the session                                    ║   ║
-╰───║   ║  g             Assign the session to a group, or manage the groups               ║   ║
-    ║   ║  N             Create a group                                                    ║   ║
-    ║   ║  D             Delete the active group tab (asks first)                          ║   ║
-    ║ jk║  s             Switch to the session's terminal, or resume a closed session      ║   ║
-    ╚═══║  R             Restart the session, or all open sessions in the tab              ║═══╝
+╰───║   ║  End           Go to the last tile                                               ║   ║
+    ║   ║  PgUp/PgDn     Move one screen up or down                                        ║   ║
+    ║   ║  x             Hide the session until the dashboard ends (asks first)            ║   ║
+    ║ i/║  f             Show only one status: next in the list                            ║   ║
+    ╚═══║  o             Sort by status, or keep every session in its place                ║═══╝
         ║ jk/↓↑: Scroll • ud/PgUp/PgDn: Page • ?/Esc/q: Close                              ║
- q: Quit╚══════════════════════════════════════════════════════════════════════════════════╝ x: Hide
+ Enter: ╚══════════════════════════════════════════════════════════════════════════════════╝ Help

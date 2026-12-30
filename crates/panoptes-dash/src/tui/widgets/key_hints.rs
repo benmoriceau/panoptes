@@ -1,4 +1,4 @@
-//! A row of key hints derived from the keymap (`q/Esc: Quit • hjkl: Move • …`).
+//! A row of key hints derived from the keymap (`Enter: Open • m: Msg • …`).
 
 use crate::text::display_width;
 use crate::tui::keymap::HintEntry;
@@ -17,7 +17,8 @@ pub enum HintStyle {
     Bracketed,
 }
 
-/// Key hints, dropping trailing entries that do not fit the width.
+/// Key hints. When there is no room for all of them, the pinned ones stay and the others are
+/// dropped from the last to the first.
 #[derive(Debug, Clone, Copy)]
 pub struct KeyHints<'a> {
     entries: &'a [HintEntry],
@@ -78,17 +79,37 @@ impl<'a> KeyHints<'a> {
         }
     }
 
+    /// Columns of `entry` and the separator before it.
+    fn width_after_another(&self, entry: &HintEntry) -> usize {
+        let (keys, label) = self.parts(entry);
+        display_width(self.separator) + display_width(&keys) + display_width(&label)
+    }
+
     /// The hints that fit into `max_width` columns, as spans (empty when none fits).
     pub fn spans(&self, max_width: usize) -> Vec<Span<'static>> {
         let mut spans = vec![Span::raw(self.prefix.to_string())];
         let mut used = display_width(self.prefix);
         let mut shown = 0;
+        let mut full = false;
+        // Room for the pinned entries that are still to come.
+        let mut reserved: usize = self
+            .entries
+            .iter()
+            .filter(|entry| entry.pinned)
+            .map(|entry| self.width_after_another(entry))
+            .sum();
         for entry in self.entries {
+            if entry.pinned {
+                reserved -= self.width_after_another(entry);
+            } else if full {
+                continue;
+            }
             let (keys, label) = self.parts(entry);
             let sep = if shown == 0 { "" } else { self.separator };
             let needed = display_width(sep) + display_width(&keys) + display_width(&label);
-            if used + needed > max_width {
-                break;
+            if used + needed + reserved > max_width {
+                full = true;
+                continue;
             }
             if shown > 0 {
                 spans.push(Span::raw(sep.to_string()));
@@ -125,6 +146,7 @@ mod tests {
     use super::*;
     use crate::tui::keymap::{CONFIRM, DASHBOARD, Placement, hints};
     use crate::tui::test_support::{buffer_text, render_widget};
+    use rstest::rstest;
 
     #[test]
     fn inline_hints_fit_the_dashboard_footer_at_120_columns() {
@@ -140,6 +162,24 @@ mod tests {
         let entries = hints(DASHBOARD, Placement::Footer, |_| false);
         let buf = render_widget(KeyHints::inline(&entries, &theme).prefix(" "), 40, 1);
         insta::assert_snapshot!(buffer_text(&buf));
+    }
+
+    #[rstest]
+    #[case::everything(200, "n: New • /: Search • hjkl: Move • x: Hide")]
+    #[case::the_most_useful(80, " Enter: Open • m: Msg • s: Switch • n: New • /: Search • q: Quit")]
+    #[case::pinned_only(20, " q: Quit • ?: Help")]
+    #[case::help_is_the_last_to_go(12, " ?: Help")]
+    fn pinned_hints_stay_whatever_the_width(#[case] width: usize, #[case] expected: &str) {
+        let theme = Theme::default();
+        let entries = hints(DASHBOARD, Placement::Footer, |_| false);
+        let line: String = KeyHints::inline(&entries, &theme)
+            .prefix(" ")
+            .spans(width)
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(line.contains(expected), "{line}");
+        assert!(line.ends_with("?: Help") && display_width(&line) <= width);
     }
 
     #[test]

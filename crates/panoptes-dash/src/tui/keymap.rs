@@ -211,6 +211,8 @@ pub struct Hint {
     pub tone: HintTone,
     /// Where the hint appears.
     pub placement: Placement,
+    /// Whether the hint stays when there is no room for all of them.
+    pub pinned: bool,
 }
 
 /// What a binding produces when one of its keys is pressed.
@@ -270,6 +272,7 @@ impl<C: Copy> Binding<C> {
             shown_keys: ALL_KEYS,
             tone: HintTone::Normal,
             placement: Placement::Footer,
+            pinned: false,
         });
         self
     }
@@ -294,6 +297,14 @@ impl<C: Copy> Binding<C> {
     pub const fn placement(mut self, placement: Placement) -> Self {
         if let Some(hint) = &mut self.hint {
             hint.placement = placement;
+        }
+        self
+    }
+
+    /// Keeps the hint when there is no room for all of them.
+    pub const fn pinned(mut self) -> Self {
+        if let Some(hint) = &mut self.hint {
+            hint.pinned = true;
         }
         self
     }
@@ -358,6 +369,8 @@ pub struct HintEntry {
     pub label: String,
     /// Emphasis of the key label.
     pub tone: HintTone,
+    /// Whether the hint stays when there is no room for all of them.
+    pub pinned: bool,
 }
 
 /// Derives the hints of a binding table for one placement.
@@ -396,6 +409,7 @@ pub fn hints<C: Copy>(
             keys: group_keys(group),
             label: text.to_string(),
             tone: hint.tone,
+            pinned: hint.pinned,
         });
         start = end;
     }
@@ -521,7 +535,8 @@ pub enum DashboardCommand {
     Help,
 }
 
-/// Tile grid bindings; table order is hint order.
+/// Tile grid bindings; table order is hint order, the most useful first: those that do not fit
+/// the footer are only in the help overlay.
 pub static DASHBOARD: &[Binding<DashboardCommand>] = {
     use DashboardCommand as C;
     use KeySpec as K;
@@ -546,9 +561,20 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::digit(&[K::digits('1', '9')], C::JumpToTab)
             .hint("Jump")
             .placement(Placement::TabBar),
-        // Not `Esc`: it closes dialogs, and one press too many would end the dashboard.
-        Binding::new(&[K::ch('q')], C::Quit).hint("Quit"),
-        Binding::new(&[K::ch('?')], C::Help).hint("Help"),
+        Binding::new(&[K::key(KeyCode::Enter), K::ch(' ')], C::OpenDetail)
+            .hint("Open")
+            .show_keys(1),
+        Binding::new(&[K::ch('m'), K::ch('i')], C::ComposeMessage)
+            .hint("Msg")
+            .show_keys(1),
+        Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
+        Binding::new(&[K::ch('n'), K::ch('+')], C::NewSession)
+            .hint("New")
+            .show_keys(1),
+        Binding::new(&[K::ch('/')], C::Search).hint("Search"),
+        Binding::new(&[K::key(KeyCode::Esc)], C::ClearSearch)
+            .hint("Clear search")
+            .placement(Placement::SearchBar),
         Binding::new(&[K::ch('h'), K::key(KeyCode::Left)], C::MoveLeft)
             .hint("Move")
             .show_keys(1),
@@ -565,12 +591,13 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::key(KeyCode::End)], C::Last),
         Binding::new(&[K::key(KeyCode::PageUp)], C::PageUp),
         Binding::new(&[K::key(KeyCode::PageDown)], C::PageDown),
-        Binding::new(&[K::key(KeyCode::Enter), K::ch(' ')], C::OpenDetail)
-            .hint("Open")
-            .show_keys(1),
-        Binding::new(&[K::ch('m'), K::ch('i')], C::ComposeMessage)
-            .hint("Msg")
-            .show_keys(1),
+        Binding::new(&[K::ch('x')], C::Hide).hint("Hide"),
+        Binding::new(&[K::ch('f')], C::CycleFilter).hint("Filter"),
+        Binding::new(&[K::ch('o')], C::ToggleSort).hint("Sort"),
+        Binding::new(&[K::ch('a')], C::ToggleAppCreated).toggle_hint("All", "App-only"),
+        Binding::new(&[K::ch('c')], C::ToggleClosed).toggle_hint("Show closed", "Hide closed"),
+        Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
+        Binding::new(&[K::ch('M')], C::SelectModel).hint("Model"),
         Binding::new(&[K::ch('g')], C::AssignTabGroup)
             .hint("Grp")
             .placement(Placement::TabBar),
@@ -580,21 +607,9 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('D')], C::DeleteTabGroup)
             .hint("Del grp")
             .placement(Placement::TabBar),
-        Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
-        Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
-        Binding::new(&[K::ch('M')], C::SelectModel).hint("Model"),
-        Binding::new(&[K::ch('x')], C::Hide).hint("Hide"),
-        Binding::new(&[K::ch('c')], C::ToggleClosed).toggle_hint("Show closed", "Hide closed"),
-        Binding::new(&[K::ch('/')], C::Search).hint("Search"),
-        Binding::new(&[K::key(KeyCode::Esc)], C::ClearSearch)
-            .hint("Clear search")
-            .placement(Placement::SearchBar),
-        Binding::new(&[K::ch('f')], C::CycleFilter).hint("Filter"),
-        Binding::new(&[K::ch('o')], C::ToggleSort).hint("Sort"),
-        Binding::new(&[K::ch('a')], C::ToggleAppCreated).toggle_hint("All", "App-only"),
-        Binding::new(&[K::ch('n'), K::ch('+')], C::NewSession)
-            .hint("New")
-            .show_keys(1),
+        // Not `Esc`: it closes dialogs, and one press too many would end the dashboard.
+        Binding::new(&[K::ch('q')], C::Quit).hint("Quit").pinned(),
+        Binding::new(&[K::ch('?')], C::Help).hint("Help").pinned(),
     ]
 };
 
@@ -629,13 +644,21 @@ pub enum DetailCommand {
     Close,
 }
 
-/// Detail view bindings; table order is hint order.
+/// Detail view bindings; table order is hint order, the most useful first.
 pub static DETAIL: &[Binding<DetailCommand>] = {
     use DetailCommand as C;
     use KeySpec as K;
     &[
-        Binding::new(&[K::ch('j'), K::key(KeyCode::Down)], C::ScrollDown).hint("Scroll"),
-        Binding::new(&[K::ch('k'), K::key(KeyCode::Up)], C::ScrollUp).hint("Scroll"),
+        Binding::new(&[K::ch('i'), K::ch('m')], C::ComposeMessage)
+            .hint("Message")
+            .tone(HintTone::Primary),
+        Binding::new(&[K::ch('j'), K::key(KeyCode::Down)], C::ScrollDown)
+            .hint("Scroll")
+            .show_keys(1),
+        Binding::new(&[K::ch('k'), K::key(KeyCode::Up)], C::ScrollUp)
+            .hint("Scroll")
+            .show_keys(1),
+        Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
         Binding::new(&[K::ch('u'), K::key(KeyCode::PageUp)], C::PageUp)
             .hint("Page")
             .show_keys(1),
@@ -649,18 +672,16 @@ pub static DETAIL: &[Binding<DetailCommand>] = {
             .hint("Top/Live-End")
             .show_keys(1),
         Binding::new(&[K::ch('t')], C::ToggleTools).toggle_hint("Tools(on)", "Tools(off)"),
-        Binding::new(&[K::ch('i'), K::ch('m')], C::ComposeMessage)
-            .hint("Message")
-            .tone(HintTone::Primary),
-        Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
         Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
         Binding::new(&[K::ch('M')], C::SelectModel).hint("Model"),
-        Binding::new(&[K::ch('?')], C::Help).hint("Help"),
+        Binding::new(&[K::ch('?')], C::Help).hint("Help").pinned(),
         Binding::new(
             &[K::key(KeyCode::Esc), K::key(KeyCode::Enter), K::ch('q')],
             C::Close,
         )
-        .hint("Close"),
+        .hint("Close")
+        .show_keys(1)
+        .pinned(),
     ]
 };
 
@@ -1367,8 +1388,8 @@ mod tests {
         let footer = render(&hints(DASHBOARD, Placement::Footer, |_| false));
         assert_eq!(
             footer,
-            "q: Quit • ?: Help • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • \
-             x: Hide • c: Hide closed • /: Search • f: Filter • o: Sort • a: App-only • n: New"
+            "Enter: Open • m: Msg • s: Switch • n: New • /: Search • hjkl: Move • x: Hide • f: Filter • \
+             o: Sort • a: App-only • c: Hide closed • R: Restart • M: Model • q: Quit • ?: Help"
         );
     }
 
@@ -1402,8 +1423,8 @@ mod tests {
         let detail = render(&hints(DETAIL, Placement::Footer, |_| true));
         assert_eq!(
             detail,
-            "jk/↓↑: Scroll • ud: Page • gG: Top/Live-End • t: Tools(on) • i/m: Message • \
-             s: Resume • R: Restart • M: Model • ?: Help • Esc/Enter/q: Close"
+            "i/m: Message • jk: Scroll • s: Resume • ud: Page • gG: Top/Live-End • t: Tools(on) • \
+             R: Restart • M: Model • ?: Help • Esc: Close"
         );
         let detail = render(&hints(DETAIL, Placement::Footer, |_| false));
         assert!(detail.contains("t: Tools(off)") && detail.contains("s: Switch"));

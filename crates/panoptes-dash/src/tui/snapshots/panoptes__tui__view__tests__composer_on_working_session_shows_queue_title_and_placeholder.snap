@@ -35,4 +35,4 @@ expression: rendered
 │    ║ Enter: Send • Ctrl+J: Newline (or \+Enter) • Ctrl+U: Clear • Esc: Cancel                                   ║
 │    ╚════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
 │                                                          │
- q: Quit • ?: Help • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Hide • c: Hide closed
+ Enter: Open • m: Msg • s: Switch • n: New • /: Search • hjkl: Move • x: Hide • f: Filter • o: Sort • q: Quit • ?: Help

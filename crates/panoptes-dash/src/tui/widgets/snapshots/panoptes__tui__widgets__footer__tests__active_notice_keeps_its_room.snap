@@ -2,4 +2,4 @@
 source: crates/panoptes-dash/src/tui/widgets/footer.rs
 expression: "render(Some(&notice), &[], &[], 120)"
 ---
- q: Quit • ?: Help • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart  │  Switched to snake-c9 (tmux pane %3)
+ Enter: Open • m: Msg • s: Switch • n: New • /: Search • q: Quit • ?: Help  │  Switched to snake-c9 (tmux pane %3)

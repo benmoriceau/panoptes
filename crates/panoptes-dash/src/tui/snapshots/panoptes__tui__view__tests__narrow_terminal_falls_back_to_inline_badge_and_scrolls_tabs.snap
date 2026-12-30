@@ -25,4 +25,4 @@ expression: rendered
 │         + Start new session        │
 │      Agent Alpha · Agent Beta      │
 │          Press Enter or n          │
- q: Quit • ?: Help • hjkl: Move
+ Enter: Open • q: Quit • ?: Help

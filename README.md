@@ -249,6 +249,8 @@ by plugin notifications cannot.
 
 ### Keybindings
 
+The bottom line shows the keys you need most, as many as fit. `?` lists all of them.
+
 On the dashboard:
 
 | Key | Action |

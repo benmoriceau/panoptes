@@ -25,4 +25,4 @@ expression: "render_screen(&mut app, 80, 24)"
 │                                                                              │
 │ID: e440dcda-14c0-41ef-8f02-e2a601b17da6                                      │
 │Ctx: 159.4k/1M (16%) • Tok: 5.08M • $5.46                                     │
- q: Quit • ?: Help • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart
+ Enter: Open • m: Msg • s: Switch • n: New • /: Search • q: Quit • ?: Help
