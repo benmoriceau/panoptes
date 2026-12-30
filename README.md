@@ -193,6 +193,9 @@ Resuming runs the agent CLI's own resume command in a new tab, pane or window of
 
 ### Options
 
+Options go before or after the command. The values of a repeatable one add up, also when some are
+given before the command and some after it.
+
 | Option | Applies to | Default | Meaning |
 |---|---|---|---|
 | `--interval-ms <MS>` | all | `1000` | Refresh interval (minimum 100) |

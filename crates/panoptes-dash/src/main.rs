@@ -17,7 +17,6 @@ use bootstrap::Runtime;
 use bootstrap::async_runtime::AsyncRuntime;
 use bootstrap::logging::{self, LogSink};
 use bootstrap::signals;
-use clap::Parser;
 use cli::{Cli, Command};
 use panoptes_dash_core::plugin_host::OnExit;
 use std::process::ExitCode;
@@ -40,7 +39,7 @@ fn main() -> ExitCode {
 }
 
 async fn run() -> anyhow::Result<ExitCode> {
-    let Cli { command, global } = Cli::parse();
+    let Cli { command, global } = Cli::from_env();
 
     let dashboard = command.is_none();
     let sink = LogSink::choose(global.log_file.as_deref(), dashboard);

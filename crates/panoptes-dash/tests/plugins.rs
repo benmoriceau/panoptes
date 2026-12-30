@@ -72,6 +72,22 @@ fn explicit_plugin_path_with_spaces_is_started() {
 }
 
 #[test]
+fn plugins_given_before_and_after_the_command_are_all_started() {
+    let fixture = Fixture::empty();
+    let before = plugin::install(&fixture.home().join("before"), &ok_reply());
+    let after = plugin::install_fixture(&fixture.home().join("after"), false);
+
+    let mut list = fixture.cmd();
+    list.arg("--plugin").arg(&before).args(["list", "--json"]);
+    let state = json_stdout(list.arg("--plugin").arg(&after));
+
+    assert_no_errors(&state);
+    assert_eq!(plugin_sessions(&state).len(), 1, "{state:#}");
+    assert_eq!(plugin::handshakes(&before), 1);
+    assert_eq!(plugin::handshakes(&after), 1);
+}
+
+#[test]
 fn plugin_that_fails_to_start_is_reported_without_failing_the_command() {
     let fixture = Fixture::empty();
     let missing = fixture.home().join("no such plugin");

@@ -3,8 +3,9 @@
 //! The flags and subcommands are documented in the bundled `panoptes` agent skill, so their
 //! names, defaults and help texts are part of the user-facing contract.
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 use thiserror::Error;
@@ -27,6 +28,76 @@ pub struct Cli {
     /// Options accepted by every subcommand.
     #[command(flatten)]
     pub global: GlobalArgs,
+}
+
+impl Cli {
+    /// Parses the command line of this process. Prints the help, the version or the usage error
+    /// and exits when there is nothing to run.
+    pub fn from_env() -> Self {
+        Self::try_from_args(std::env::args_os()).unwrap_or_else(|err| err.exit())
+    }
+
+    /// Parses `args`, the program's name first.
+    ///
+    /// [`Parser::try_parse_from`] alone keeps the values of a repeatable global option from the
+    /// innermost subcommand it was given to, and drops those given before it.
+    fn try_from_args<T: Into<OsString>>(
+        args: impl IntoIterator<Item = T>,
+    ) -> Result<Self, clap::Error> {
+        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        let mut cli = Self::try_parse_from(&args)?;
+        let (plugins, provider_dirs) = globals_before_subcommands(args)?
+            .into_iter()
+            .map(|level| (level.plugins, level.provider_dirs))
+            .unzip();
+        cli.global.plugins = joined(plugins, cli.global.plugins);
+        cli.global.provider_dirs = joined(provider_dirs, cli.global.provider_dirs);
+        Ok(cli)
+    }
+}
+
+/// A command line up to the next subcommand.
+#[derive(Debug, Parser)]
+struct Level {
+    #[command(flatten)]
+    global: GlobalArgs,
+
+    #[command(subcommand)]
+    rest: Option<Rest>,
+}
+
+/// The name of a subcommand and what follows it, not parsed.
+#[derive(Debug, Subcommand)]
+enum Rest {
+    #[command(external_subcommand)]
+    Args(Vec<OsString>),
+}
+
+/// The global options of a valid command line `args` given before each of its subcommands,
+/// outermost first.
+fn globals_before_subcommands(mut args: Vec<OsString>) -> Result<Vec<GlobalArgs>, clap::Error> {
+    let root = Cli::command();
+    let mut command = Some(&root);
+    let mut levels = Vec::new();
+    while command.is_some_and(clap::Command::has_subcommands) {
+        let level = Level::try_parse_from(&args)?;
+        levels.push(level.global);
+        args = level.rest.map_or_else(Vec::new, |Rest::Args(rest)| rest);
+        command = command
+            .zip(args.first())
+            .and_then(|(command, name)| command.find_subcommand(name));
+    }
+    Ok(levels)
+}
+
+/// The values of an option given at each of `levels`, then the `innermost` ones, which can be
+/// those of the last level that has some.
+fn joined<T: PartialEq>(mut levels: Vec<Vec<T>>, innermost: Vec<T>) -> Vec<T> {
+    levels.retain(|values| !values.is_empty());
+    if levels.last() != Some(&innermost) {
+        levels.push(innermost);
+    }
+    levels.into_iter().flatten().collect()
 }
 
 /// Options shared by the dashboard and every subcommand (`global = true`).
@@ -449,11 +520,10 @@ pub struct TitleClearArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
     use rstest::rstest;
 
     fn try_parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once("panoptes").chain(args.iter().copied()))
+        Cli::try_from_args(std::iter::once("panoptes").chain(args.iter().copied()))
     }
 
     fn parse(args: &[&str]) -> Cli {
@@ -697,6 +767,38 @@ mod tests {
     #[case::provider_dir_empty_path(&["--provider-dir", "agent-a="])]
     fn rejects_invalid_command_line(#[case] args: &[&str]) {
         assert!(try_parse(args).is_err(), "{args:?} should not parse");
+    }
+
+    #[rstest]
+    #[case::before(&["--plugin", "a", "--plugin", "b", "list"], &["a", "b"])]
+    #[case::after(&["list", "--plugin", "a", "--plugin", "b"], &["a", "b"])]
+    #[case::around(&["--plugin", "a", "list", "--plugin", "b"], &["a", "b"])]
+    #[case::around_a_nested_subcommand(
+        &["--plugin", "a", "title", "--plugin", "b", "get", "id", "--plugin", "c"],
+        &["a", "b", "c"]
+    )]
+    #[case::before_a_nested_subcommand(
+        &["--plugin", "a", "summary", "--plugin", "b", "get"],
+        &["a", "b"]
+    )]
+    #[case::the_same_twice(&["--plugin", "a", "list", "--plugin", "a"], &["a"])]
+    #[case::in_a_message(&["--plugin", "a", "send", "id", "--", "--plugin", "b"], &["a"])]
+    #[case::dashboard(&["--plugin", "a", "--plugin", "b"], &["a", "b"])]
+    fn plugins_are_kept_wherever_they_are_given(#[case] args: &[&str], #[case] plugins: &[&str]) {
+        assert_eq!(parse(args).global.plugins, plugins);
+    }
+
+    /// For the same agent, the directory given last wins.
+    #[test]
+    fn provider_dirs_are_kept_wherever_they_are_given() {
+        let dir = "--provider-dir";
+        let cli = parse(&[dir, "a=/1", dir, "b=/2", "list", dir, "a=/3"]);
+        let dirs = cli.global.provider_dir_map();
+        let expected = [("a", "/3"), ("b", "/2")];
+        assert_eq!(
+            dirs,
+            expected.map(|(id, dir)| (id.into(), dir.into())).into()
+        );
     }
 
     #[test]
