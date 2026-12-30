@@ -1,9 +1,10 @@
 //! The one overlay open over the tile grid, and the state of each dialog.
 //!
 //! Exactly one of the dialogs or the detail view can be open: [`Modal`] makes two open at
-//! once (or a composer without a detail view) unrepresentable.
+//! once (or a composer without a detail view) unrepresentable. The help overlay holds what it
+//! covers, so that closing it returns there.
 
-use super::{DetailState, TextArea};
+use super::{DetailState, HelpState, TextArea};
 use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
 use panoptes_dash_core::provider_support::process::MAX_MODEL_NAME_LEN;
 use panoptes_dash_core::terminal::MAX_MESSAGE_CHARS;
@@ -34,21 +35,25 @@ pub enum Modal {
     SelectModel(SelectModelState),
     /// The conversation detail view (with its optional message composer).
     Detail(Box<DetailState>),
+    /// The help overlay, over the grid or the detail view.
+    Help(Box<HelpState>),
 }
 
 impl Modal {
-    /// The detail view, if it is open.
+    /// The detail view, if it is open (the help overlay may cover it).
     pub fn detail(&self) -> Option<&DetailState> {
         match self {
             Modal::Detail(detail) => Some(detail),
+            Modal::Help(help) => help.behind.detail(),
             _ => None,
         }
     }
 
-    /// The detail view, mutably, if it is open.
+    /// The detail view, mutably, if it is open (the help overlay may cover it).
     pub fn detail_mut(&mut self) -> Option<&mut DetailState> {
         match self {
             Modal::Detail(detail) => Some(detail),
+            Modal::Help(help) => help.behind.detail_mut(),
             _ => None,
         }
     }

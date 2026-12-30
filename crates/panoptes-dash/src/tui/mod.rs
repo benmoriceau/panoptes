@@ -3,7 +3,8 @@
 //! - [`state`] holds the model's parts; [`app::App`] is the model. [`app::App::handle_event`]
 //!   and [`app::App::update`] change it purely and return [`action::Effect`]s.
 //! - [`input`]: each component turns keys into [`action::Action`]s through [`keymap`], the
-//!   single source of truth for key bindings and their hints.
+//!   single source of truth for key bindings and their hints; [`help`] describes them all for
+//!   the help overlay.
 //! - [`effects`] performs effects in the background and reports their results as
 //!   [`action::AppEvent`]s; [`event_loop`] ties input, dashboard updates, results and the
 //!   animation tick together; [`terminal`] owns terminal setup and teardown.
@@ -14,6 +15,7 @@ pub(crate) mod action;
 pub(crate) mod app;
 pub(crate) mod effects;
 pub(crate) mod event_loop;
+pub(crate) mod help;
 pub(crate) mod input;
 pub(crate) mod keymap;
 pub(crate) mod layout;

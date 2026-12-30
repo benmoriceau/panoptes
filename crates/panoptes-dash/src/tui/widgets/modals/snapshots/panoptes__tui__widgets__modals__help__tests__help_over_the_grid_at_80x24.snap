@@ -1,0 +1,28 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/help.rs
+expression: "render_screen(&mut app, 80, 24)"
+---
+╔ Keyboard Shortcuts · lines 1-21 of 93 ═══════════════════════════════════════╗
+║Dashboard                                                                     ║
+║  S-Tab/[       Previous tab (S-Tab is Shift+Tab)                             ║
+║  Tab/]         Next tab                                                      ║
+║  1-9           Jump to the tab with this number                              ║
+║  q             Quit                                                          ║
+║  ?             Show this help                                                ║
+║  hjkl/←↓↑→     Move between tiles                                            ║
+║  Enter/Space   Open the conversation, or start a session on the + tile       ║
+║  m/i           Write a message to the session                                ║
+║  g             Assign the session to a group, or manage the groups           ║
+║  N             Create a group                                                ║
+║  D             Delete the active group tab (asks first)                      ║
+║  s             Switch to the session's terminal, or resume a closed session  ║
+║  R             Restart the session, or all open sessions in the tab          ║
+║  M             Change the model of the session, or of all in the tab         ║
+║  x             Hide the session until the dashboard ends (asks first)        ║
+║  c             Hide or show all closed sessions                              ║
+║  f             Show only one status: next in the list                        ║
+║  o             Sort by status, or keep every session in its place            ║
+║  a             Show only the sessions started here, or all                   ║
+║  n/+           Start a new session                                           ║
+║ jk/↓↑: Scroll • ud/PgUp/PgDn: Page • ?/Esc/q: Close                          ║
+╚══════════════════════════════════════════════════════════════════════════════╝

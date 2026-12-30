@@ -5,6 +5,7 @@
 
 mod detail;
 mod filter;
+mod help;
 mod modal;
 mod notice;
 mod pending;
@@ -14,6 +15,7 @@ mod text_area;
 
 pub use detail::{ComposerState, DetailState, LoadAnswer, LoadTicket};
 pub use filter::{SortMode, StatusFilter};
+pub use help::HelpState;
 pub use modal::{
     AssignTabGroupState, AssignTarget, ConfirmDeleteTabGroupState, ConfirmHideState, Modal,
     ModelApplyMode, NewSessionField, NewSessionState, NewTabGroupField, NewTabGroupState,

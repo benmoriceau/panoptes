@@ -475,6 +475,40 @@ fn hiding_without_sessions_opens_nothing() {
     assert!(matches!(app.modal, Modal::None));
 }
 
+// --- help ---
+
+#[test]
+fn help_opens_over_the_grid_and_closes_back_to_it() {
+    for close in [KeyCode::Char('?'), KeyCode::Esc, KeyCode::Char('q')] {
+        let mut app = app();
+        select(&mut app, 2);
+        assert!(press(&mut app, key(KeyCode::Char('?'))).is_empty());
+        assert!(matches!(app.modal, Modal::Help(_)));
+        assert!(press(&mut app, key(KeyCode::Char('x'))).is_empty());
+        assert!(matches!(app.modal, Modal::Help(_)), "help takes all keys");
+        assert!(press(&mut app, key(close)).is_empty(), "{close:?} quits");
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
+    }
+}
+
+/// The detail view goes on behind the overlay: what it loads or sends still reaches it.
+#[test]
+fn help_over_the_detail_view_returns_to_it() {
+    let mut app = app();
+    let effects = open_detail(&mut app, WORKING_ID);
+    press(&mut app, key(KeyCode::Char('?')));
+    assert!(matches!(app.modal, Modal::Help(_)));
+    let (target, ticket, _) = loads(&effects).remove(0);
+    loaded(&mut app, &target, ticket, "meanwhile");
+    press(&mut app, key(KeyCode::Esc));
+    let Modal::Detail(detail) = &app.modal else {
+        panic!("the detail view closed too");
+    };
+    assert_eq!(detail.target.session_id, WORKING_ID);
+    assert_eq!(shown_messages(&app), ["meanwhile"]);
+}
+
 // --- tab groups ---
 
 #[test]

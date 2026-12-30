@@ -1,0 +1,44 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/help.rs
+expression: "render_screen(&mut app, 100, 40)"
+---
+ ⚡ PANO╔ Keyboard Shortcuts · lines 1-37 of 93 ═══════════════════════════════════════════╗t: $22.1
+ Provide║Conversation window                                                               ║every 1s
+  1:╔ Ag║  jk/↓↑         Scroll                                                            ║═══╗
+────║⠋ w║  ud/PgUp/PgDn  Scroll half a page                                                ║   ║────
+╭ Su║Tit║  g/Home        Go to the first message                                           ║   ║───╮
+│ Th║Usa║  G/End         Go to the end and follow new messages                             ║   ║   │
+╰───║───║  t             Show or hide tool calls                                           ║───║───╯
+╭ Ag║Loa║  i/m           Write a message                                                   ║   ║━━━┓
+│◆ w║   ║  s             Switch to the session's terminal, or resume it if it is closed    ║   ║   ┃
+│Bui║   ║  R             Restart the session                                               ║   ║   ┃
+│   ║   ║  M             Change the model                                                  ║   ║   ┃
+│ID:║   ║  ?             Show this help                                                    ║   ║   ┃
+│Ctx║   ║  Esc/Enter/q   Back to the dashboard                                             ║   ║   ┃
+│/tm║   ║                                                                                  ║   ║   ┃
+│   ║   ║Message composer                                                                  ║   ║   ┃
+╰───║   ║  Enter         Send the message (after a \ at the end: insert a newline)         ║   ║━━━┛
+╭ Ag║   ║  Ctrl+J/Shift+Enter/Alt+Enter                                                    ║   ║───╮
+│● i║   ║                Insert a newline                                                  ║   ║   │
+│Aud║   ║  Esc           Discard the message                                               ║   ║   │
+│   ║   ║  Tab           Insert four spaces                                                ║   ║   │
+│ID:║   ║                                                                                  ║   ║   │
+│Ctx║   ║Dashboard                                                                         ║   ║   │
+│/tm║   ║  S-Tab/[       Previous tab (S-Tab is Shift+Tab)                                 ║   ║   │
+│   ║   ║  Tab/]         Next tab                                                          ║   ║   │
+╰───║   ║  1-9           Jump to the tab with this number                                  ║   ║───╯
+╭ Ne║   ║  q             Quit                                                              ║   ║
+│   ║   ║  ?             Show this help                                                    ║   ║
+│   ║   ║  hjkl/←↓↑→     Move between tiles                                                ║   ║
+│   ║   ║  Enter/Space   Open the conversation, or start a session on the + tile           ║   ║
+│   ║   ║  m/i           Write a message to the session                                    ║   ║
+│   ║   ║  g             Assign the session to a group, or manage the groups               ║   ║
+│   ║   ║  N             Create a group                                                    ║   ║
+│   ║   ║  D             Delete the active group tab (asks first)                          ║   ║
+╰───║   ║  s             Switch to the session's terminal, or resume a closed session      ║   ║
+    ║   ║  R             Restart the session, or all open sessions in the tab              ║   ║
+    ║   ║  M             Change the model of the session, or of all in the tab             ║   ║
+    ║ jk║  x             Hide the session until the dashboard ends (asks first)            ║   ║
+    ╚═══║  c             Hide or show all closed sessions                                  ║═══╝
+        ║ jk/↓↑: Scroll • ud/PgUp/PgDn: Page • ?/Esc/q: Close                              ║
+ q: Quit╚══════════════════════════════════════════════════════════════════════════════════╝ x: Hide

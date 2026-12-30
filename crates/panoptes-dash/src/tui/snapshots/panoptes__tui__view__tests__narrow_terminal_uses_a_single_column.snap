@@ -37,4 +37,4 @@ expression: rendered
 │                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Agent Alpha ───────────────────────────────────────────────────────╮
- q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart
+ q: Quit • ?: Help • hjkl: Move • Enter: Open • m: Msg • s: Switch

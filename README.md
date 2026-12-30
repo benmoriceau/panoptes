@@ -269,6 +269,7 @@ On the dashboard:
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
 | `o` | Toggle the sort order (`stable` or `priority`) |
 | `a` | Toggle app-only mode (show only sessions created through Panoptes during this run) |
+| `?` | Show every keyboard shortcut (also in the conversation window); `?`, `Esc` or `q` closes the list |
 | `q` / `Ctrl+C` | Quit |
 
 Quitting closes the dashboard at once and stops whatever only the dashboard needed, such as a
@@ -287,6 +288,7 @@ In the conversation window:
 | `s` | Switch to this session's terminal tab/window (or resume it, if it is closed and its provider can) |
 | `R` | Open the "Restart Session" dialog |
 | `M` | Open the "Select Model" dialog |
+| `?` | Show every keyboard shortcut |
 | `Esc` / `Enter` / `q` | Close the window |
 
 Tab groups are saved in `groups.json` (and control-plane status summaries in `summaries/`) in the platform config directory:

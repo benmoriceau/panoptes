@@ -411,13 +411,18 @@ pub fn hint_keys<C: Copy>(bindings: &[Binding<C>], label: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Merges the shown keys of a hint group position by position: single-character labels in the
-/// same position are concatenated (`h`,`j`,`k`,`l` → `hjkl`), everything else joined by `/`.
+/// Key label of a hint group: the keys it shows, merged.
 fn group_keys<C: Copy>(group: &[(&Binding<C>, Hint)]) -> String {
     let shown: Vec<&[KeySpec]> = group
         .iter()
         .map(|(b, h)| &b.keys[..h.shown_keys.min(b.keys.len())])
         .collect();
+    merged_label(&shown)
+}
+
+/// Merges the keys of several bindings position by position: single-character labels in the
+/// same position are concatenated (`h`,`j`,`k`,`l` → `hjkl`), everything else joined by `/`.
+pub fn merged_label(shown: &[&[KeySpec]]) -> String {
     let positions = shown.iter().map(|keys| keys.len()).max().unwrap_or(0);
     let mut parts = Vec::new();
     for pos in 0..positions {
@@ -498,6 +503,8 @@ pub enum DashboardCommand {
     ToggleSort,
     /// Toggle showing only sessions created through the app.
     ToggleAppCreated,
+    /// Open the help overlay.
+    Help,
 }
 
 /// Tile grid bindings; table order is hint order.
@@ -527,6 +534,7 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
             .placement(Placement::TabBar),
         // Not `Esc`: it closes dialogs, and one press too many would end the dashboard.
         Binding::new(&[K::ch('q')], C::Quit).hint("Quit"),
+        Binding::new(&[K::ch('?')], C::Help).hint("Help"),
         Binding::new(&[K::ch('h'), K::key(KeyCode::Left)], C::MoveLeft)
             .hint("Move")
             .show_keys(1),
@@ -593,6 +601,8 @@ pub enum DetailCommand {
     RestartSession,
     /// Select a model for the session.
     SelectModel,
+    /// Open the help overlay.
+    Help,
     /// Close the detail view.
     Close,
 }
@@ -623,6 +633,7 @@ pub static DETAIL: &[Binding<DetailCommand>] = {
         Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
         Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
         Binding::new(&[K::ch('M')], C::SelectModel).hint("Model"),
+        Binding::new(&[K::ch('?')], C::Help).hint("Help"),
         Binding::new(
             &[K::key(KeyCode::Esc), K::key(KeyCode::Enter), K::ch('q')],
             C::Close,
@@ -989,6 +1000,40 @@ pub static NEW_SESSION: &[Binding<NewSessionCommand>] = {
     ]
 };
 
+/// Commands of the help overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpCommand {
+    /// Scroll one line down.
+    ScrollDown,
+    /// Scroll one line up.
+    ScrollUp,
+    /// Scroll half a page up.
+    PageUp,
+    /// Scroll half a page down.
+    PageDown,
+    /// Go to the first line.
+    Top,
+    /// Go to the last line.
+    Bottom,
+    /// Close the overlay.
+    Close,
+}
+
+/// Help overlay bindings; they scroll like the detail view.
+pub static HELP: &[Binding<HelpCommand>] = {
+    use HelpCommand as C;
+    use KeySpec as K;
+    &[
+        Binding::new(&[K::ch('j'), K::key(KeyCode::Down)], C::ScrollDown).hint("Scroll"),
+        Binding::new(&[K::ch('k'), K::key(KeyCode::Up)], C::ScrollUp).hint("Scroll"),
+        Binding::new(&[K::ch('u'), K::key(KeyCode::PageUp)], C::PageUp).hint("Page"),
+        Binding::new(&[K::ch('d'), K::key(KeyCode::PageDown)], C::PageDown).hint("Page"),
+        Binding::new(&[K::ch('g'), K::key(KeyCode::Home)], C::Top),
+        Binding::new(&[K::ch('G'), K::key(KeyCode::End)], C::Bottom),
+        Binding::new(&[K::ch('?'), K::key(KeyCode::Esc), K::ch('q')], C::Close).hint("Close"),
+    ]
+};
+
 /// Whether `key` is a printable character typed without `Ctrl`/`Alt` (text-input fallback).
 pub fn typed_char(key: &KeyEvent) -> Option<char> {
     match key.code {
@@ -1153,6 +1198,12 @@ mod tests {
     }
 
     #[test]
+    fn help_table_is_unambiguous() {
+        assert_unambiguous(HELP);
+        assert_plain_keys_ignore_chords(HELP);
+    }
+
+    #[test]
     fn confirm_table_is_unambiguous() {
         assert_unambiguous(CONFIRM);
     }
@@ -1254,7 +1305,7 @@ mod tests {
         let footer = render(&hints(DASHBOARD, Placement::Footer, |_| false));
         assert_eq!(
             footer,
-            "q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • \
+            "q: Quit • ?: Help • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • \
              x: Hide • c: Hide closed • f: Filter • o: Sort • a: App-only • n: New"
         );
     }
@@ -1290,7 +1341,7 @@ mod tests {
         assert_eq!(
             detail,
             "jk/↓↑: Scroll • ud: Page • gG: Top/Live-End • t: Tools(on) • i/m: Message • \
-             s: Resume • R: Restart • M: Model • Esc/Enter/q: Close"
+             s: Resume • R: Restart • M: Model • ?: Help • Esc/Enter/q: Close"
         );
         let detail = render(&hints(DETAIL, Placement::Footer, |_| false));
         assert!(detail.contains("t: Tools(off)") && detail.contains("s: Switch"));
@@ -1318,6 +1369,10 @@ mod tests {
         assert_eq!(
             render(&hints(NEW_TAB_GROUP, Placement::Footer, |_| false)),
             "Enter: Create • Tab: Field • Esc: Cancel"
+        );
+        assert_eq!(
+            render(&hints(HELP, Placement::Footer, |_| false)),
+            "jk/↓↑: Scroll • ud/PgUp/PgDn: Page • ?/Esc/q: Close"
         );
     }
 

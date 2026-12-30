@@ -11,7 +11,7 @@ use super::widgets::empty_state::EmptyState;
 use super::widgets::footer::Footer;
 use super::widgets::header::HeaderBar;
 use super::widgets::modals::{
-    AssignTabGroupModal, ConfirmDeleteTabGroupModal, ConfirmHideModal, NewSessionModal,
+    AssignTabGroupModal, ConfirmDeleteTabGroupModal, ConfirmHideModal, HelpModal, NewSessionModal,
     NewTabGroupModal, RestartSessionModal, SelectModelModal,
 };
 use super::widgets::summary_bar::SummaryBar;
@@ -132,8 +132,12 @@ impl Widget for DashboardScreen<'_> {
         }
         .render(screen.footer, buf);
 
-        match &app.modal {
-            Modal::None => {}
+        let below_help = match &app.modal {
+            Modal::Help(help) => &help.behind,
+            open => open,
+        };
+        match below_help {
+            Modal::None | Modal::Help(_) => {}
             Modal::Detail(detail) => {
                 if let Some(frame) = &frame.detail {
                     DetailModal {
@@ -187,6 +191,15 @@ impl Widget for DashboardScreen<'_> {
                 theme,
             }
             .render(area, buf),
+        }
+
+        if let (Modal::Help(help), Some(frame)) = (&app.modal, &frame.help) {
+            HelpModal {
+                frame,
+                scroll: help.scroll,
+                theme,
+            }
+            .render(area, buf);
         }
 
         ControlGuard.render(area, buf);
@@ -248,7 +261,7 @@ mod tests {
                 "M: Model",
                 "x: Hide",
                 "c: Hide closed",
-                "f: Filter",
+                "?: Help",
             ],
         );
     }

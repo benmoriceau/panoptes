@@ -2,4 +2,4 @@
 source: crates/panoptes-dash/src/tui/widgets/key_hints.rs
 expression: buffer_text(&buf)
 ---
- q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Hide • c: Hide closed • f: Filter
+ q: Quit • ?: Help • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Hide • c: Hide closed

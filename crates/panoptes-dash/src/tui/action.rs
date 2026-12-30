@@ -59,6 +59,10 @@ pub enum Action {
     OpenAssignTabGroup,
     /// Close the open dialog or detail view.
     CloseModal,
+    /// Open the help overlay over the grid or the detail view.
+    OpenHelp,
+    /// Close the help overlay, showing again what it covered.
+    CloseHelp,
     /// Hide the session of the confirmation dialog.
     ConfirmHide,
     /// Create the tab group named in the "new tab group" dialog.

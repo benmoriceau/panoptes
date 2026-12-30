@@ -8,7 +8,7 @@ use crate::tui::layout::scene::{build_scene, grid_columns};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
     ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteTabGroupState,
-    ConfirmHideState, DetailState, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS,
+    ConfirmHideState, DetailState, HelpState, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS,
     NOTICE_SHORT_MS, NewSessionState, NewTabGroupState, PendingAttachment, RestartSessionState,
     SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab, numbered_tab,
     resumes_on_switch,
@@ -74,6 +74,16 @@ impl App {
             Action::SubmitNewSession => return self.submit_new_session(),
             Action::OpenAssignTabGroup => self.open_assign_picker(),
             Action::CloseModal => self.modal = Modal::None,
+            Action::OpenHelp => {
+                let behind = std::mem::take(&mut self.modal);
+                self.modal = Modal::Help(Box::new(HelpState::over(behind)));
+            }
+            Action::CloseHelp => {
+                if let Modal::Help(help) = &mut self.modal {
+                    let behind = std::mem::take(&mut help.behind);
+                    self.modal = behind;
+                }
+            }
             Action::SubmitNewTabGroup => return self.submit_new_tab_group(),
             Action::NewTabGroupForTarget => {
                 if let Modal::AssignTabGroup(picker) = &self.modal {

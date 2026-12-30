@@ -6,8 +6,8 @@ use crate::tui::state::DetailState;
 use crossterm::event::KeyEvent;
 
 impl DetailState {
-    /// Scrolls locally; asks the app to close the view, toggle tool calls, open the composer
-    /// or switch to the session's terminal.
+    /// Scrolls locally; asks the app to close the view, toggle tool calls, open the composer or
+    /// the help overlay, or switch to the session's terminal.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
         if let Some(composer) = self.composer.as_mut() {
             return composer.handle_key(key);
@@ -20,6 +20,7 @@ impl DetailState {
             DetailCommand::SwitchTo => return Some(Action::SwitchTo(self.target.clone())),
             DetailCommand::RestartSession => return Some(Action::OpenRestartSession),
             DetailCommand::SelectModel => return Some(Action::OpenSelectModel),
+            DetailCommand::Help => return Some(Action::OpenHelp),
             DetailCommand::ScrollUp => self.scroll_up(1),
             DetailCommand::ScrollDown => self.scroll_down(1),
             DetailCommand::PageUp => self.scroll_up(page),
@@ -75,6 +76,7 @@ mod tests {
     #[case::enter(KeyCode::Enter, Action::CloseModal)]
     #[case::q(KeyCode::Char('q'), Action::CloseModal)]
     #[case::t(KeyCode::Char('t'), Action::ToggleTools)]
+    #[case::question_mark(KeyCode::Char('?'), Action::OpenHelp)]
     #[case::m(KeyCode::Char('m'), Action::OpenComposer)]
     #[case::i(KeyCode::Char('i'), Action::OpenComposer)]
     #[case::s(

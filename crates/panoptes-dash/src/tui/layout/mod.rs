@@ -2,24 +2,26 @@
 //!
 //! [`update`] is the only place that writes layout results back into the [`App`]: the
 //! selection's index (derived from its anchored session), the tile rectangles, the grid scroll,
-//! the detail view's scroll range and its cached wraps. Widgets then render from the returned
+//! the scroll ranges of the detail view and the help overlay, and the cached wraps. Widgets then render from the returned
 //! [`FrameLayout`] and the app without mutating anything.
 
 pub mod centered;
 pub mod detail;
 pub mod graph;
 pub mod grid_rect;
+pub mod help;
 pub mod navigation;
 pub mod scene;
 pub mod scroll;
 
 use super::app::App;
-use super::state::find_session;
+use super::state::{Modal, find_session};
 use super::widgets::footer::quota_row_count;
 use super::widgets::summary_bar::resolved_summary_lines;
 use crate::format::ClockZone;
 use crate::group_summaries::MAX_SUMMARY_LINES;
 use detail::DetailLayout;
+use help::HelpFrame;
 use panoptes_dash_protocol::SessionSnapshot;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use scene::{DashboardScene, build_scene, grid_columns};
@@ -112,6 +114,8 @@ pub struct FrameLayout {
     pub scene: DashboardScene,
     /// Detail view, when open and its session is known.
     pub detail: Option<DetailFrame>,
+    /// Help overlay, when open.
+    pub help: Option<HelpFrame>,
 }
 
 /// Lays out a frame of `area` and stores what navigation and scrolling need in `app`.
@@ -157,6 +161,10 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
     };
 
     let detail = update_detail(app, area);
+    let help = match &mut app.modal {
+        Modal::Help(help) => Some(help::update(help, area)),
+        _ => None,
+    };
     FrameLayout {
         screen,
         selected: app.selection.index(),
@@ -164,6 +172,7 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
         has_new_session,
         scene,
         detail,
+        help,
     }
 }
 

@@ -2,4 +2,4 @@
 source: crates/panoptes-dash/src/tui/widgets/footer.rs
 expression: "render(None, &[], &[], 120)"
 ---
- q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Hide • c: Hide closed • f: Filter
+ q: Quit • ?: Help • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Hide • c: Hide closed

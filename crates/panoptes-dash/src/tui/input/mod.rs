@@ -9,6 +9,7 @@ mod confirm_delete_tab_group;
 mod confirm_hide;
 mod dashboard;
 mod detail;
+mod help;
 mod new_session;
 mod new_tab_group;
 mod restart_session;
@@ -37,6 +38,7 @@ impl App {
             Modal::RestartSession(dialog) => dialog.handle_key(key),
             Modal::SelectModel(dialog) => dialog.handle_key(key),
             Modal::Detail(detail) => detail.handle_key(key),
+            Modal::Help(help) => help.handle_key(key),
         }
     }
 
@@ -56,7 +58,8 @@ impl App {
             Modal::None
             | Modal::AssignTabGroup(_)
             | Modal::ConfirmHide(_)
-            | Modal::ConfirmDeleteTabGroup(_) => {}
+            | Modal::ConfirmDeleteTabGroup(_)
+            | Modal::Help(_) => {}
         }
     }
 }
