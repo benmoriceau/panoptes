@@ -7,7 +7,9 @@
 //! - only for a session that provider's own poll reported, exactly as it reported it: the
 //!   caller contributes nothing but the endpoint, and sessions known only from push
 //!   notifications can never be resumed;
-//! - only for a session that is closed. An open session is switched to, not resumed.
+//! - only for a session that is closed. An open session is switched to, not resumed;
+//! - only while the provider is running. When a plugin has stopped, the dashboard shows its
+//!   sessions as closed, but its poll did not report that, so they cannot be resumed.
 //!
 //! The provider re-checks the session on disk before launching anything.
 
@@ -33,6 +35,9 @@ pub(super) async fn resume(
     };
     let adapter = resume_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(ResumeSessionError::NotFound)?;
+    if let Some(reason) = adapter.not_running() {
+        return Err(ResumeSessionError::NotResumable(reason));
+    }
     if target.status.is_open() {
         return Err(ResumeSessionError::StillOpen);
     }
@@ -190,6 +195,32 @@ mod tests {
         assert_eq!(
             resume_err(&engine, "ag", "s1").await,
             ResumeSessionError::StillOpen
+        );
+        assert!(adapter.resumed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_session_of_a_stopped_provider_is_resumed() {
+        let adapter = resumer(vec![session("ag", "open").build(), closed("closed")]);
+        let mut engine = polled_engine(&adapter).await;
+        engine
+            .ingest_sender()
+            .try_send(PluginNotification::SessionUpsert {
+                session: closed("pushed"),
+            })
+            .unwrap();
+        engine.tick_once().await;
+        adapter.stop("plugin stopped");
+
+        for known in ["open", "closed"] {
+            assert_eq!(
+                resume_err(&engine, "ag", known).await,
+                ResumeSessionError::NotResumable("plugin stopped".into())
+            );
+        }
+        assert_eq!(
+            resume_err(&engine, "ag", "pushed").await,
+            ResumeSessionError::NotFound
         );
         assert!(adapter.resumed().is_empty());
     }

@@ -67,6 +67,11 @@ pub(super) async fn deliver(
     }
     let adapter = send_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(SendError::NotFound)?;
+    if target.status.is_open()
+        && let Some(reason) = adapter.not_running()
+    {
+        return Err(SendError::Delivery(reason));
+    }
     terminal::ensure_sendable(target)?;
     let mut result = adapter
         .send_message(target, &delivered, from)
@@ -262,6 +267,29 @@ mod tests {
             send_err(&engine, "ag", "s1").await,
             SendError::WaitingForInput { .. }
         ));
+        assert!(adapter.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn nothing_is_sent_through_a_stopped_provider() {
+        let adapter = sender(vec![
+            session("ag", "open").build(),
+            session("ag", "waiting")
+                .status(SessionStatus::WaitingForInput)
+                .detail("permission prompt")
+                .build(),
+            session("ag", "closed").status(SessionStatus::Close).build(),
+        ]);
+        let engine = polled_engine(&adapter).await;
+        adapter.stop("plugin stopped");
+
+        for open in ["open", "waiting"] {
+            assert_eq!(
+                send_err(&engine, "ag", open).await,
+                SendError::Delivery("plugin stopped".into())
+            );
+        }
+        assert_eq!(send_err(&engine, "ag", "closed").await, SendError::Closed);
         assert!(adapter.sent().is_empty());
     }
 

@@ -562,6 +562,15 @@ impl AgentAdapter for StdioPluginAdapter {
         reply.map_err(|err| SetTitleError::Failed(error_chain(&err)).into())
     }
 
+    fn not_running(&self) -> Option<String> {
+        match self.connection.rpc() {
+            Err(stopped) => Some(stopped.to_string()),
+            // Its supervisor has not found out why yet.
+            Ok(rpc) if rpc.is_closed() => Some("plugin stopped".to_string()),
+            Ok(_) => None,
+        }
+    }
+
     async fn shutdown(&self) {
         self.stop.send_replace(true);
         // Held while waiting, so that a second call does not return before the plugin has ended.

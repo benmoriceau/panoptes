@@ -43,6 +43,9 @@ pub(super) async fn set_model(
     if !target.status.is_open() {
         return Err(SetModelError::Closed);
     }
+    if let Some(reason) = adapter.not_running() {
+        return Err(SetModelError::Failed(reason));
+    }
     if target.status == SessionStatus::WaitingForInput {
         return Err(SetModelError::WaitingForInput {
             detail: target
@@ -176,6 +179,16 @@ mod tests {
         assert_eq!(
             svc.set_model(&endpoint("ag", "pushed"), "opus").await,
             Err(SetModelError::NotFound)
+        );
+
+        adapter.stop("plugin stopped");
+        assert_eq!(
+            svc.set_model(&endpoint("ag", "w1"), "opus").await,
+            Err(SetModelError::Failed("plugin stopped".into()))
+        );
+        assert_eq!(
+            svc.set_model(&endpoint("ag", "c1"), "opus").await,
+            Err(SetModelError::Closed)
         );
         assert!(adapter.set_models().is_empty());
     }

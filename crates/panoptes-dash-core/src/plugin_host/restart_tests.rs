@@ -636,3 +636,83 @@ async fn the_dashboard_shows_a_stopped_plugin_without_live_sessions_until_it_is_
     assert_eq!(count(&plugin.path, methods::SEND_MESSAGE), 1);
     assert_all_reaped(&plugin, 2);
 }
+
+/// The engine keeps the sessions as the plugin last reported them, and that is out of date once
+/// it has stopped: refusing because of it would be wrong, and acting on it even more so.
+#[tokio::test]
+async fn actions_on_the_sessions_of_a_stopped_plugin_fail_because_it_stopped() {
+    let mut asking = session_json("asking", "waiting for input");
+    asking["status_detail"] = "permission prompt".into();
+    let sessions = json!({ "sessions": [session_json("open", "working"), asking] });
+    let plugin = install(
+        FakePlugin::capable("fake")
+            .on(methods::LIST_SESSIONS, json!({ "result": sessions }))
+            .crashes_on(methods::GET_CONVERSATION),
+    );
+    let (adapter, _received) = start(&plugin, LATER).await;
+    let adapter = Arc::new(adapter);
+    let mut registry = AdapterRegistry::new();
+    registry.register(Arc::clone(&adapter) as _);
+    let mut engine = DashboardEngine::new(registry, PollContext::default(), Duration::from_secs(1));
+    engine.tick_once().await;
+    let service = engine.conversation_service();
+    let id = |session_id: &str| SessionEndpoint {
+        agent_id: "fake".into(),
+        session_id: session_id.into(),
+    };
+    let (open, asking) = (id("open"), id("asking"));
+    let failures = async || {
+        let resume = async |target| {
+            let resumed = service.resume_session(target, None, None).await;
+            resumed.unwrap_err().to_string()
+        };
+        [
+            resume(&open).await,
+            resume(&asking).await,
+            service
+                .restart_session(&asking, None, None)
+                .await
+                .unwrap_err()
+                .to_string(),
+            service
+                .send_to(&asking, "hi")
+                .await
+                .unwrap_err()
+                .to_string(),
+            service
+                .set_model(&asking, "m")
+                .await
+                .unwrap_err()
+                .to_string(),
+        ]
+    };
+
+    let waiting = "session is waiting for input (permission prompt); switch to its terminal first";
+    let open_error = "session is still running";
+    assert_eq!(
+        failures().await,
+        [open_error, open_error, waiting, waiting, waiting]
+    );
+
+    adapter.get_conversation("open").await.unwrap_err();
+    poll_until_stopped(&adapter).await;
+    let stopped = "plugin stopped, restarting it (attempt 1 of 3): exit status: 3";
+    assert_eq!(
+        failures().await,
+        [
+            format!("session cannot be resumed: {stopped}"),
+            format!("session cannot be resumed: {stopped}"),
+            format!("session cannot be restarted: {stopped}"),
+            format!("delivery failed: {stopped}"),
+            format!("model change failed: {stopped}"),
+        ]
+    );
+    for action in [
+        methods::RESUME_SESSION,
+        methods::RESTART_SESSION,
+        methods::SEND_MESSAGE,
+        methods::SET_MODEL,
+    ] {
+        assert_eq!(count(&plugin.path, action), 0, "{action}");
+    }
+}

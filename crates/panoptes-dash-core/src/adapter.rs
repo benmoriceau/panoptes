@@ -199,6 +199,15 @@ pub trait AgentAdapter: Send + Sync {
         .into())
     }
 
+    /// Why this provider can answer nothing now, for one that can stop, like a plugin.
+    ///
+    /// While it is stopped, the state its poll last reported for a session may be out of date.
+    /// The engine then refuses to act on the session with this reason, rather than with one that
+    /// it takes from that state.
+    fn not_running(&self) -> Option<String> {
+        None
+    }
+
     /// Optional graceful shutdown hook.
     async fn shutdown(&self) {}
 }

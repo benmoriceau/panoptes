@@ -102,7 +102,7 @@ Messages reach only sessions discovered by their own provider (whose manifest se
 "$BIN" resume <session-id-or-prefix> --json
 ```
 
-The provider reopens the session with its agent CLI's own resume command in a new terminal tab/pane/window (built in: Claude Code sessions, via `claude --resume=<id>` in the directory the session started in; Antigravity CLI conversations, via `agy --conversation=<id>` in the conversation's workspace). `resume` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout) when the session is unknown, ambiguous or still running (`Error: session is still running`; use it directly instead), its provider cannot resume sessions, the session cannot be resumed (e.g. an Antigravity IDE conversation, a Claude Code session whose transcript was deleted, or a workspace that no longer exists), or the launch fails.
+The provider reopens the session with its agent CLI's own resume command in a new terminal tab/pane/window (built in: Claude Code sessions, via `claude --resume=<id>` in the directory the session started in; Antigravity CLI conversations, via `agy --conversation=<id>` in the conversation's workspace). `resume` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout) when the session is unknown, ambiguous or still running (`Error: session is still running`; use it directly instead), its provider cannot resume sessions, the session cannot be resumed (e.g. an Antigravity IDE conversation, a Claude Code session whose transcript was deleted, or a workspace that no longer exists), its plugin has stopped (`Error: session cannot be resumed: plugin stopped...`), or the launch fails.
 
 ### Restart Sessions & Switch Models
 

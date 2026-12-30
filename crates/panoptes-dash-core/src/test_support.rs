@@ -278,6 +278,8 @@ pub(crate) struct FakeAdapter {
     supports_restart_session: bool,
     supports_model_selection: bool,
     supports_set_title: bool,
+    /// What `not_running` answers.
+    pub(crate) stopped: Mutex<Option<String>>,
     pub(crate) sessions: Mutex<Vec<SessionSnapshot>>,
     pub(crate) links: Mutex<Vec<SessionLink>>,
     pub(crate) quotas: Mutex<Vec<ProviderQuota>>,
@@ -334,6 +336,7 @@ impl FakeAdapter {
             supports_restart_session: false,
             supports_model_selection: false,
             supports_set_title: false,
+            stopped: Mutex::new(None),
             sessions: Mutex::new(Vec::new()),
             links: Mutex::new(Vec::new()),
             quotas: Mutex::new(Vec::new()),
@@ -379,6 +382,11 @@ impl FakeAdapter {
     pub(crate) fn send_capable(mut self) -> Self {
         self.supports_send_message = true;
         self
+    }
+
+    /// Makes `not_running` answer `reason` from now on.
+    pub(crate) fn stop(&self, reason: &str) {
+        *lock(&self.stopped) = Some(reason.to_string());
     }
 
     /// Declares `supports_set_title: true`.
@@ -682,6 +690,10 @@ impl AgentAdapter for FakeAdapter {
             ok: true,
             detail: self.receipt(format!("fake:title:{}:{title}", session.session_id)),
         })
+    }
+
+    fn not_running(&self) -> Option<String> {
+        lock(&self.stopped).clone()
     }
 
     async fn shutdown(&self) {

@@ -98,6 +98,28 @@ fn open_session_is_refused_without_calling_the_plugin() {
     assert!(resume_requests(&script).is_empty());
 }
 
+/// The plugin reports an open session and then stops: nothing is known about the session since.
+#[cfg(unix)]
+#[test]
+fn open_session_of_a_plugin_that_stopped_is_refused_for_that_reason() {
+    let (fixture, script) = with_resume_plugin(&json!({ "result": { "ok": true } }));
+    plugin::crash_on(&script, "agent.list_links");
+
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["resume", PLUGIN_SESSION])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(
+            predicate::str::contains("Error: session cannot be resumed: plugin stopped")
+                .and(predicate::str::contains("still running").not()),
+        );
+    assert!(resume_requests(&script).is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn provider_failures_exit_non_zero() {

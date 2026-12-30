@@ -243,8 +243,8 @@ confirmation that the message would answer. Try again in a moment.
 
 `resume` exits the same way when the session is unknown, ambiguous or still running, its
 provider cannot resume sessions (or this session, e.g. an Antigravity IDE conversation, a
-Claude Code session whose transcript was deleted, or a workspace that no longer exists), or the
-launch fails. Only sessions that a provider discovered itself can be resumed; sessions pushed
+Claude Code session whose transcript was deleted, or a workspace that no longer exists), its
+plugin has stopped, or the launch fails. Only sessions that a provider discovered itself can be resumed; sessions pushed
 by plugin notifications cannot.
 
 ### Keybindings

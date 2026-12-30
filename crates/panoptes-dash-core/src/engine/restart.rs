@@ -34,6 +34,9 @@ pub(super) async fn restart(
     };
     let adapter = restart_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(RestartSessionError::NotFound)?;
+    if let Some(reason) = adapter.not_running() {
+        return Err(RestartSessionError::NotRestartable(reason));
+    }
     if target.status == SessionStatus::WaitingForInput {
         return Err(RestartSessionError::WaitingForInput {
             detail: target
@@ -159,6 +162,27 @@ mod tests {
                 detail: "permission prompt".into()
             }
         );
+        assert!(adapter.restarted().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_every_session_of_a_stopped_provider() {
+        let closed = session("ag", "closed").status(SessionStatus::Close).build();
+        let adapter = restarter(vec![session("ag", "open").build(), closed]);
+        let engine = polled_engine(&adapter).await;
+        adapter.stop("plugin stopped");
+
+        for id in ["open", "closed"] {
+            let err = engine
+                .conversation_service()
+                .restart_session(&endpoint("ag", id), None, None)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err,
+                RestartSessionError::NotRestartable("plugin stopped".into())
+            );
+        }
         assert!(adapter.restarted().is_empty());
     }
 

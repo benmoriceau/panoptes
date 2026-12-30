@@ -169,7 +169,7 @@ pub enum ResumeSessionError {
         agent_id: String,
     },
     /// The provider can resume sessions, but not this one (for example, its working directory
-    /// no longer exists).
+    /// no longer exists), or not now, because it is a plugin that has stopped.
     #[error("session cannot be resumed: {0}")]
     NotResumable(String),
     /// The requested model identifier is invalid.
@@ -199,7 +199,8 @@ pub enum RestartSessionError {
         /// What the session is waiting on, e.g. `"permission prompt"`.
         detail: String,
     },
-    /// The provider can restart sessions, but not this one (for example, an IDE session).
+    /// The provider can restart sessions, but not this one (for example, an IDE session), or not
+    /// now, because it is a plugin that has stopped.
     #[error("session cannot be restarted: {0}")]
     NotRestartable(String),
     /// The requested model identifier is invalid.

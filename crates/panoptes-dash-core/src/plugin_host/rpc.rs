@@ -193,6 +193,10 @@ impl Pending {
         self.lock().as_mut()?.remove(&id)
     }
 
+    fn is_closed(&self) -> bool {
+        self.lock().is_none()
+    }
+
     /// Drops every waiting call (their callers see [`TransportError::Closed`]) and refuses
     /// new ones.
     fn close(&self) {
@@ -407,6 +411,11 @@ impl RpcClient {
     /// still queued fail without being sent.
     pub(super) fn close_stdin(&self) {
         self.close_stdin.notify_one();
+    }
+
+    /// Whether every call fails, because the plugin's stdout has closed.
+    pub(super) fn is_closed(&self) -> bool {
+        self.pending.is_closed()
     }
 
     /// Waits until the plugin's stdout has closed and everything read from it has been passed on,

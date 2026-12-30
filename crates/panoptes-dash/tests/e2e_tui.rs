@@ -157,6 +157,32 @@ fn tui_closes_the_sessions_of_a_crashed_plugin_and_restarts_it() {
 }
 
 #[test]
+fn tui_does_not_resume_the_session_of_a_plugin_that_is_not_running() {
+    let rig = SimRig::new();
+    let ok = serde_json::json!({ "result": { "ok": true } });
+    let script = plugin::install_resumable(&rig.fixture().home().join("fake-plugin.sh"), &ok);
+    let mut tui = spawn_tui(&rig, &["--plugin", script.to_str().unwrap()]);
+    tui.wait_for_text("● idle: 1", WAIT);
+
+    // Without its file it cannot be started again.
+    std::fs::remove_file(&script).unwrap();
+    plugin::crash_on(&script, "agent.list_sessions");
+    tui.wait_for_text("○ close: 2", WAIT);
+    tui.send_key(Key::Char('s'));
+
+    // The footer may have no room for the rest: "resumed: plugin stopped, restarting it…".
+    tui.wait_for_text("Resume failed: session cannot be", WAIT);
+    let requests = plugin::received_requests(&script);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["method"] != "agent.resume_session"),
+        "{requests:?}"
+    );
+    tui.quit_and_wait();
+}
+
+#[test]
 fn tui_detail_view_and_compose_message_delivers_to_simulated_claude_and_shows_reply() {
     let mut rig = SimRig::new();
     let _agent = rig.spawn_claude(SimClaudeOpts {
