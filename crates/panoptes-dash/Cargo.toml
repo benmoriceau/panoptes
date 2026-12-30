@@ -48,6 +48,7 @@ tracing-subscriber = { workspace = true }
 unicode-width = { workspace = true }
 
 [dev-dependencies]
+panoptes-dash-core = { workspace = true, features = ["test-support"] }
 assert_cmd = { workspace = true }
 insta = { workspace = true }
 predicates = { workspace = true }
