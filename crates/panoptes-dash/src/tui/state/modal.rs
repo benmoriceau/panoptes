@@ -4,7 +4,7 @@
 //! once (or a composer without a detail view) unrepresentable. The help overlay holds what it
 //! covers, so that closing it returns there.
 
-use super::{DetailState, HelpState, TextArea};
+use super::{DetailState, HelpState, SearchState, TextArea};
 use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
 use panoptes_dash_core::provider_support::process::MAX_MODEL_NAME_LEN;
 use panoptes_dash_core::terminal::MAX_MESSAGE_CHARS;
@@ -35,6 +35,8 @@ pub enum Modal {
     SelectModel(SelectModelState),
     /// The conversation detail view (with its optional message composer).
     Detail(Box<DetailState>),
+    /// The search being typed, above the grid.
+    Search(SearchState),
     /// The help overlay, over the grid or the detail view.
     Help(Box<HelpState>),
 }
@@ -295,13 +297,14 @@ impl BulkScope {
         self == Self::AllInTab || in_tab.iter().any(|t| !t.is_same_session(selected))
     }
 
-    /// Text of this scope in a dialog, with the number of sessions it covers.
-    fn label(self, selected: &AssignTarget, in_tab: &[AssignTarget], tab_label: &str) -> String {
+    /// Text of this scope in a dialog, with the number of sessions it covers. `place` says where
+    /// the whole tab scope finds them.
+    fn label(self, selected: &AssignTarget, in_tab: &[AssignTarget], place: &str) -> String {
         match (self, in_tab.len()) {
             (Self::Selected, _) => format!("Selected session ({})", selected.peer_label),
-            (Self::AllInTab, 0) => format!("No eligible open session in '{tab_label}'"),
-            (Self::AllInTab, 1) => format!("1 eligible open session in '{tab_label}'"),
-            (Self::AllInTab, n) => format!("All {n} eligible open sessions in '{tab_label}'"),
+            (Self::AllInTab, 0) => format!("No eligible open session {place}"),
+            (Self::AllInTab, 1) => format!("1 eligible open session {place}"),
+            (Self::AllInTab, n) => format!("All {n} eligible open sessions {place}"),
         }
     }
 }
@@ -353,8 +356,9 @@ pub struct RestartSessionState {
     pub target: AssignTarget,
     /// Provider `agent_id` whose models are loaded.
     pub agent_id: String,
-    /// Human-readable active tab name (for bulk scope label).
-    pub tab_label: String,
+    /// Where the whole-tab scope finds its sessions: `in 'All'`, or `matching "api" in 'All'`
+    /// while a search limits it.
+    pub tab_place: String,
     /// Open sessions in the active tab that can be restarted. The app keeps them up to date
     /// while the dialog is open.
     pub tab_targets: Vec<AssignTarget>,
@@ -374,12 +378,12 @@ pub struct RestartSessionState {
 
 impl RestartSessionState {
     /// Creates a restart dialog for `target`.
-    pub fn new(target: AssignTarget, tab_label: String, tab_targets: Vec<AssignTarget>) -> Self {
+    pub fn new(target: AssignTarget, tab_place: String, tab_targets: Vec<AssignTarget>) -> Self {
         let agent_id = target.agent_id.clone();
         Self {
             target,
             agent_id,
-            tab_label,
+            tab_place,
             tab_targets,
             scope: BulkScope::Selected,
             focus: RestartField::Scope,
@@ -398,7 +402,7 @@ impl RestartSessionState {
     /// Text of the chosen scope, with the number of sessions it covers.
     pub fn scope_label(&self) -> String {
         self.scope
-            .label(&self.target, &self.tab_targets, &self.tab_label)
+            .label(&self.target, &self.tab_targets, &self.tab_place)
     }
 
     /// Whether the scope can be toggled now.
@@ -418,10 +422,7 @@ impl RestartSessionState {
 
     /// Why the whole-tab scope is not available.
     pub fn nothing_in_tab(&self) -> String {
-        format!(
-            "No other open session in '{}' can be restarted",
-            self.tab_label
-        )
+        format!("No other open session {} can be restarted", self.tab_place)
     }
 
     /// Number of rows in the model list: row 0 is "(keep current / custom)", followed by models.
@@ -483,8 +484,9 @@ pub struct SelectModelState {
     pub agent_id: String,
     /// Current model reported on the session, if known.
     pub current_model: Option<String>,
-    /// Human-readable active tab name (for bulk scope label).
-    pub tab_label: String,
+    /// Where the whole-tab scope finds its sessions: `in 'All'`, or `matching "api" in 'All'`
+    /// while a search limits it.
+    pub tab_place: String,
     /// Open sessions in the active tab whose model can be switched live. The app keeps them and
     /// `tab_restart_targets` up to date while the dialog is open.
     pub tab_live_targets: Vec<AssignTarget>,
@@ -511,7 +513,7 @@ impl SelectModelState {
     pub fn new(
         target: AssignTarget,
         current_model: Option<String>,
-        tab_label: String,
+        tab_place: String,
         tab_live_targets: Vec<AssignTarget>,
         tab_restart_targets: Vec<AssignTarget>,
         default_mode: ModelApplyMode,
@@ -521,7 +523,7 @@ impl SelectModelState {
             target,
             agent_id,
             current_model,
-            tab_label,
+            tab_place,
             tab_live_targets,
             tab_restart_targets,
             scope: BulkScope::Selected,
@@ -550,7 +552,7 @@ impl SelectModelState {
     /// Text of the chosen scope, with the number of sessions it covers in the chosen mode.
     pub fn scope_label(&self) -> String {
         self.scope
-            .label(&self.target, self.tab_targets(), &self.tab_label)
+            .label(&self.target, self.tab_targets(), &self.tab_place)
     }
 
     /// Whether the scope can be toggled now.
@@ -574,7 +576,7 @@ impl SelectModelState {
             ModelApplyMode::Live => "switch models live",
             ModelApplyMode::Restart => "be restarted",
         };
-        format!("No other open session in '{}' can {action}", self.tab_label)
+        format!("No other open session {} can {action}", self.tab_place)
     }
 
     /// Returns the chosen model id (typed custom text wins, otherwise the highlighted list item).

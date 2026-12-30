@@ -1,0 +1,12 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/empty_state.rs
+expression: "buffer_text(&render_widget(widget, 80, 8))"
+---
+╭ Sessions · Ops ──────────────────────────────────────────────────────────────╮
+│No session in Ops matches the search "snake" (filter: idle, hide_closed:      │
+│false, app_only: true).                                                       │
+│                                                                              │
+│Press Esc to clear the search. It looks at the title, folder, id, peer name   │
+│and agent of the sessions that the tab and the filters show.                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

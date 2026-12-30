@@ -8,7 +8,7 @@ use super::keymap::{
     ASSIGN_TAB_GROUP, AssignCommand, Binding, COMPOSER, CONFIRM, ComposerCommand, ConfirmCommand,
     DASHBOARD, DETAIL, DashboardCommand, DetailCommand, EditCommand, GLOBAL, GlobalCommand, HELP,
     HelpCommand, KeySpec, ModelActionCommand, NEW_SESSION, NEW_TAB_GROUP, NewSessionCommand,
-    NewTabGroupCommand, RESTART_SESSION, Target, merged_label,
+    NewTabGroupCommand, RESTART_SESSION, SEARCH, SearchCommand, Target, merged_label,
 };
 use crate::text::{display_width, wrap_text_lines};
 
@@ -54,7 +54,10 @@ pub enum HelpLine {
 
 /// Every section, starting with the view the overlay was opened from.
 pub fn sections(from_detail: bool) -> Vec<HelpSection> {
-    let mut grid = vec![section("Dashboard", DASHBOARD, |c| Some(dashboard(c)))];
+    let mut grid = vec![
+        section("Dashboard", DASHBOARD, |c| Some(dashboard(c))),
+        section("Search", SEARCH, search),
+    ];
     let mut conversation = vec![
         section("Conversation window", DETAIL, |c| Some(detail(c))),
         section("Message composer", COMPOSER, composer),
@@ -170,8 +173,19 @@ fn dashboard(command: DashboardCommand) -> &'static str {
         C::CycleFilter => "Show only one status: next in the list",
         C::ToggleSort => "Sort by status, or keep every session in its place",
         C::ToggleAppCreated => "Show only the sessions started here, or all",
+        C::Search => "Search by title, folder, id, peer name or agent",
+        C::ClearSearch => "Clear the search",
         C::Help => "Show this help",
     }
+}
+
+fn search(command: SearchCommand) -> Option<&'static str> {
+    use SearchCommand as C;
+    Some(match command {
+        C::Keep => "Keep the search and return to the tiles",
+        C::Clear => "Clear the search",
+        C::Edit(_) => return None,
+    })
 }
 
 fn detail(command: DetailCommand) -> &'static str {
@@ -332,6 +346,10 @@ mod tests {
         assert_covered("Everywhere", GLOBAL, |c| Some(global(c)), |_| None);
         assert_covered("Dashboard", DASHBOARD, |c| Some(dashboard(c)), |_| None);
         assert_covered("Conversation window", DETAIL, |c| Some(detail(c)), |_| None);
+        assert_covered("Search", SEARCH, search, |c| match c {
+            SearchCommand::Edit(command) => Some(command),
+            _ => None,
+        });
         assert_covered("Message composer", COMPOSER, composer, |c| match c {
             ComposerCommand::Edit(command) => Some(command),
             _ => None,
@@ -403,7 +421,7 @@ mod tests {
         };
         assert_eq!(
             titles(false),
-            ["Dashboard", "Conversation window", "Message composer"]
+            ["Dashboard", "Search", "Conversation window"]
         );
         assert_eq!(
             titles(true),

@@ -346,6 +346,30 @@ fn tui_hide_removes_tile_from_dashboard() {
 }
 
 #[test]
+fn tui_help_and_search_open_and_close_with_real_keys() {
+    let rig = SimRig::new();
+    claude::write_transcript(rig.fixture(), rig.project_dir(), rig.project_dir());
+
+    let mut tui = spawn_tui(&rig, &[]);
+    tui.wait_for_text("Fix the flaky resume test", WAIT);
+    wait_for_selected_claude_tile(&tui);
+
+    tui.send_key(Key::Char('?'));
+    tui.wait_for_text("Keyboard Shortcuts", WAIT);
+    tui.send_key(Key::Esc);
+    tui.wait_for_text_absent("Keyboard Shortcuts", WAIT);
+
+    tui.send_text("/FLAKY");
+    tui.wait_for_text("1 of 1 sessions", WAIT);
+    tui.send_text(" nowhere");
+    tui.wait_for_text("0 of 1 sessions", WAIT);
+    tui.wait_for_text_absent("Fix the flaky resume test", WAIT);
+    tui.send_key(Key::Esc);
+    tui.wait_for_text("Fix the flaky resume test", WAIT);
+    tui.quit_and_wait();
+}
+
+#[test]
 fn tui_tab_group_creation_assignment_and_persistence_across_restarts() {
     let mut rig = SimRig::new();
     let _agent = rig.spawn_claude(SimClaudeOpts {

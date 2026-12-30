@@ -1,7 +1,7 @@
 //! Placeholder shown when no session matches the active tab and filters.
 
 use crate::tui::keymap::{DASHBOARD, DashboardCommand, hint_keys, keys_for, primary_key};
-use crate::tui::state::{ActiveTab, StatusFilter};
+use crate::tui::state::{ActiveTab, SearchQuery, StatusFilter};
 use crate::tui::theme::Theme;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -18,6 +18,8 @@ pub struct EmptyState<'a> {
     pub hide_closed: bool,
     /// Whether only sessions created through the app are shown.
     pub app_created_only: bool,
+    /// The search.
+    pub search: &'a SearchQuery,
     /// Colours.
     pub theme: &'a Theme,
 }
@@ -37,6 +39,16 @@ impl EmptyState<'_> {
                 self.hide_closed
             )
         };
+        if self.search.is_active() {
+            let clear = primary_key(DASHBOARD, DashboardCommand::ClearSearch);
+            return format!(
+                "No session in {} matches the search \"{}\" {filters}.\n\nPress {clear} to clear \
+                 the search. It looks at the title, folder, id, peer name and agent of the \
+                 sessions that the tab and the filters show.",
+                self.tab.label(),
+                self.search.text(),
+            );
+        }
         let tabs = hint_keys(DASHBOARD, "Tabs");
         let assign = keys_for(DASHBOARD, DashboardCommand::AssignTabGroup);
         let start = primary_key(DASHBOARD, DashboardCommand::NewSession);
@@ -100,6 +112,7 @@ mod tests {
             filter: StatusFilter::OpenOnly,
             hide_closed: true,
             app_created_only: false,
+            search: &SearchQuery::default(),
             theme: &theme,
         };
         let buf = render_widget(widget, 80, 8);
@@ -114,11 +127,26 @@ mod tests {
             filter: StatusFilter::All,
             hide_closed: false,
             app_created_only: true,
+            search: &SearchQuery::default(),
             theme: &theme,
         };
         let rendered = buffer_text(&render_widget(widget, 90, 8));
         assert!(rendered.contains("No app-created sessions in All"));
         assert!(rendered.contains("app_only: true"));
         assert!(rendered.contains("press a to show all sessions"));
+    }
+
+    #[test]
+    fn explains_a_search_without_match() {
+        let theme = Theme::default();
+        let widget = EmptyState {
+            tab: &ActiveTab::TabGroup("Ops".into()),
+            filter: StatusFilter::Idle,
+            hide_closed: false,
+            app_created_only: true,
+            search: &SearchQuery::new("snake"),
+            theme: &theme,
+        };
+        insta::assert_snapshot!(buffer_text(&render_widget(widget, 80, 8)));
     }
 }

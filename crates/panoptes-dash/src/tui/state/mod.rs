@@ -9,6 +9,7 @@ mod help;
 mod modal;
 mod notice;
 mod pending;
+mod search;
 mod selection;
 mod tabs;
 mod text_area;
@@ -25,6 +26,7 @@ pub use notice::{NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, Notice};
 #[cfg(test)]
 pub use pending::PENDING_ATTACHMENT_TTL_MS;
 pub use pending::{PendingAttachment, PendingAttachments};
+pub use search::{SearchQuery, SearchState};
 pub use selection::Selection;
 pub use tabs::{ActiveTab, TabSummary, neighbour_tab, numbered_tab, tab_index, tab_summaries};
 pub use text_area::TextArea;
@@ -34,13 +36,15 @@ use crate::tui::layout::grid_rect::GridRect;
 use panoptes_dash_protocol::{DashboardState, SessionEndpoint, SessionSnapshot, SessionStatus};
 use std::collections::HashSet;
 
-/// What the user chose to see: filters, sort order and detail-view preferences.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the user chose to see: filters, search, sort order and detail-view preferences.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewOptions {
     /// Whether closed sessions are hidden.
     pub hide_closed: bool,
     /// Status filter.
     pub filter: StatusFilter,
+    /// Text the sessions are searched for.
+    pub search: SearchQuery,
     /// Tile order.
     pub sort: SortMode,
     /// Whether to show only sessions created through this app during this run.
@@ -54,6 +58,7 @@ impl Default for ViewOptions {
         Self {
             hide_closed: false,
             filter: StatusFilter::All,
+            search: SearchQuery::default(),
             sort: SortMode::Stable,
             app_created_only: false,
             show_tools: true,
@@ -62,7 +67,8 @@ impl Default for ViewOptions {
 }
 
 impl ViewOptions {
-    /// Whether a session passes the closed-session, status, and app-created filters.
+    /// Whether a session passes the closed-session, status, and app-created filters, and matches
+    /// the search.
     pub fn passes(
         &self,
         session: &SessionSnapshot,
@@ -71,6 +77,7 @@ impl ViewOptions {
         (!self.hide_closed || session.status.is_open())
             && self.filter.matches(session.status)
             && (!self.app_created_only || app_created.contains(&endpoint_of(session)))
+            && self.search.matches(session)
     }
 }
 

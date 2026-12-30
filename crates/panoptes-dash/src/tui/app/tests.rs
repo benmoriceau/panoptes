@@ -6,7 +6,7 @@ use crate::tab_groups::TabGroupStore;
 use crate::tui::action::{Action, AppEvent, Effect};
 use crate::tui::state::{
     ActiveTab, ComposerState, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, Notice,
-    PENDING_ATTACHMENT_TTL_MS,
+    PENDING_ATTACHMENT_TTL_MS, StatusFilter,
 };
 use crate::tui::test_support::{
     AGENT_ID, CLOSED_ID, FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, act, app,
@@ -507,6 +507,165 @@ fn help_over_the_detail_view_returns_to_it() {
     };
     assert_eq!(detail.target.session_id, WORKING_ID);
     assert_eq!(shown_messages(&app), ["meanwhile"]);
+}
+
+// --- search ---
+
+fn visible_ids(app: &App) -> Vec<String> {
+    app.visible_sessions()
+        .into_iter()
+        .map(|s| s.session_id)
+        .collect()
+}
+
+/// Types `text` into the search input, which stays open.
+fn type_search(app: &mut App, text: &str) {
+    press(app, key(KeyCode::Char('/')));
+    type_text(app, text);
+}
+
+#[test]
+fn search_filters_as_you_type_and_enter_keeps_it() {
+    let mut app = app();
+    assert!(press(&mut app, key(KeyCode::Char('/'))).is_empty());
+    assert_eq!(app.visible_sessions().len(), 4, "nothing typed yet");
+
+    type_text(&mut app, "S");
+    assert_eq!(app.visible_sessions().len(), 4, "every id contains an s");
+    type_text(&mut app, "nake");
+    assert_eq!(visible_ids(&app), [WORKING_ID]);
+    assert_eq!(selected_id(&app).as_deref(), Some(WORKING_ID));
+
+    press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(visible_ids(&app), [WORKING_ID]);
+    // The grid has the keys again, and `/` goes on from the kept search.
+    press(&mut app, key(KeyCode::Char('/')));
+    press(&mut app, key(KeyCode::Backspace));
+    assert!(matches!(&app.modal, Modal::Search(s) if s.editor.text() == "Snak"));
+}
+
+/// Typing an id finds a session; `Esc` then shows the others again around it.
+#[test]
+fn esc_clears_the_search_and_keeps_the_session_found_selected() {
+    for kept in [false, true] {
+        let mut app = app();
+        type_search(&mut app, "audit");
+        if kept {
+            press(&mut app, key(KeyCode::Enter));
+        }
+        assert!(press(&mut app, key(KeyCode::Esc)).is_empty());
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(app.visible_sessions().len(), 4);
+        assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
+        // Nothing left to clear: `Esc` changes nothing, and does not quit either.
+        assert!(press(&mut app, key(KeyCode::Esc)).is_empty());
+        assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
+    }
+}
+
+#[test]
+fn search_keeps_the_selected_session_while_it_matches() {
+    let mut app = app();
+    select(&mut app, 2);
+    type_search(&mut app, "tmp");
+    assert_eq!(selected_id(&app).as_deref(), Some(IDLE_ID));
+    type_text(&mut app, " tool");
+    assert_eq!(
+        selected_id(&app).as_deref(),
+        Some(WORKING_ID),
+        "first match"
+    );
+}
+
+#[test]
+fn search_works_together_with_filter_tab_and_app_only_mode() {
+    let mut store = TabGroupStore::new_in_memory();
+    store.create_group("Core").unwrap();
+    for id in [WAITING_ID, WORKING_ID] {
+        store.assign_session(AGENT_ID, id, Some("Core")).unwrap();
+    }
+    let mut app = app_with_groups(store);
+    // "game" and "cli" are in the titles of the waiting and the working session.
+    type_search(&mut app, "game cli");
+    press(&mut app, key(KeyCode::Enter));
+    assert_eq!(visible_ids(&app), [WAITING_ID, WORKING_ID]);
+    let counts: Vec<usize> = app.tab_summaries().iter().map(|tab| tab.count).collect();
+    assert_eq!(counts, [2, 0, 2], "the tabs count the matches");
+
+    act(&mut app, Action::JumpToTab(2));
+    assert!(app.visible_sessions().is_empty());
+    act(&mut app, Action::JumpToTab(3));
+    app.view.filter = StatusFilter::Working;
+    assert_eq!(visible_ids(&app), [WORKING_ID]);
+    assert_eq!(app.count_without_search(), 1);
+
+    app.app_created_sessions.insert(endpoint(WAITING_ID));
+    act(&mut app, Action::ToggleAppCreated);
+    assert!(app.visible_sessions().is_empty());
+    app.view.filter = StatusFilter::All;
+    assert_eq!(visible_ids(&app), [WAITING_ID]);
+}
+
+#[test]
+fn paste_goes_to_the_search() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('/')));
+    handle(&mut app, AppEvent::Paste(format!("{IDLE_ID}\n")));
+    assert_eq!(visible_ids(&app), [IDLE_ID]);
+}
+
+/// The results are sessions only; without any, the empty state explains why.
+#[test]
+fn a_search_hides_the_plus_tile_and_explains_an_empty_grid() {
+    let mut app = app();
+    assert!(app.has_new_session_tile());
+    type_search(&mut app, "nowhere");
+    assert!(!app.has_new_session_tile());
+    let shown = render_screen(&mut app, 100, 30);
+    assert!(shown.contains("0 of 4 sessions"), "{shown}");
+    assert!(
+        shown.contains("No session in All matches the search \"nowhere\""),
+        "{shown}"
+    );
+    assert!(shown.contains("Press Esc to clear the search"), "{shown}");
+
+    press(&mut app, key(KeyCode::Esc));
+    assert!(app.has_new_session_tile());
+    assert_eq!(selected_id(&app).as_deref(), Some(WAITING_ID));
+}
+
+/// "All in tab" covers the sessions shown, so the dialogs say that the search limits them.
+#[test]
+fn bulk_dialogs_say_that_the_search_limits_them() {
+    let mut app = app();
+    type_search(&mut app, "game");
+    press(&mut app, key(KeyCode::Enter));
+    act(&mut app, Action::OpenRestartSession);
+    press(&mut app, key(KeyCode::Right));
+    let shown = render_screen(&mut app, 100, 30);
+    assert!(
+        shown.contains("All 2 eligible open sessions matching \"game\" in 'All'"),
+        "{shown}"
+    );
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let restarted: Vec<&str> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::RestartSession { target, .. } => Some(target.session_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(restarted, [WAITING_ID, WORKING_ID]);
+
+    act(&mut app, Action::Search("snake".into()));
+    act(&mut app, Action::OpenRestartSession);
+    press(&mut app, key(KeyCode::Right));
+    let shown = render_screen(&mut app, 100, 30);
+    assert!(
+        shown.contains("No other open session matching \"snake\" in 'All' can be restarted"),
+        "{shown}"
+    );
 }
 
 // --- tab groups ---

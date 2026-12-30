@@ -1,7 +1,7 @@
 //! Root screen: composes every widget of one frame from the laid-out [`FrameLayout`].
 
 use super::app::App;
-use super::keymap::{DASHBOARD, DashboardCommand, Placement, hints};
+use super::keymap::{DASHBOARD, DashboardCommand, Placement, SEARCH, hints};
 use super::layout::FrameLayout;
 use super::state::{Modal, resumes_on_switch};
 use super::theme::Theme;
@@ -14,6 +14,7 @@ use super::widgets::modals::{
     AssignTabGroupModal, ConfirmDeleteTabGroupModal, ConfirmHideModal, HelpModal, NewSessionModal,
     NewTabGroupModal, RestartSessionModal, SelectModelModal,
 };
+use super::widgets::search_bar::SearchBar;
 use super::widgets::summary_bar::SummaryBar;
 use super::widgets::tab_bar::TabBar;
 use super::widgets::tile_grid::TileGrid;
@@ -83,9 +84,31 @@ impl Widget for DashboardScreen<'_> {
             .render(screen.summary, buf);
         }
 
+        if app.shows_search() {
+            let typing = match &app.modal {
+                Modal::Search(search) => Some(search),
+                _ => None,
+            };
+            let entries = if typing.is_some() {
+                hints(SEARCH, Placement::Footer, |_| false)
+            } else {
+                hints(DASHBOARD, Placement::SearchBar, |_| false)
+            };
+            SearchBar {
+                query: &view.search,
+                typing,
+                matching: frame.visible.len(),
+                total: app.count_without_search(),
+                hints: &entries,
+                theme,
+            }
+            .render(screen.search, buf);
+        }
+
         if frame.visible.is_empty() && !frame.has_new_session {
             EmptyState {
                 tab: &app.active_tab,
+                search: &view.search,
                 filter: view.filter,
                 hide_closed: view.hide_closed,
                 app_created_only: view.app_created_only,
@@ -137,7 +160,8 @@ impl Widget for DashboardScreen<'_> {
             open => open,
         };
         match below_help {
-            Modal::None | Modal::Help(_) => {}
+            // The search is typed into its bar above the grid.
+            Modal::None | Modal::Search(_) | Modal::Help(_) => {}
             Modal::Detail(detail) => {
                 if let Some(frame) = &frame.detail {
                     DetailModal {
@@ -217,7 +241,7 @@ mod tests {
     use crate::tui::test_support::{
         FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, app, app_with,
         app_with_groups, conversation, dashboard, endpoint, key, link, message, open_detail, press,
-        render_screen, sample_dashboard, select, selected_id,
+        render_screen, sample_dashboard, select, selected_id, type_text,
     };
     use crossterm::event::KeyCode;
     use panoptes_dash_core::display_text::is_unsafe_char;
@@ -442,6 +466,15 @@ mod tests {
         detail.set_conversation(conversation(WAITING_ID, messages));
         let rendered = render_screen(&mut app, 160, 20);
         assert_contains_all(&rendered, &["[Line 1/", "Peers:"]);
+    }
+
+    #[test]
+    fn a_kept_search_is_shown_above_its_results() {
+        let mut app = app();
+        press(&mut app, key(KeyCode::Char('/')));
+        type_text(&mut app, "game");
+        press(&mut app, key(KeyCode::Enter));
+        insta::assert_snapshot!(render_screen(&mut app, 80, 24));
     }
 
     #[test]

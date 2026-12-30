@@ -175,6 +175,8 @@ pub enum Placement {
     TabBar,
     /// Both the footer and the tab bar.
     Both,
+    /// The line that shows the active search.
+    SearchBar,
 }
 
 impl Placement {
@@ -503,6 +505,10 @@ pub enum DashboardCommand {
     ToggleSort,
     /// Toggle showing only sessions created through the app.
     ToggleAppCreated,
+    /// Search the sessions.
+    Search,
+    /// Show all sessions again.
+    ClearSearch,
     /// Open the help overlay.
     Help,
 }
@@ -567,6 +573,10 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('M')], C::SelectModel).hint("Model"),
         Binding::new(&[K::ch('x')], C::Hide).hint("Hide"),
         Binding::new(&[K::ch('c')], C::ToggleClosed).toggle_hint("Show closed", "Hide closed"),
+        Binding::new(&[K::ch('/')], C::Search).hint("Search"),
+        Binding::new(&[K::key(KeyCode::Esc)], C::ClearSearch)
+            .hint("Clear search")
+            .placement(Placement::SearchBar),
         Binding::new(&[K::ch('f')], C::CycleFilter).hint("Filter"),
         Binding::new(&[K::ch('o')], C::ToggleSort).hint("Sort"),
         Binding::new(&[K::ch('a')], C::ToggleAppCreated).toggle_hint("All", "App-only"),
@@ -1000,6 +1010,41 @@ pub static NEW_SESSION: &[Binding<NewSessionCommand>] = {
     ]
 };
 
+/// Commands of the search while it is being typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchCommand {
+    /// Keep the search and return to the grid.
+    Keep,
+    /// Clear the search and return to the grid.
+    Clear,
+    /// Edit the text.
+    Edit(EditCommand),
+}
+
+/// Search input bindings. Plain characters are inserted when no binding matches.
+pub static SEARCH: &[Binding<SearchCommand>] = {
+    use EditCommand as E;
+    use KeySpec as K;
+    use SearchCommand as C;
+    &[
+        Binding::new(&[K::edit(KeyCode::Enter)], C::Keep)
+            .hint("Keep")
+            .tone(HintTone::Primary),
+        Binding::new(&[K::edit(KeyCode::Esc)], C::Clear).hint("Clear search"),
+        Binding::new(&[K::edit(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::edit(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::edit(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::edit(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(
+            &[K::edit(KeyCode::Home), K::ctrl('a')],
+            C::Edit(E::LineStart),
+        ),
+        Binding::new(&[K::edit(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
+        Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
+    ]
+};
+
 /// Commands of the help overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpCommand {
@@ -1198,6 +1243,11 @@ mod tests {
     }
 
     #[test]
+    fn search_table_is_unambiguous() {
+        assert_unambiguous(SEARCH);
+    }
+
+    #[test]
     fn help_table_is_unambiguous() {
         assert_unambiguous(HELP);
         assert_plain_keys_ignore_chords(HELP);
@@ -1227,7 +1277,7 @@ mod tests {
 
     #[rstest]
     #[case::q_quits(plain(KeyCode::Char('q')), Some(DashboardCommand::Quit))]
-    #[case::esc_does_not_quit(plain(KeyCode::Esc), None)]
+    #[case::esc_does_not_quit(plain(KeyCode::Esc), Some(DashboardCommand::ClearSearch))]
     #[case::shift_tab_is_prev(
         ev(KeyCode::Tab, KeyModifiers::SHIFT),
         Some(DashboardCommand::PrevTab)
@@ -1306,7 +1356,7 @@ mod tests {
         assert_eq!(
             footer,
             "q: Quit • ?: Help • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • \
-             x: Hide • c: Hide closed • f: Filter • o: Sort • a: App-only • n: New"
+             x: Hide • c: Hide closed • /: Search • f: Filter • o: Sort • a: App-only • n: New"
         );
     }
 
@@ -1369,6 +1419,10 @@ mod tests {
         assert_eq!(
             render(&hints(NEW_TAB_GROUP, Placement::Footer, |_| false)),
             "Enter: Create • Tab: Field • Esc: Cancel"
+        );
+        assert_eq!(
+            render(&hints(SEARCH, Placement::Footer, |_| false)),
+            "Enter: Keep • Esc: Clear search"
         );
         assert_eq!(
             render(&hints(HELP, Placement::Footer, |_| false)),

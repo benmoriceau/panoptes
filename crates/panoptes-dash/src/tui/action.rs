@@ -59,6 +59,12 @@ pub enum Action {
     OpenAssignTabGroup,
     /// Close the open dialog or detail view.
     CloseModal,
+    /// Type a search, starting from the active one.
+    OpenSearch,
+    /// Show only the sessions matching this text.
+    Search(String),
+    /// Show all sessions again, and close the search input.
+    ClearSearch,
     /// Open the help overlay over the grid or the detail view.
     OpenHelp,
     /// Close the help overlay, showing again what it covered.

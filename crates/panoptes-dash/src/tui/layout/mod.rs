@@ -26,7 +26,7 @@ use panoptes_dash_protocol::SessionSnapshot;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use scene::{DashboardScene, build_scene, grid_columns};
 
-/// The five horizontal regions of the dashboard.
+/// The six horizontal regions of the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenAreas {
     /// Title and counters.
@@ -35,6 +35,8 @@ pub struct ScreenAreas {
     pub tabs: Rect,
     /// Control-plane summary header for the active group.
     pub summary: Rect,
+    /// The search, while there is one.
+    pub search: Rect,
     /// Tile grid (or empty state).
     pub body: Rect,
     /// Key hints and notices.
@@ -43,8 +45,9 @@ pub struct ScreenAreas {
 
 impl ScreenAreas {
     /// Splits the terminal area, sizing the summary bar to fit `summary_lines` bullet lines
-    /// and giving the footer extra rows for remaining quotas when available.
-    pub fn split(area: Rect, summary_lines: usize, quota_lines: usize) -> Self {
+    /// giving the search a line when `searching`, and giving the footer extra rows for remaining
+    /// quotas when available.
+    pub fn split(area: Rect, summary_lines: usize, searching: bool, quota_lines: usize) -> Self {
         let extra_footer = if area.height < 6 {
             0
         } else {
@@ -65,6 +68,7 @@ impl ScreenAreas {
                 Constraint::Length(2),
                 Constraint::Length(2),
                 Constraint::Length(summary_height),
+                Constraint::Length(u16::from(searching)),
                 Constraint::Min(1),
                 Constraint::Length(footer_height),
             ])
@@ -73,8 +77,9 @@ impl ScreenAreas {
             header: chunks[0],
             tabs: chunks[1],
             summary: chunks[2],
-            body: chunks[3],
-            footer: chunks[4],
+            search: chunks[3],
+            body: chunks[4],
+            footer: chunks[5],
         }
     }
 }
@@ -128,7 +133,12 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
         app.now_ms,
         area.width,
     );
-    let screen = ScreenAreas::split(area, active_summary_lines(app), quota_lines);
+    let screen = ScreenAreas::split(
+        area,
+        active_summary_lines(app),
+        app.shows_search(),
+        quota_lines,
+    );
     let visible = app.visible_sessions();
     let has_new_session = app.has_new_session_tile();
     app.selection.sync(&visible, has_new_session);

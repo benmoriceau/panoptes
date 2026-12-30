@@ -90,7 +90,7 @@ pub fn numbered_tab(tab_groups: &TabGroupStore, one_based: usize) -> Option<Acti
     tabs(tab_groups).get(index).cloned()
 }
 
-/// Per-tab counts of the sessions passing the status and scope filters.
+/// Per-tab counts of the sessions passing the filters and the search.
 pub fn tab_summaries(
     state: &DashboardState,
     view: &ViewOptions,

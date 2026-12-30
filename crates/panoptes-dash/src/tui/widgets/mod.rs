@@ -13,6 +13,7 @@ pub mod key_hints;
 pub mod modals;
 pub mod new_session_tile;
 pub mod popup;
+pub mod search_bar;
 pub mod session_tile;
 pub mod status_badge;
 pub mod summary_bar;

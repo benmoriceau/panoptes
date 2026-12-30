@@ -2,7 +2,7 @@
 source: crates/panoptes-dash/src/tui/widgets/modals/help.rs
 expression: "render_screen(&mut app, 100, 40)"
 ---
- ⚡ PANO╔ Keyboard Shortcuts · lines 1-37 of 93 ═══════════════════════════════════════════╗t: $22.1
+ ⚡ PANO╔ Keyboard Shortcuts · lines 1-37 of 99 ═══════════════════════════════════════════╗t: $22.1
  Provide║Conversation window                                                               ║every 1s
   1:╔ Ag║  jk/↓↑         Scroll                                                            ║═══╗
 ────║⠋ w║  ud/PgUp/PgDn  Scroll half a page                                                ║   ║────

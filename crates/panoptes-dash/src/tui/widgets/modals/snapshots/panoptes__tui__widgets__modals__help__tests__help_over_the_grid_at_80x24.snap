@@ -2,7 +2,7 @@
 source: crates/panoptes-dash/src/tui/widgets/modals/help.rs
 expression: "render_screen(&mut app, 80, 24)"
 ---
-╔ Keyboard Shortcuts · lines 1-21 of 93 ═══════════════════════════════════════╗
+╔ Keyboard Shortcuts · lines 1-21 of 99 ═══════════════════════════════════════╗
 ║Dashboard                                                                     ║
 ║  S-Tab/[       Previous tab (S-Tab is Shift+Tab)                             ║
 ║  Tab/]         Next tab                                                      ║
@@ -20,9 +20,9 @@ expression: "render_screen(&mut app, 80, 24)"
 ║  M             Change the model of the session, or of all in the tab         ║
 ║  x             Hide the session until the dashboard ends (asks first)        ║
 ║  c             Hide or show all closed sessions                              ║
+║  /             Search by title, folder, id, peer name or agent               ║
+║  Esc           Clear the search                                              ║
 ║  f             Show only one status: next in the list                        ║
 ║  o             Sort by status, or keep every session in its place            ║
-║  a             Show only the sessions started here, or all                   ║
-║  n/+           Start a new session                                           ║
 ║ jk/↓↑: Scroll • ud/PgUp/PgDn: Page • ?/Esc/q: Close                          ║
 ╚══════════════════════════════════════════════════════════════════════════════╝

@@ -31,6 +31,8 @@ pub(super) fn handle_key(key: KeyEvent) -> Option<Action> {
         DashboardCommand::CycleFilter => Action::CycleFilter,
         DashboardCommand::ToggleSort => Action::ToggleSort,
         DashboardCommand::ToggleAppCreated => Action::ToggleAppCreated,
+        DashboardCommand::Search => Action::OpenSearch,
+        DashboardCommand::ClearSearch => Action::ClearSearch,
         DashboardCommand::Help => Action::OpenHelp,
     };
     Some(action)
@@ -66,6 +68,8 @@ mod tests {
     #[case::x(KeyCode::Char('x'), Action::RequestHide)]
     #[case::a(KeyCode::Char('a'), Action::ToggleAppCreated)]
     #[case::question_mark(KeyCode::Char('?'), Action::OpenHelp)]
+    #[case::slash(KeyCode::Char('/'), Action::OpenSearch)]
+    #[case::esc(KeyCode::Esc, Action::ClearSearch)]
     #[case::digit(KeyCode::Char('3'), Action::JumpToTab(3))]
     fn keys_map_to_actions(#[case] code: KeyCode, #[case] expected: Action) {
         assert_eq!(handle_key(key(code)), Some(expected));

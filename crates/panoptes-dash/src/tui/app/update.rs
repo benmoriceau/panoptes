@@ -2,6 +2,7 @@
 
 use super::App;
 use crate::control_plane::{control_plane_prompt, worker_registration_prompt};
+use crate::text::truncate_end;
 use crate::tui::action::{Action, Effect};
 use crate::tui::layout::navigation::{SpatialDir, move_spatial};
 use crate::tui::layout::scene::{build_scene, grid_columns};
@@ -10,8 +11,8 @@ use crate::tui::state::{
     ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteTabGroupState,
     ConfirmHideState, DetailState, HelpState, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS,
     NOTICE_SHORT_MS, NewSessionState, NewTabGroupState, PendingAttachment, RestartSessionState,
-    SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab, numbered_tab,
-    resumes_on_switch,
+    SearchState, SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab,
+    numbered_tab, resumes_on_switch,
 };
 use panoptes_dash_core::error::SendError;
 use panoptes_dash_core::provider_support::process::validate_model_name;
@@ -21,6 +22,9 @@ use std::time::Duration;
 
 /// Grid width assumed for spatial navigation before the first frame is laid out.
 const DEFAULT_GRID_WIDTH: u16 = 120;
+
+/// Columns of the search text in the scope of a restart or model dialog.
+const SEARCH_IN_DIALOG_WIDTH: usize = 16;
 
 impl App {
     /// Applies a user action and returns the effects to perform.
@@ -74,6 +78,14 @@ impl App {
             Action::SubmitNewSession => return self.submit_new_session(),
             Action::OpenAssignTabGroup => self.open_assign_picker(),
             Action::CloseModal => self.modal = Modal::None,
+            Action::OpenSearch => {
+                self.modal = Modal::Search(SearchState::new(&self.view.search));
+            }
+            Action::Search(text) => self.search(&text),
+            Action::ClearSearch => {
+                self.modal = Modal::None;
+                self.search("");
+            }
             Action::OpenHelp => {
                 let behind = std::mem::take(&mut self.modal);
                 self.modal = Modal::Help(Box::new(HelpState::over(behind)));
@@ -672,11 +684,17 @@ impl App {
         self.selected_session()
     }
 
-    fn active_tab_label(&self) -> String {
-        match &self.active_tab {
-            ActiveTab::All => "All".to_string(),
-            ActiveTab::Ungrouped => "Ungrouped".to_string(),
-            ActiveTab::TabGroup(name) => name.clone(),
+    /// Where the whole-tab scope of a restart or a model change finds its sessions: those that
+    /// the active tab shows, so a search limits them. The search comes first, as a dialog cuts
+    /// the end of a long text.
+    fn tab_place(&self) -> String {
+        let tab = self.active_tab.label();
+        let search = &self.view.search;
+        if search.is_active() {
+            let text = truncate_end(search.text(), SEARCH_IN_DIALOG_WIDTH);
+            format!("matching \"{text}\" in '{tab}'")
+        } else {
+            format!("in '{tab}'")
         }
     }
 
@@ -777,7 +795,7 @@ impl App {
         let agent_id = session.agent_id.clone();
         self.modal = Modal::RestartSession(RestartSessionState::new(
             assign_target(&session),
-            self.active_tab_label(),
+            self.tab_place(),
             self.tab_targets(ModelApplyMode::Restart),
         ));
         vec![Effect::LoadModels { agent_id }]
@@ -855,7 +873,7 @@ impl App {
         self.modal = Modal::SelectModel(SelectModelState::new(
             assign_target(&session),
             current_model,
-            self.active_tab_label(),
+            self.tab_place(),
             self.tab_targets(ModelApplyMode::Live),
             self.tab_targets(ModelApplyMode::Restart),
             default_mode,

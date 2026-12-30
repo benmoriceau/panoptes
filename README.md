@@ -262,10 +262,12 @@ On the dashboard:
 | `n` / `+` | Open the "Start New Session" dialog (sessions started from a group tab are automatically attached to that group): `←/→` or `1`-`9` chooses the agent, `Tab`/`↓`/`↑` moves between Agent, Folder and the optional Prompt, `Enter` starts, `Esc` cancels |
 | `i` / `m` | Open the conversation window and write a message to the selected session |
 | `s` | Switch to the selected session's terminal tab/window; on a closed session that its provider can resume, resume it in a new tab/window instead (the footer then reads `s: Resume`) |
-| `R` | Open the "Restart Session" dialog (the selected session, which is reopened if it is closed, or all open sessions in the active tab whose provider can restart them, with optional `--model` override) |
-| `M` | Open the "Select Model" dialog (the selected session, or all open sessions in the active tab whose provider supports the chosen mode; live `/model` switch or restart with `--model`) |
+| `R` | Open the "Restart Session" dialog (the selected session, which is reopened if it is closed, or all open sessions shown in the active tab whose provider can restart them, with optional `--model` override) |
+| `M` | Open the "Select Model" dialog (the selected session, or all open sessions shown in the active tab whose provider supports the chosen mode; live `/model` switch or restart with `--model`) |
 | `x` | Hide the selected session until you close the dashboard (asks for confirmation; its files and its process stay untouched) |
 | `c` | Hide / show all `close` sessions |
+| `/` | Search the sessions by title, folder, id, peer name or agent (ignoring case; with several words, all must match). The tiles follow as you type, `Enter` keeps the search and `Esc` clears it. It works together with the tabs, the status filter and app-only mode |
+| `Esc` | Clear the search (it never quits) |
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
 | `o` | Toggle the sort order (`stable` or `priority`) |
 | `a` | Toggle app-only mode (show only sessions created through Panoptes during this run) |

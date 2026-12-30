@@ -47,7 +47,6 @@ impl Selection {
     }
 
     /// The selected session endpoint, if anchored to a session.
-    #[cfg(test)]
     pub fn anchor(&self) -> Option<&SessionEndpoint> {
         match &self.anchor {
             Some(SelectionAnchor::Session(ep)) => Some(ep),

@@ -176,6 +176,7 @@ For full JSON field definitions and enum values, read [references/schema.md](./r
 ## 3. Common Pitfalls
 
 - **Never run bare `panoptes` without a subcommand** from an agent shell tool: bare `panoptes` enters full-screen `ratatui` alternate-screen raw mode and blocks waiting for keyboard input. Always use `list`, `show`, `send`, `start`, `resume`, `restart`, or `model`.
+- **Dashboard keys, for telling the user**: `?` lists every shortcut, `/` searches the sessions (`Esc` clears the search and never quits), `n` starts a session, `N` creates a group, `x` hides a session until the dashboard ends (nothing is deleted), and `q` or `Ctrl+C` quits.
 - **Account quotas are dashboard-only**: the interactive dashboard checks the user's remaining Claude Code and Antigravity quotas every 30 s (up to 5 min apart while a check fails), using the user's Claude Code OAuth token; `panoptes --no-quota` turns that off. Subcommands accept `--no-quota` but never check quotas, so `list --json` has no `.quotas`.
 - **Exact status strings**: serialized `status` values are lowercase (`"waiting for input"`, `"working"`, `"idle"`, `"close"`).
 - **Prefix ambiguity in `show` / `send` / `resume`**: if a short ID prefix matches multiple sessions, pass more characters of `session_id` (the error lists the matches).

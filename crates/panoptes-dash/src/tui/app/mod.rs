@@ -15,8 +15,8 @@ mod update;
 
 use super::action::{AppEvent, Effect};
 use super::state::{
-    ActiveTab, AppInfo, GridView, LoadTicket, Modal, Notice, PendingAttachments, Selection,
-    TabSummary, ViewOptions, tab_index, tab_summaries, visible_sessions,
+    ActiveTab, AppInfo, GridView, LoadTicket, Modal, Notice, PendingAttachments, SearchQuery,
+    Selection, TabSummary, ViewOptions, endpoint_of, tab_index, tab_summaries, visible_sessions,
 };
 use super::theme::SPINNER_FRAMES;
 use crate::group_summaries::GroupSummaryStore;
@@ -209,12 +209,52 @@ impl App {
             .collect()
     }
 
-    /// Whether the trailing `+` "New Session" tile is shown in the grid.
+    /// Whether the trailing `+` "New Session" tile is shown in the grid: when a provider can
+    /// start sessions, unless the grid lists search results.
     pub fn has_new_session_tile(&self) -> bool {
-        self.state
-            .providers
-            .iter()
-            .any(|p| p.supports_start_session)
+        !self.view.search.is_active()
+            && self
+                .state
+                .providers
+                .iter()
+                .any(|p| p.supports_start_session)
+    }
+
+    /// Whether the search is shown above the grid: while it is typed, or kept.
+    pub fn shows_search(&self) -> bool {
+        self.view.search.is_active() || matches!(self.modal, Modal::Search(_))
+    }
+
+    /// Number of sessions the active tab would show without the search.
+    pub fn count_without_search(&self) -> usize {
+        let view = ViewOptions {
+            search: SearchQuery::default(),
+            ..self.view.clone()
+        };
+        visible_sessions(
+            &self.state,
+            &view,
+            &self.active_tab,
+            &self.tab_groups,
+            &self.app_created_sessions,
+        )
+        .len()
+    }
+
+    /// Shows only the sessions matching `text`. The selected session stays selected if it
+    /// matches, otherwise the first match is selected.
+    pub(super) fn search(&mut self, text: &str) {
+        self.view.search = SearchQuery::new(text);
+        let visible = self.visible_sessions();
+        let still_shown = self
+            .selection
+            .anchor()
+            .is_some_and(|anchor| visible.iter().any(|s| endpoint_of(s) == *anchor));
+        if self.view.search.is_active() && !still_shown {
+            self.selection.reset();
+            self.grid.clear();
+        }
+        self.sync_selection();
     }
 
     /// Whether the trailing `+` "New Session" tile is currently selected.

@@ -13,6 +13,7 @@ mod help;
 mod new_session;
 mod new_tab_group;
 mod restart_session;
+mod search;
 mod select_model;
 
 use super::action::Action;
@@ -38,12 +39,13 @@ impl App {
             Modal::RestartSession(dialog) => dialog.handle_key(key),
             Modal::SelectModel(dialog) => dialog.handle_key(key),
             Modal::Detail(detail) => detail.handle_key(key),
+            Modal::Search(search) => search.handle_key(key),
             Modal::Help(help) => help.handle_key(key),
         }
     }
 
     /// Inserts pasted text into the focused text input (the tab group name, the new-session
-    /// dialog, or the message composer); ignored when no text input has the focus.
+    /// dialog, the search, or the message composer); ignored when no text input has the focus.
     pub fn paste(&mut self, text: &str) {
         match &mut self.modal {
             Modal::NewSession(dialog) => dialog.paste(text),
@@ -54,6 +56,12 @@ impl App {
                 if let Some(composer) = detail.composer.as_mut() {
                     composer.paste(text);
                 }
+            }
+            Modal::Search(search) => {
+                let Action::Search(text) = search.paste(text) else {
+                    return;
+                };
+                self.search(&text);
             }
             Modal::None
             | Modal::AssignTabGroup(_)
@@ -130,6 +138,11 @@ mod tests {
         type_into(&mut app);
         let composer = app.modal.detail().unwrap().composer.as_ref().unwrap();
         assert_eq!(composer.editor.text(), TYPED);
+
+        act(&mut app, Action::CloseModal);
+        act(&mut app, Action::OpenSearch);
+        type_into(&mut app);
+        assert!(matches!(&app.modal, Modal::Search(s) if s.editor.text() == TYPED));
     }
 
     #[test]
