@@ -3,7 +3,7 @@
 //! Tracks a fixed-size character grid, cursor position and visibility, and alternate-screen
 //! transitions so tests can assert on what `panoptes` actually renders to a pseudo-terminal.
 
-use unicode_width::UnicodeWidthChar;
+use ratatui::buffer::CellWidth;
 
 /// Default terminal width used by TUI end-to-end tests.
 pub const DEFAULT_COLS: usize = 160;
@@ -206,7 +206,10 @@ impl Screen {
     }
 
     fn put_char(&mut self, ch: char) {
-        let width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if ch.is_control() {
+            return;
+        }
+        let width = usize::from(ch.encode_utf8(&mut [0; 4]).cell_width());
         if width == 0 {
             return;
         }

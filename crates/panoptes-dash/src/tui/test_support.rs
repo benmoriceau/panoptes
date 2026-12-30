@@ -12,7 +12,7 @@ use panoptes_dash_protocol::{
     ProviderManifest, SessionEndpoint, SessionLink, SessionSnapshot, SessionStatus, SessionUsage,
     StatusCounts,
 };
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::Rect;
 use ratatui::widgets::Widget;
 use std::collections::BTreeMap;
@@ -20,7 +20,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use unicode_width::UnicodeWidthStr;
 
 use super::action::{Action, AppEvent, Effect};
 use super::app::App;
@@ -315,7 +314,7 @@ pub fn buffer_text(buf: &Buffer) -> String {
             if skip == 0 {
                 line.push_str(symbol);
             }
-            skip = skip.max(symbol.width()).saturating_sub(1);
+            skip = skip.max(usize::from(symbol.cell_width())).saturating_sub(1);
         }
         out.push_str(line.trim_end());
         out.push('\n');

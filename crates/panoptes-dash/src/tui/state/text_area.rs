@@ -1,7 +1,10 @@
 //! The one text editor of the dashboard: single-line (tab group name) or multi-line (message
 //! composer), with a character cursor and a length limit.
+//!
+//! The cursor moves over and deletes whole [clusters](crate::text::clusters), so an emoji made of
+//! several characters is never taken apart.
 
-use crate::text::byte_index_for_char;
+use crate::text::{byte_index_for_char, cluster_at};
 use crate::tui::keymap::EditCommand;
 use panoptes_dash_core::display_text::is_unsafe_char;
 
@@ -140,11 +143,11 @@ impl TextArea {
             EditCommand::DeleteBack => self.delete_back(),
             EditCommand::DeleteForward => self.delete_forward(),
             EditCommand::Left => {
-                self.cursor = self.cursor.saturating_sub(1);
+                self.cursor = self.previous();
                 false
             }
             EditCommand::Right => {
-                self.cursor = (self.cursor + 1).min(self.chars);
+                self.cursor = self.next();
                 false
             }
             EditCommand::Up => {
@@ -187,12 +190,24 @@ impl TextArea {
         self.chars -= end - start;
     }
 
+    /// Where the cluster before the cursor starts.
+    fn previous(&self) -> usize {
+        let before = self.cursor.checked_sub(1);
+        before.map_or(0, |idx| cluster_at(&self.text, idx).start)
+    }
+
+    /// Where the cluster under the cursor ends.
+    fn next(&self) -> usize {
+        cluster_at(&self.text, self.cursor).end
+    }
+
     fn delete_back(&mut self) -> bool {
         if self.cursor == 0 {
             return false;
         }
-        self.remove_chars(self.cursor - 1, self.cursor);
-        self.cursor -= 1;
+        let start = self.previous();
+        self.remove_chars(start, self.cursor);
+        self.cursor = start;
         true
     }
 
@@ -200,7 +215,7 @@ impl TextArea {
         if self.cursor >= self.chars {
             return false;
         }
-        self.remove_chars(self.cursor, self.cursor + 1);
+        self.remove_chars(self.cursor, self.next());
         true
     }
 
@@ -262,6 +277,7 @@ impl TextArea {
                 prev_start -= 1;
             }
             self.cursor = prev_start + column.min(prev_end - prev_start);
+            self.leave_cluster();
         } else {
             if end >= total {
                 self.cursor = total;
@@ -273,7 +289,13 @@ impl TextArea {
                 next_end += 1;
             }
             self.cursor = next_start + column.min(next_end - next_start);
+            self.leave_cluster();
         }
+    }
+
+    /// Moves the cursor to the start of the cluster it is in.
+    fn leave_cluster(&mut self) {
+        self.cursor = cluster_at(&self.text, self.cursor).start;
     }
 }
 
@@ -357,6 +379,18 @@ mod tests {
     #[case::backspace(EditCommand::DeleteBack, "héllo", 2, "hllo", 1, true)]
     #[case::backspace_at_start(EditCommand::DeleteBack, "abc", 0, "abc", 0, false)]
     #[case::delete(EditCommand::DeleteForward, "abc", 1, "ac", 1, true)]
+    #[case::backspace_over_an_emoji(EditCommand::DeleteBack, "a👩\u{200d}💻b", 4, "ab", 1, true)]
+    #[case::delete_an_emoji(EditCommand::DeleteForward, "a❤\u{fe0f}b", 1, "ab", 1, true)]
+    #[case::left_over_an_emoji(EditCommand::Left, "a❤\u{fe0f}b", 3, "a❤\u{fe0f}b", 1, false)]
+    #[case::right_over_an_emoji(EditCommand::Right, "a❤\u{fe0f}b", 1, "a❤\u{fe0f}b", 3, false)]
+    #[case::up_beside_an_emoji(
+        EditCommand::Up,
+        "a❤\u{fe0f}\nwxyz",
+        6,
+        "a❤\u{fe0f}\nwxyz",
+        1,
+        false
+    )]
     #[case::delete_at_end(EditCommand::DeleteForward, "abc", 3, "abc", 3, false)]
     #[case::left(EditCommand::Left, "abc", 0, "abc", 0, false)]
     #[case::right_clamps(EditCommand::Right, "abc", 3, "abc", 3, false)]
@@ -428,7 +462,7 @@ mod tests {
     proptest! {
         #[test]
         fn cursor_stays_within_text_and_limit_holds(
-            inserts in proptest::collection::vec("[a-z é日\n\r\t]{0,6}", 0..8),
+            inserts in proptest::collection::vec("[a-z é日❤1\u{fe0f}\u{20e3}\u{200d}\n\r\t]{0,6}", 0..8),
             commands in proptest::collection::vec(edit_command(), 0..20),
             single_line in any::<bool>(),
         ) {

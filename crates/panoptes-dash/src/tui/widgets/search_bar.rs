@@ -3,7 +3,7 @@
 
 use super::key_hints::KeyHints;
 use super::text_input::TextInput;
-use crate::text::{byte_index_for_char, display_width, truncate_end};
+use crate::text::{display_width, split_at_cursor, truncate_end};
 use crate::tui::keymap::HintEntry;
 use crate::tui::state::{SearchQuery, SearchState};
 use crate::tui::theme::Theme;
@@ -55,8 +55,8 @@ impl SearchBar<'_> {
     fn cursor_end(&self) -> usize {
         self.typing.map_or(0, |search| {
             let editor = &search.editor;
-            let before = byte_index_for_char(editor.text(), editor.cursor());
-            display_width(&editor.text()[..before]) + 1
+            let (before, under_cursor, _) = split_at_cursor(editor.text(), editor.cursor());
+            display_width(before) + display_width(under_cursor).max(1)
         })
     }
 }

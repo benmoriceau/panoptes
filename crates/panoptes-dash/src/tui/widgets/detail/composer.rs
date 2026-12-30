@@ -1,6 +1,6 @@
 //! The message composer box: multi-line, display-width wrapped text with a block cursor.
 
-use crate::text::{char_width, truncate_end};
+use crate::text::{clusters, truncate_end};
 use crate::tui::keymap::{COMPOSER, ComposerCommand, primary_key};
 use crate::tui::state::ComposerState;
 use crate::tui::theme::Theme;
@@ -27,18 +27,18 @@ pub fn composer_text_width(box_width: u16) -> usize {
 pub struct ComposerRow {
     /// Text before the cursor (or the whole row).
     pub before: String,
-    /// The character under the cursor (`" "` at a line end), if the cursor is on this row.
+    /// The cluster under the cursor (`" "` at a line end), if the cursor is on this row.
     pub cursor: Option<String>,
     /// Text after the cursor.
     pub after: String,
 }
 
 impl ComposerRow {
-    fn push(&mut self, ch: char) {
+    fn push(&mut self, cluster: &str) {
         if self.cursor.is_some() {
-            self.after.push(ch);
+            self.after.push_str(cluster);
         } else {
-            self.before.push(ch);
+            self.before.push_str(cluster);
         }
     }
 }
@@ -63,10 +63,13 @@ pub fn composer_rows(text: &str, cursor: usize, width: usize) -> ComposerRows {
     let mut col = 0;
     let mut cursor_row = 0;
     let mut cursor_placed = false;
+    let mut end = 0;
 
-    for (idx, ch) in text.chars().enumerate() {
-        let at_cursor = idx == cursor;
-        if ch == '\n' {
+    for (cluster, w) in clusters(text) {
+        let start = end;
+        end += cluster.chars().count();
+        let at_cursor = (start..end).contains(&cursor);
+        if cluster == "\n" {
             if at_cursor {
                 if col >= width {
                     // A full row has no room for the cursor cell.
@@ -80,17 +83,16 @@ pub fn composer_rows(text: &str, cursor: usize, width: usize) -> ComposerRows {
             col = 0;
             continue;
         }
-        let w = char_width(ch);
         if col > 0 && col + w > width {
             rows.push(std::mem::take(&mut row));
             col = 0;
         }
         if at_cursor {
-            row.cursor = Some(ch.to_string());
+            row.cursor = Some(cluster.to_string());
             cursor_row = rows.len();
             cursor_placed = true;
         } else {
-            row.push(ch);
+            row.push(cluster);
         }
         col += w;
     }
@@ -287,9 +289,19 @@ mod tests {
         assert_eq!(joined(&rows), vec!["日本語", "テキス", "ト "]);
     }
 
+    #[test]
+    fn an_emoji_of_several_characters_wraps_and_is_highlighted_as_one() {
+        let coder = "👩\u{200d}💻";
+        let rows = composer_rows(&format!("abc{coder}❤\u{fe0f}"), 4, 4);
+        let second = format!("{coder}❤\u{fe0f}");
+        assert_eq!(joined(&rows), ["abc", second.as_str()]);
+        assert_eq!(rows.cursor_row, 1);
+        assert_eq!(rows.rows[1].cursor.as_deref(), Some(coder));
+    }
+
     proptest! {
         #[test]
-        fn rows_never_exceed_the_width(text in "[a-z日本 \n]{0,60}", width in 4usize..30, cursor in 0usize..70) {
+        fn rows_never_exceed_the_width(text in "[a-z日本❤1\u{fe0f}\u{20e3} \n]{0,60}", width in 4usize..30, cursor in 0usize..70) {
             let count = text.chars().count();
             let rows = composer_rows(&text, cursor.min(count), width);
             for row in joined(&rows) {

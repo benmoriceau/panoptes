@@ -1,6 +1,6 @@
 //! Single-line text input with a block cursor: `Name: APIs█`.
 
-use crate::text::byte_index_for_char;
+use crate::text::split_at_cursor;
 use crate::tui::state::TextArea;
 use crate::tui::theme::Theme;
 use ratatui::buffer::Buffer;
@@ -25,11 +25,9 @@ impl TextInput<'_> {
         let t = self.theme;
         let text = self.editor.text();
         let cursor = self.editor.cursor().min(self.editor.char_count());
-        let split = byte_index_for_char(text, cursor);
-        let (before, rest) = text.split_at(split);
-        let (under_cursor, after) = match rest.chars().next() {
-            Some(ch) => rest.split_at(ch.len_utf8()),
-            None => (" ", ""),
+        let (before, under_cursor, after) = match split_at_cursor(text, cursor) {
+            (before, "", after) => (before, " ", after),
+            parts => parts,
         };
         let text_style = t.bold(t.text);
         Line::from(vec![
@@ -90,5 +88,13 @@ mod tests {
         assert_eq!(line.spans[1].content, "h");
         assert_eq!(line.spans[2].content, "é");
         assert_eq!(line.spans[3].content, "llo");
+
+        let e = editor("a❤\u{fe0f}b", 2);
+        let line = TextInput {
+            editor: &e,
+            ..input
+        }
+        .line();
+        assert_eq!(line.spans[2].content, "❤\u{fe0f}");
     }
 }
