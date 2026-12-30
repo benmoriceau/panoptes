@@ -262,6 +262,7 @@ pub(super) struct CandidateInputs<'a> {
 pub(super) struct RankedSnapshot {
     pub snapshot: SessionSnapshot,
     pub app_dir_rank: usize,
+    pub parent_session_id: Option<String>,
     pub activity: LinkActivity,
     pub transcript_path: Option<PathBuf>,
 }
@@ -332,6 +333,11 @@ pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapsho
         .map(str::to_string);
     let usage = input.transcript.and_then(|t| t.usage.build_usage());
     let metadata = build_metadata(&input, surface);
+    let parent_session_id = input
+        .db
+        .map(|r| r.parent_conversation_id.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let activity = link_activity(&input);
 
     Some(RankedSnapshot {
@@ -353,6 +359,7 @@ pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapsho
             metadata,
         },
         app_dir_rank: input.app_dir_rank,
+        parent_session_id,
         activity,
         transcript_path: input.transcript_path.map(Path::to_path_buf),
     })
@@ -360,16 +367,13 @@ pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapsho
 
 fn link_activity(input: &CandidateInputs<'_>) -> LinkActivity {
     LinkActivity {
-        parent_session_id: input
-            .db
-            .map(|r| r.parent_conversation_id.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-        has_child_output: input.db.is_some_and(|r| r.step_count > 1)
-            || input.transcript.is_some_and(|t| t.has_steps),
-        peer_events: input
+        outbound: input
             .transcript
-            .map(TranscriptMetadata::peer_events)
+            .map(TranscriptMetadata::outbound_peers)
+            .unwrap_or_default(),
+        inbound: input
+            .transcript
+            .map(TranscriptMetadata::inbound_peers)
             .unwrap_or_default(),
     }
 }

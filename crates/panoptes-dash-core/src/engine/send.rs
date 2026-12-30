@@ -16,6 +16,7 @@ use super::clustering::SessionMap;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
 use crate::error::{SendError, error_chain};
 use crate::terminal;
+use panoptes_dash_protocol::peer::format_peer_message;
 use panoptes_dash_protocol::{SendMessageResult, SessionEndpoint};
 use std::sync::Arc;
 
@@ -23,19 +24,28 @@ use std::sync::Arc;
 /// the engine.
 pub(super) type SendTargets = SessionMap;
 
-/// Validates `raw`, resolves `endpoint` and delivers the message.
+/// Validates `raw`, resolves `endpoint`, wraps the message in the canonical panoptes peer
+/// envelope when `from` is set, and delivers the message.
 pub(super) async fn deliver(
     registry: &AdapterRegistry,
     targets: &SendTargets,
     endpoint: &SessionEndpoint,
     raw: &str,
+    from: Option<&SessionEndpoint>,
 ) -> Result<SendMessageResult, SendError> {
     let message = terminal::sanitize_message(raw)?;
+    if from == Some(endpoint) {
+        return Err(SendError::SelfSend);
+    }
+    let delivered = match from {
+        Some(sender) => terminal::sanitize_message(&format_peer_message(sender, message.as_str()))?,
+        None => message,
+    };
     let adapter = send_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(SendError::NotFound)?;
     terminal::ensure_sendable(target)?;
     let result = adapter
-        .send_message(target, &message)
+        .send_message(target, &delivered, from)
         .await
         .map_err(into_send_error)?;
     if !result.ok {
@@ -73,6 +83,7 @@ mod tests {
     use crate::adapter::{AdapterRegistry, PollContext};
     use crate::engine::DashboardEngine;
     use crate::error::SendError;
+    use crate::terminal;
     use crate::test_support::{FakeAdapter, SendFailure, endpoint, lock, session};
     use panoptes_dash_protocol::{PluginNotification, SessionSnapshot, SessionStatus};
     use std::sync::Arc;
@@ -291,5 +302,138 @@ mod tests {
         *lock(&adapter.send_failure) = Some(SendFailure::Typed(typed.clone()));
         let engine = polled_engine(&adapter).await;
         assert_eq!(send_err(&engine, "ag", "s1").await, typed);
+    }
+
+    #[tokio::test]
+    async fn peer_send_wraps_message_passes_from_and_persists_cross_agent_link() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let links_path = dir.path().join("links.json");
+        let claude = Arc::new(
+            FakeAdapter::new("claude-code")
+                .send_capable()
+                .with_sessions(vec![session("claude-code", "c1").build()]),
+        );
+        let agy = Arc::new(
+            FakeAdapter::new("antigravity")
+                .send_capable()
+                .with_sessions(vec![session("antigravity", "a1").build()]),
+        );
+        let mut registry = AdapterRegistry::new();
+        registry.register(claude.clone());
+        registry.register(agy.clone());
+        let mut engine =
+            DashboardEngine::new(registry, PollContext::default(), Duration::from_secs(60))
+                .with_link_store(Some(links_path.clone()));
+        engine.tick_once().await;
+
+        let res = engine
+            .conversation_service()
+            .send_to_from(
+                &endpoint("antigravity", "a1"),
+                "Check schema",
+                Some(&endpoint("claude-code", "c1")),
+            )
+            .await
+            .unwrap();
+        assert!(res.ok);
+        let sent = agy.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].from, Some(endpoint("claude-code", "c1")));
+        assert_eq!(
+            sent[0].message,
+            "[Panoptes Peer from claude-code/c1] Check schema"
+        );
+
+        let state = engine.tick_once().await;
+        assert_eq!(state.links.len(), 1);
+        assert_eq!(state.links[0].source, endpoint("claude-code", "c1"));
+        assert_eq!(state.links[0].target, endpoint("antigravity", "a1"));
+        assert_eq!(
+            state.links[0].direction,
+            panoptes_dash_protocol::LinkDirection::SourceToTarget
+        );
+        assert_eq!(state.groups.len(), 1);
+        assert_eq!(state.groups[0].members.len(), 2);
+
+        // Reply upgrades to Bidirectional.
+        engine
+            .conversation_service()
+            .send_to_from(
+                &endpoint("claude-code", "c1"),
+                "Schema ok",
+                Some(&endpoint("antigravity", "a1")),
+            )
+            .await
+            .unwrap();
+        let state = engine.tick_once().await;
+        assert_eq!(state.links.len(), 1);
+        assert_eq!(
+            state.links[0].direction,
+            panoptes_dash_protocol::LinkDirection::Bidirectional
+        );
+        assert_eq!(state.links[0].message_count, 2);
+
+        // Dismissing one endpoint drops the persisted link from published state.
+        engine
+            .dismiss_sender()
+            .send(endpoint("antigravity", "a1"))
+            .unwrap();
+        let state = engine.tick_once().await;
+        assert!(state.links.is_empty());
+        assert!(state.groups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn self_send_and_failed_peer_send_record_no_link() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let links_path = dir.path().join("links.json");
+        let adapter = Arc::new(FakeAdapter::new("ag").send_capable().with_sessions(vec![
+            session("ag", "s1").build(),
+            session("ag", "s2").build(),
+        ]));
+        let mut registry = AdapterRegistry::new();
+        registry.register(adapter.clone());
+        let mut engine =
+            DashboardEngine::new(registry, PollContext::default(), Duration::from_secs(60))
+                .with_link_store(Some(links_path.clone()));
+        engine.tick_once().await;
+
+        let err = engine
+            .conversation_service()
+            .send_to_from(&endpoint("ag", "s1"), "hi", Some(&endpoint("ag", "s1")))
+            .await
+            .unwrap_err();
+        assert_eq!(err, SendError::SelfSend);
+        assert!(adapter.sent().is_empty());
+
+        let blank_err = engine
+            .conversation_service()
+            .send_to_from(&endpoint("ag", "s2"), "   ", Some(&endpoint("ag", "s1")))
+            .await
+            .unwrap_err();
+        assert!(matches!(blank_err, SendError::InvalidMessage(_)));
+
+        let too_long = "x".repeat(terminal::MAX_MESSAGE_CHARS);
+        let long_err = engine
+            .conversation_service()
+            .send_to_from(
+                &endpoint("ag", "s2"),
+                &too_long,
+                Some(&endpoint("ag", "s1")),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(long_err, SendError::InvalidMessage(_)));
+
+        *lock(&adapter.send_failure) = Some(SendFailure::NotOk("pane vanished".into()));
+        let failed = engine
+            .conversation_service()
+            .send_to_from(&endpoint("ag", "s2"), "hello", Some(&endpoint("ag", "s1")))
+            .await
+            .unwrap_err();
+        assert_eq!(failed, SendError::Delivery("pane vanished".into()));
+
+        assert!(!links_path.exists());
+        assert!(engine.tick_once().await.links.is_empty());
     }
 }

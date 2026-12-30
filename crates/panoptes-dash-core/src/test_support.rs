@@ -191,6 +191,7 @@ pub(crate) enum ResumeFailure {
 pub(crate) struct SentMessage {
     pub(crate) session: SessionSnapshot,
     pub(crate) message: String,
+    pub(crate) from: Option<SessionEndpoint>,
 }
 
 /// Configurable in-memory adapter.
@@ -455,10 +456,12 @@ impl AgentAdapter for FakeAdapter {
         &self,
         session: &SessionSnapshot,
         message: &SanitizedMessage,
+        from: Option<&SessionEndpoint>,
     ) -> AdapterResult<SendMessageResult> {
         lock(&self.sent).push(SentMessage {
             session: session.clone(),
             message: message.as_str().into(),
+            from: from.cloned(),
         });
         match lock(&self.send_failure).clone() {
             Some(SendFailure::Typed(err)) => Err(err.into()),

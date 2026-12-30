@@ -177,6 +177,8 @@ pub fn clean_title_text(raw: &str) -> Option<String> {
 /// ```
 pub fn clean_prompt_title(raw: &str) -> Option<String> {
     let human = strip_worker_registration(raw)?;
+    let human_owned = crate::peer::parse_peer_message(human).map(|env| env.body);
+    let human = human_owned.as_deref().unwrap_or(human);
     let cleaned = normalize_whitespace(human);
     if cleaned.is_empty()
         || cleaned.starts_with('/')
@@ -462,6 +464,14 @@ mod tests {
         Some("Ask clarifying questions before planning")
     )]
     #[case::filler_only_is_kept("Please", Some("Please"))]
+    #[case::strips_panoptes_peer_envelope(
+        "[Panoptes Peer from claude-code/cp-1] Audit OAuth token refresh",
+        Some("Audit OAuth token refresh")
+    )]
+    #[case::strips_multiline_panoptes_peer_envelope(
+        "[Panoptes Peer from antigravity/s-1]\nFix database migration lock",
+        Some("Fix database migration lock")
+    )]
     fn prompt_titles_are_capped_at_five_words(#[case] raw: &str, #[case] expected: Option<&str>) {
         assert_eq!(clean_prompt_title(raw).as_deref(), expected);
     }

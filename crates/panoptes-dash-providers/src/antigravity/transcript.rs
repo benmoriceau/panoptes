@@ -1,18 +1,18 @@
-//! Incremental metadata, waiting-state, usage, and peer-link extraction from
+//! Incremental metadata, waiting-state, usage, and panoptes-protocol peer link extraction from
 //! `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`.
 
-use super::peers::OutgoingPeerEvent;
 use super::summary_db::parse_timestamp_ms;
 use super::usage::UsageTracker;
+use crate::panoptes_peers::{BodyHash, PanoptesInbound, PanoptesOutbound};
 use panoptes_dash_core::provider_support::jsonl::LineSink;
-use panoptes_dash_core::provider_support::text::{normalize_whitespace, truncate_chars};
+use panoptes_dash_protocol::peer::{
+    parse_panoptes_send_command, parse_peer_message, peer_message_summary,
+};
 use panoptes_dash_protocol::question::{extract_pending_question, normalize_question_text};
 use panoptes_dash_protocol::title::{clean_prompt_title, contains_worker_registration};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
-
-const PEER_SUMMARY_CHARS: usize = 120;
 
 /// One tool call inside a `PLANNER_RESPONSE` step.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -120,7 +120,8 @@ pub(super) struct TranscriptMetadata {
     /// Extracted pending question text, from either a question tool or a plain-text reply.
     pub pending_question: Option<String>,
     pub pending_tool_results: usize,
-    peer_events: StepEntries<OutgoingPeerEvent>,
+    outbound_peers: StepEntries<PanoptesOutbound>,
+    inbound_peers: StepEntries<PanoptesInbound>,
     pub usage: UsageTracker,
     latest_step_index: Option<u64>,
 }
@@ -138,9 +139,14 @@ impl LineSink for TranscriptMetadata {
 }
 
 impl TranscriptMetadata {
-    /// Every outgoing `send_message` call, once per step even when a step was rewritten.
-    pub fn peer_events(&self) -> Vec<OutgoingPeerEvent> {
-        self.peer_events.to_vec()
+    /// Every outbound `panoptes send` call, once per step even when a step was rewritten.
+    pub fn outbound_peers(&self) -> Vec<PanoptesOutbound> {
+        self.outbound_peers.to_vec()
+    }
+
+    /// Every inbound `[Panoptes Peer from ...]` delivery, once per step.
+    pub fn inbound_peers(&self) -> Vec<PanoptesInbound> {
+        self.inbound_peers.to_vec()
     }
 
     /// The highest `step_index` observed in this transcript, if any.
@@ -226,23 +232,42 @@ impl TranscriptMetadata {
         }
 
         let fallback_ts = ts_ms.or(self.updated_at_ms).unwrap_or(0);
-        let peer_events = step
-            .tool_calls
-            .iter()
-            .filter(|tc| tc.name == "send_message")
-            .filter_map(|tc| {
-                let target = arg_str(&tc.args, "Recipient")?;
-                let summary = arg_str(&tc.args, "Message")
-                    .map(|msg| truncate_chars(&normalize_whitespace(&msg), PEER_SUMMARY_CHARS))
-                    .unwrap_or_default();
-                Some(OutgoingPeerEvent {
-                    target_session_id: target,
-                    summary,
-                    timestamp_ms: fallback_ts,
-                })
-            })
-            .collect();
-        self.peer_events.set(step.step_index, peer_events);
+        if step_type == "USER_INPUT" {
+            let inbound = step
+                .content
+                .as_deref()
+                .map(extract_user_request)
+                .and_then(|extracted| parse_peer_message(&extracted))
+                .map(|envelope| PanoptesInbound {
+                    from: envelope.from,
+                    summary: peer_message_summary(&envelope.body),
+                    body_hash: BodyHash::of(&envelope.body),
+                    ts_ms: fallback_ts,
+                });
+            self.inbound_peers
+                .set(step.step_index, inbound.into_iter().collect());
+        } else {
+            let is_failed = matches!(step_status.as_str(), "ERROR" | "CANCELED" | "INVALID");
+            let outbound = if is_failed || step_type != "PLANNER_RESPONSE" {
+                Vec::new()
+            } else {
+                step.tool_calls
+                    .iter()
+                    .filter(|tc| tc.name == "run_command")
+                    .filter_map(|tc| {
+                        let cmd = arg_str(&tc.args, "CommandLine")?;
+                        let call = parse_panoptes_send_command(&cmd)?;
+                        Some(PanoptesOutbound {
+                            target_query: call.target,
+                            summary: peer_message_summary(&call.message),
+                            body_hash: BodyHash::of(&call.message),
+                            ts_ms: fallback_ts,
+                        })
+                    })
+                    .collect()
+            };
+            self.outbound_peers.set(step.step_index, outbound);
+        }
 
         self.usage.record_step(&step);
     }
@@ -442,20 +467,38 @@ mod tests {
             json!({
                 "step_index": 3,
                 "type": "PLANNER_RESPONSE",
+                "status": "DONE",
                 "tool_calls": [{
-                    "name": "send_message",
-                    "args": { "Recipient": "\"peer-1\"", "Message": format!("\"{message}\"") }
+                    "name": "run_command",
+                    "args": { "CommandLine": format!("\"panoptes send --from s1 peer-1 \\\"{message}\\\"\"") }
                 }]
             })
         };
         let mut meta = TranscriptMetadata::default();
-        for step in [send("Ping"), send("Ping, edited")] {
+        for step in [send("Ping"), send("Ping edited")] {
             meta.apply_step(TranscriptStep::parse(&step.to_string()).unwrap());
         }
 
-        let events = meta.peer_events();
+        let events = meta.outbound_peers();
         assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(events[0].summary, "Ping, edited");
+        assert_eq!(events[0].summary.as_deref(), Some("Ping edited"));
+    }
+
+    #[test]
+    fn ignores_native_antigravity_send_message_tool() {
+        let step = json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{
+                "name": "send_message",
+                "args": { "Recipient": "\"peer-1\"", "Message": "\"Native ping\"" }
+            }]
+        });
+        let mut meta = TranscriptMetadata::default();
+        meta.apply_step(TranscriptStep::parse(&step.to_string()).unwrap());
+        assert!(meta.outbound_peers().is_empty());
+        assert!(meta.inbound_peers().is_empty());
     }
 
     #[test]

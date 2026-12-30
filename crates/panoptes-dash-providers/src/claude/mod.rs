@@ -4,8 +4,8 @@
 //! - `sessions/<pid>.json`: one file per running process (`discovery`);
 //! - `projects/<project>/<session>.jsonl`: append-only transcripts, read incrementally
 //!   (`panoptes_dash_core::provider_support::jsonl`, `line`) into session metadata
-//!   (`transcript`), the detail-view conversation (`conversation`), peer messaging links
-//!   (`peers`) and usage (`usage`, `pricing`, `model_catalog`), then turned into snapshots
+//!   (`transcript`), the detail-view conversation (`conversation`), panoptes-protocol peer
+//!   links (`peers`) and usage (`usage`, `pricing`, `model_catalog`), then turned into snapshots
 //!   (`snapshot`);
 //! - keystroke delivery re-verifies its target from disk first (`send`), including that the
 //!   PID was not reused since the pid file was written (`process_start`);
@@ -42,8 +42,8 @@ use panoptes_dash_core::provider_support::run_blocking;
 use panoptes_dash_core::terminal::SanitizedMessage;
 use panoptes_dash_protocol::{
     ModelOption, PROTOCOL_VERSION, ProviderManifest, ProviderQuota, RestartSessionResult,
-    ResumeSessionResult, SendMessageResult, SessionConversation, SessionLink, SessionSnapshot,
-    SetModelResult, StartSessionParams, StartSessionResult,
+    ResumeSessionResult, SendMessageResult, SessionConversation, SessionEndpoint, SessionLink,
+    SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
 };
 use state::{ClaudeEnv, ClaudeState};
 use std::path::PathBuf;
@@ -147,6 +147,7 @@ impl AgentAdapter for ClaudeAdapter {
         &self,
         session: &SessionSnapshot,
         message: &SanitizedMessage,
+        _from: Option<&SessionEndpoint>,
     ) -> AdapterResult<SendMessageResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();

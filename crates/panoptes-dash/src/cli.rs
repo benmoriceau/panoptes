@@ -164,6 +164,10 @@ pub struct SendArgs {
     #[arg(required = true, num_args = 1..)]
     pub message: Vec<String>,
 
+    /// Sender session ID or unique prefix (defaults to PANOPTES_SESSION_ID; recorded as a panoptes peer link)
+    #[arg(long, value_name = "SESSION_ID")]
+    pub from: Option<String>,
+
     /// Output SendMessageResult as JSON
     #[arg(long)]
     pub json: bool,
@@ -464,7 +468,26 @@ mod tests {
         Command::Send(SendArgs {
             session_id: "abc123".into(),
             message: vec!["Add".into(), "more".into(), "tests".into()],
+            from: None,
             json: true,
+        })
+    )]
+    #[case::send_with_from(
+        &["send", "--from", "sender-1", "abc123", "Check", "CI"],
+        Command::Send(SendArgs {
+            session_id: "abc123".into(),
+            message: vec!["Check".into(), "CI".into()],
+            from: Some("sender-1".into()),
+            json: false,
+        })
+    )]
+    #[case::send_with_from_equals(
+        &["send", "--from=sender-1", "abc123", "Ping"],
+        Command::Send(SendArgs {
+            session_id: "abc123".into(),
+            message: vec!["Ping".into()],
+            from: Some("sender-1".into()),
+            json: false,
         })
     )]
     #[case::start(

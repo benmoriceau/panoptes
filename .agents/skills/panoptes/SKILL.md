@@ -56,15 +56,25 @@ Use the full `session_id` or a unique prefix (from `list`):
 "$BIN" show <session-id-or-prefix> --json
 ```
 
-### Send a Message / Follow-Up Instruction to a Live Session
+### Send a Message / Peer Communication (Mandatory Panoptes Protocol)
+
+**ALL** cross-session communication — Coordinator ↔ Worker and Worker ↔ Worker, including cross-agent messages (Claude Code ↔ Antigravity ↔ plugins) — **MUST** go exclusively through `panoptes send`:
 
 ```bash
-# CLI (uses full session_id or unique prefix; refuses closed or waiting-for-input sessions)
-"$BIN" send <session-id-or-prefix> "Add unit tests for edge cases"
-"$BIN" send <session-id-or-prefix> "Continue" --json
+# Preferred: identify the sending session with --from (or PANOPTES_SESSION_ID)
+"$BIN" send --from <your-session-id> <target-session-id-or-prefix> "Add unit tests for edge cases"
+"$BIN" send --from <your-session-id> <target-session-id-or-prefix> "Continue" --json
+
+# Manual / human instruction with no sender session
+"$BIN" send <session-id-or-prefix> "Continue"
 ```
 
-`send` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout, even with `--json`) when the message was not delivered, including when the provider reports `"ok": false`.
+- **NEVER use agent-native peer messaging tools** (Claude Code `SendMessage`, `/tmp/cc-socks`, agent teams, Antigravity `send_message` or `swarm`, or any other agent-specific messaging transport). Every session-to-session connection must go through `panoptes` so it is persisted, merged across agents, and rendered visibly in the dashboard UI.
+- Direct peer-to-peer messages between workers are supported and encouraged via `panoptes send --from <your-session-id> <peer-session-id> "<message>"`; keep any group Control Plane informed of handoffs and blockers.
+- Delivered peer messages are wrapped in the canonical envelope `[Panoptes Peer from <agent_id>/<session_id>] <message>`.
+- When `--from` is omitted, `panoptes send` reads `PANOPTES_SESSION_ID` or walks ancestor PIDs to attribute session-initiated calls automatically.
+
+`send` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout, even with `--json`) when the message was not delivered (including self-sends, unknown/ambiguous `--from`, closed or waiting-for-input targets, or `"ok": false`).
 
 Messages reach only sessions discovered by their own provider (whose manifest sets `supports_send_message`), never sessions pushed by plugin notifications.
 
@@ -146,9 +156,10 @@ Inspect `session.usage` from `list --json`:
 ### Trace Multi-Session Communication (`groups` & `links`)
 
 Check `.groups[]` and `.links[]` (plus per-session `.peer_name` and `.group_id`):
+- Connections come strictly from the `panoptes` protocol (persisted cross-agent links in `<config_dir>/panoptes/links.json` plus panoptes-protocol transcript evidence — never agent-specific messaging tools).
 - Each `SessionGroup` lists connected `members` (`agent_id`, `session_id`) and their `links`.
 - Each `SessionLink` includes `source`, `target`, `direction` (`"bidirectional"` or `"source_to_target"`), `message_count`, `last_message_summary`, and `last_activity_ms`.
-- To read the actual peer messages exchanged, run `"$BIN" show <session-id>` and inspect entries with `role == "peer"` (`label`: `"to <peer>"` / `"from <peer>"`).
+- To read the actual peer messages exchanged, run `"$BIN" show <session-id>` and inspect entries with `role == "peer"` (`label`: `"to <short-id>"` / `"from <short-id>"`).
 
 For full JSON field definitions and enum values, read [references/schema.md](./references/schema.md).
 

@@ -159,3 +159,133 @@ fn plugin_error_reply_exits_with_an_error() {
                 .and(predicate::str::contains("terminal unreachable")),
         );
 }
+
+#[test]
+fn send_with_from_wraps_message_sends_from_and_persists_cross_agent_link() {
+    let (fixture, script) =
+        with_plugin(&json!({ "result": { "ok": true, "delivery": "fake pane" } }));
+
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["send", "--from", ALPHA, PLUGIN_SESSION, "Check", "schema"])
+        .assert()
+        .success();
+
+    let sends: Vec<Value> = plugin::received_requests(&script)
+        .into_iter()
+        .filter(|request| request["method"] == "agent.send_message")
+        .collect();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert_eq!(
+        sends[0]["params"],
+        json!({
+            "session_id": PLUGIN_SESSION,
+            "message": format!("[Panoptes Peer from {}/{ALPHA}] Check schema", common::plugin::FIXTURE_AGENT),
+            "from": {
+                "agent_id": common::plugin::FIXTURE_AGENT,
+                "session_id": ALPHA
+            }
+        })
+    );
+
+    let state = common::json_stdout(
+        fixture
+            .cmd()
+            .arg("--plugin")
+            .arg(&script)
+            .args(["list", "--json"]),
+    );
+    let links = state["links"].as_array().unwrap();
+    assert_eq!(links.len(), 1, "{state}");
+    assert_eq!(links[0]["source"]["session_id"], ALPHA);
+    assert_eq!(links[0]["target"]["session_id"], PLUGIN_SESSION);
+    assert_eq!(links[0]["message_count"], 1);
+    assert_eq!(state["groups"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn panoptes_session_id_env_var_records_peer_link() {
+    let (fixture, script) =
+        with_plugin(&json!({ "result": { "ok": true, "delivery": "fake pane" } }));
+
+    fixture
+        .cmd()
+        .env("PANOPTES_SESSION_ID", ALPHA)
+        .arg("--plugin")
+        .arg(&script)
+        .args(["send", PLUGIN_SESSION, "Ping", "via", "env"])
+        .assert()
+        .success();
+
+    let state = common::json_stdout(
+        fixture
+            .cmd()
+            .arg("--plugin")
+            .arg(&script)
+            .args(["list", "--json"]),
+    );
+    assert_eq!(state["links"].as_array().unwrap().len(), 1, "{state}");
+    assert_eq!(state["links"][0]["source"]["session_id"], ALPHA);
+}
+
+#[test]
+fn send_with_from_rejects_self_unknown_ambiguous_and_failed_delivery_without_link() {
+    let (fixture, script) =
+        with_plugin(&json!({ "result": { "ok": false, "delivery": "pane gone" } }));
+
+    // Self-send
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["send", "--from", PLUGIN_SESSION, PLUGIN_SESSION, "hi"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "cannot send a peer message to the same session",
+        ));
+
+    // Unknown --from
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["send", "--from", "zzzz", PLUGIN_SESSION, "hi"])
+        .assert()
+        .code(1)
+        .stderr("Error: no session found matching `zzzz`\n");
+
+    // Ambiguous --from
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["send", "--from", "aaaa", PLUGIN_SESSION, "hi"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::starts_with(
+            "Error: ambiguous session prefix `aaaa` matches: ",
+        ));
+
+    // Failed delivery (ok: false)
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["send", "--from", ALPHA, PLUGIN_SESSION, "hi"])
+        .assert()
+        .code(1)
+        .stderr("Error: delivery failed: pane gone\n");
+
+    let state = common::json_stdout(
+        fixture
+            .cmd()
+            .arg("--plugin")
+            .arg(&script)
+            .args(["list", "--json"]),
+    );
+    assert!(state["links"].as_array().unwrap().is_empty(), "{state}");
+    assert!(state["groups"].as_array().unwrap().is_empty(), "{state}");
+}

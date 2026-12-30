@@ -404,7 +404,7 @@ async fn send_message_returns_the_plugin_result() {
     );
     let (adapter, _plugin) = spawn_plugin(plugin).await;
     let result = adapter
-        .send_message(&session("s1"), &msg("Add coverage"))
+        .send_message(&session("s1"), &msg("Add coverage"), None)
         .await
         .unwrap();
     assert_eq!(
@@ -422,13 +422,38 @@ async fn send_message_sends_the_session_id_and_sanitized_text() {
         FakePlugin::capable("fake").on(methods::SEND_MESSAGE, json!({ "result": { "ok": true } }));
     let (adapter, installed) = spawn_plugin(plugin).await;
     adapter
-        .send_message(&session("s1"), &msg("Add coverage\u{7}\r\n"))
+        .send_message(&session("s1"), &msg("Add coverage\u{7}\r\n"), None)
         .await
         .unwrap();
     let requests = received_requests(&installed.path);
     assert_eq!(
         requests[1]["params"],
         json!({ "session_id": "s1", "message": "Add coverage" })
+    );
+    assert!(requests[1]["params"].get("from").is_none());
+}
+
+#[tokio::test]
+async fn send_message_forwards_from_endpoint_on_the_wire() {
+    let plugin =
+        FakePlugin::capable("fake").on(methods::SEND_MESSAGE, json!({ "result": { "ok": true } }));
+    let (adapter, installed) = spawn_plugin(plugin).await;
+    let sender = panoptes_dash_protocol::SessionEndpoint {
+        agent_id: "claude-code".into(),
+        session_id: "cp-1".into(),
+    };
+    adapter
+        .send_message(&session("s1"), &msg("Sync schema"), Some(&sender))
+        .await
+        .unwrap();
+    let requests = received_requests(&installed.path);
+    assert_eq!(
+        requests[1]["params"],
+        json!({
+            "session_id": "s1",
+            "message": "Sync schema",
+            "from": { "agent_id": "claude-code", "session_id": "cp-1" }
+        })
     );
 }
 
@@ -444,7 +469,10 @@ async fn send_message_leaves_readiness_checks_to_the_engine() {
         status_detail: Some("permission prompt".into()),
         ..session("s1")
     };
-    adapter.send_message(&waiting, &msg("hi")).await.unwrap();
+    adapter
+        .send_message(&waiting, &msg("hi"), None)
+        .await
+        .unwrap();
     assert_eq!(
         received_methods(&installed.path),
         [methods::HANDSHAKE, methods::SEND_MESSAGE]
@@ -463,7 +491,7 @@ async fn send_message_never_calls_a_plugin_without_send_support() {
     let (adapter, installed) = spawn_plugin(plugin).await;
 
     let err = adapter
-        .send_message(&session("s1"), &msg("hi"))
+        .send_message(&session("s1"), &msg("hi"), None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -481,7 +509,7 @@ async fn send_message_never_calls_a_plugin_without_send_support() {
 async fn send_message_is_unsupported_when_the_plugin_lacks_the_method() {
     let (adapter, _plugin) = spawn_plugin(FakePlugin::capable("fake")).await;
     let err = adapter
-        .send_message(&session("s1"), &msg("hi"))
+        .send_message(&session("s1"), &msg("hi"), None)
         .await
         .unwrap_err();
     assert_eq!(
@@ -503,7 +531,7 @@ async fn send_message_failure_is_a_delivery_error() {
         .on(methods::SEND_MESSAGE, json!({ "result": { "ok": true } }));
     let (adapter, _plugin) = spawn_plugin(plugin).await;
     let err = adapter
-        .send_message(&session("busy"), &msg("hi"))
+        .send_message(&session("busy"), &msg("hi"), None)
         .await
         .unwrap_err();
     assert!(
@@ -519,7 +547,7 @@ async fn send_message_with_an_invalid_result_is_a_delivery_error() {
     );
     let (adapter, _plugin) = spawn_plugin(plugin).await;
     let err = adapter
-        .send_message(&session("s1"), &msg("hi"))
+        .send_message(&session("s1"), &msg("hi"), None)
         .await
         .unwrap_err();
     assert!(matches!(send_error(&err), SendError::Delivery(_)));

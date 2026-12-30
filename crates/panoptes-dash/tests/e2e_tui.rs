@@ -15,9 +15,13 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(8);
 
 fn spawn_tui(rig: &SimRig, extra_args: &[&str]) -> PtySession {
+    let log_file = rig.fixture().home().join("panoptes-e2e.log");
     let mut cmd = rig.panoptes_std_cmd();
-    cmd.args(["--interval-ms", "100"]).args(extra_args);
-    PtySession::spawn(cmd)
+    cmd.args(["--interval-ms", "100"])
+        .arg("--log-file")
+        .arg(&log_file)
+        .args(extra_args);
+    PtySession::spawn(cmd).with_log_file(log_file)
 }
 
 /// Ensures the Claude Code session tile is selected (rather than the trailing `+ New Session`
@@ -502,6 +506,62 @@ fn tui_app_only_mode_toggles_and_shows_only_sessions_started_through_app() {
             && screen.contains("1: All (1)")
             && screen.contains("Created inside TUI")
             && !screen.contains("External pre-existing tile")
+    });
+
+    tui.quit_and_wait();
+}
+
+#[test]
+fn tui_displays_live_panoptes_peer_connection_cluster() {
+    let mut rig = SimRig::new();
+    let claude = rig.spawn_claude(SimClaudeOpts {
+        session_id: Some("e2e20011-0000-4000-8000-000000000011"),
+        prompt: Some("Cluster sender tile"),
+        peer_name: Some("cc-coord"),
+        ..Default::default()
+    });
+    let claude_id = claude.session_id().to_string();
+    let plugin = sim_plugin::install(
+        &rig.fixture().home().join("sim-plugin/agent.sh"),
+        &rig.fixture().home().join("sim-plugin/state"),
+    );
+    let plugin_str = plugin.to_str().unwrap();
+
+    let mut tui = spawn_tui(&rig, &["--plugin", plugin_str]);
+    tui.wait_for_predicate("both providers and 3 sessions loaded", WAIT, |screen| {
+        screen.contains("Total: 3")
+            && screen.contains("Claude Code")
+            && screen.contains("Sim Plugin")
+    });
+
+    // Send a cross-agent message via the panoptes protocol while the TUI is running.
+    rig.panoptes_cmd()
+        .args([
+            "--plugin",
+            plugin_str,
+            "send",
+            "--from",
+            &claude_id,
+            sim_plugin::SIM_PLUGIN_LIVE,
+            "Sync API contract",
+        ])
+        .assert()
+        .success();
+
+    // TUI reloads persisted links.json and renders the connected cluster live.
+    tui.wait_for_text("1 linked grp", WAIT);
+    for _ in 0..3 {
+        tui.send_key(Key::Up);
+    }
+    tui.wait_for_predicate("live cluster frame header and node #1", WAIT, |screen| {
+        screen.contains("Linked Group #1")
+            && screen.contains("2 sessions")
+            && screen.contains("1 msgs")
+            && screen.contains("#1")
+    });
+    tui.send_key(Key::Down);
+    tui.wait_for_predicate("live cluster node #2 and wire label", WAIT, |screen| {
+        screen.contains("#2") && screen.contains("1m")
     });
 
     tui.quit_and_wait();

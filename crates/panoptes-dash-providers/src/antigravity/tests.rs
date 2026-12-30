@@ -571,7 +571,7 @@ fn control_plane_session_keeps_its_own_title_in_antigravity() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn poll_links_emits_subagent_and_peer_send_message_links() {
+async fn poll_links_emits_only_panoptes_protocol_links_and_ignores_native_mechanisms() {
     let home = AntigravityHome::new();
     let _p_lock = home.hold_lock("antigravity", "parent-1");
     let _c_lock = home.hold_lock("antigravity", "child-1");
@@ -596,15 +596,29 @@ async fn poll_links_emits_subagent_and_peer_send_message_links() {
     home.write_transcript(
         "antigravity",
         "parent-1",
-        &[json!({
-            "step_index": 0,
-            "type": "PLANNER_RESPONSE",
-            "created_at": "2026-12-10T06:29:10Z",
-            "tool_calls": [{
-                "name": "send_message",
-                "args": { "Recipient": "\"peer-2\"", "Message": "\"Run integration suite\"" }
-            }]
-        })],
+        &[
+            json!({
+                "step_index": 0,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {
+                        "name": "send_message",
+                        "args": { "Recipient": "\"child-1\"", "Message": "\"Ignored native\"" }
+                    },
+                    {
+                        "name": "run_command",
+                        "args": { "CommandLine": "\"panoptes send --from parent-1 peer-2 \\\"Run integration suite\\\"\"" }
+                    }
+                ]
+            }),
+            json!({
+                "step_index": 1,
+                "type": "USER_INPUT",
+                "created_at": "2026-12-10T06:29:20Z",
+                "content": "<USER_REQUEST>[Panoptes Peer from claude-code/cc-99] Cross-agent ping</USER_REQUEST>"
+            }),
+        ],
     );
 
     let runner = FakeRunner::new()
@@ -621,18 +635,21 @@ async fn poll_links_emits_subagent_and_peer_send_message_links() {
 
     let (adapter, _) = home.recording_adapter(runner);
     let sessions = adapter.poll_sessions(&RECENT).await.unwrap();
+    let parent = find(&sessions, "parent-1");
+    assert_eq!(
+        parent.metadata.get("subagent_count"),
+        Some(&json!(1)),
+        "subagent metadata stays intact"
+    );
     let child = find(&sessions, "child-1");
     assert_eq!(child.peer_name.as_deref(), Some("browser"));
 
     let links = adapter.poll_links(&RECENT, &sessions).await.unwrap();
-    assert_eq!(links.len(), 2);
-
-    let sub_link = links
-        .iter()
-        .find(|l| l.target.session_id == "child-1")
-        .unwrap();
-    assert_eq!(sub_link.source.session_id, "parent-1");
-    assert_eq!(sub_link.direction, LinkDirection::Bidirectional);
+    assert_eq!(links.len(), 2, "{links:#?}");
+    assert!(
+        !links.iter().any(|l| l.target.session_id == "child-1"),
+        "parent_conversation_id and native send_message must not create links: {links:#?}"
+    );
 
     let msg_link = links
         .iter()
@@ -643,6 +660,17 @@ async fn poll_links_emits_subagent_and_peer_send_message_links() {
     assert_eq!(
         msg_link.last_message_summary.as_deref(),
         Some("Run integration suite")
+    );
+
+    let cross_link = links
+        .iter()
+        .find(|l| l.source.agent_id == "claude-code")
+        .unwrap();
+    assert_eq!(cross_link.source.session_id, "cc-99");
+    assert_eq!(cross_link.target.session_id, "parent-1");
+    assert_eq!(
+        cross_link.last_message_summary.as_deref(),
+        Some("Cross-agent ping")
     );
 }
 
@@ -673,7 +701,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
         );
     let (adapter, recorder) = home.recording_adapter(ok_runner);
     let result = adapter
-        .send_message(&session_snapshot("cli-1", Some(pid)), &msg)
+        .send_message(&session_snapshot("cli-1", Some(pid)), &msg, None)
         .await
         .unwrap();
     assert!(result.ok);
@@ -686,12 +714,12 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     let mut foreign = session_snapshot("cli-1", Some(pid));
     foreign.agent_id = "other".into();
     assert!(matches!(
-        adapter.send_message(&foreign, &msg).await,
+        adapter.send_message(&foreign, &msg, None).await,
         Err(AdapterError::Send(SendError::NotFound))
     ));
     assert!(matches!(
         adapter
-            .send_message(&session_snapshot("../escape", Some(pid)), &msg)
+            .send_message(&session_snapshot("../escape", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::NotFound))
     ));
@@ -699,7 +727,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     // 3. No PID -> Closed.
     assert!(matches!(
         adapter
-            .send_message(&session_snapshot("cli-1", None), &msg)
+            .send_message(&session_snapshot("cli-1", None), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::Closed))
     ));
@@ -707,7 +735,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     // 4. Dead PID -> Closed.
     assert!(matches!(
         adapter
-            .send_message(&session_snapshot("cli-1", Some(DEAD_PID)), &msg)
+            .send_message(&session_snapshot("cli-1", Some(DEAD_PID)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::Closed))
     ));
@@ -715,14 +743,14 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     // 5. Missing / unlocked presence lock -> Closed.
     assert!(matches!(
         adapter
-            .send_message(&session_snapshot("missing-lock", Some(pid)), &msg)
+            .send_message(&session_snapshot("missing-lock", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::Closed))
     ));
     home.write_lock_file("antigravity", "unlocked-1");
     assert!(matches!(
         adapter
-            .send_message(&session_snapshot("unlocked-1", Some(pid)), &msg)
+            .send_message(&session_snapshot("unlocked-1", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::Closed))
     ));
@@ -733,7 +761,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     let (mismatch_adapter, _) = home.recording_adapter(mismatch_runner);
     assert!(matches!(
         mismatch_adapter
-            .send_message(&session_snapshot("cli-1", Some(pid)), &msg)
+            .send_message(&session_snapshot("cli-1", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::NotFound))
     ));
@@ -745,7 +773,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     let (reused_adapter, _) = home.recording_adapter(reused_runner);
     assert!(matches!(
         reused_adapter
-            .send_message(&session_snapshot("cli-1", Some(pid)), &msg)
+            .send_message(&session_snapshot("cli-1", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::NotFound))
     ));
@@ -757,7 +785,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     let (vanished_adapter, _) = home.recording_adapter(vanished_runner);
     assert!(matches!(
         vanished_adapter
-            .send_message(&session_snapshot("cli-1", Some(pid)), &msg)
+            .send_message(&session_snapshot("cli-1", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::Closed))
     ));
@@ -769,7 +797,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     let (ps_err_adapter, _) = home.recording_adapter(ps_err_runner);
     assert!(matches!(
         ps_err_adapter
-            .send_message(&session_snapshot("cli-1", Some(pid)), &msg)
+            .send_message(&session_snapshot("cli-1", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::Delivery(_)))
     ));
@@ -778,7 +806,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     let (lsof_err_adapter, _) = home.recording_adapter(lsof_err_runner);
     assert!(matches!(
         lsof_err_adapter
-            .send_message(&session_snapshot("cli-1", Some(pid)), &msg)
+            .send_message(&session_snapshot("cli-1", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::Delivery(_)))
     ));
@@ -792,7 +820,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
         );
     let (hub_adapter, _) = home.recording_adapter(hub_runner);
     let err = hub_adapter
-        .send_message(&session_snapshot("cli-1", Some(pid)), &msg)
+        .send_message(&session_snapshot("cli-1", Some(pid)), &msg, None)
         .await
         .unwrap_err();
     assert!(
@@ -811,7 +839,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
         );
     let (helper_adapter, helper_recorder) = home.recording_adapter(helper_runner);
     let err = helper_adapter
-        .send_message(&session_snapshot("cli-1", Some(pid)), &msg)
+        .send_message(&session_snapshot("cli-1", Some(pid)), &msg, None)
         .await
         .unwrap_err();
     assert!(
@@ -828,7 +856,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     let (daemon_adapter, _) = home_hub.recording_adapter(daemon_runner);
     assert!(matches!(
         daemon_adapter
-            .send_message(&session_snapshot("ide-1", Some(pid)), &msg)
+            .send_message(&session_snapshot("ide-1", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::Delivery(_)))
     ));
@@ -850,7 +878,7 @@ async fn send_message_delivers_to_verified_cli_and_refuses_all_unsafe_targets() 
     let (wait_adapter, _) = home.recording_adapter(wait_runner);
     assert!(matches!(
         wait_adapter
-            .send_message(&session_snapshot("cli-1", Some(pid)), &msg)
+            .send_message(&session_snapshot("cli-1", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::WaitingForInput { .. }))
     ));
@@ -882,6 +910,20 @@ async fn dashboard_engine_tick_publishes_antigravity_sessions_and_links() {
             })
         )
     ]);
+    home.write_transcript(
+        "antigravity",
+        "eng-main",
+        &[json!({
+            "step_index": 0,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-10T06:29:05Z",
+            "tool_calls": [{
+                "name": "run_command",
+                "args": { "CommandLine": "\"panoptes send --from eng-main eng-sub \\\"Research subtask\\\"\"" }
+            }]
+        })],
+    );
     let runner = FakeRunner::new()
         .on_program("sqlite3", CommandOutput::ok(rows.to_string()))
         .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
@@ -1078,9 +1120,9 @@ async fn links_and_conversation_follow_the_kept_copy_of_a_session() {
         "child-1",
         &[json!({
             "step_index": 0,
-            "type": "PLANNER_RESPONSE",
+            "type": "USER_INPUT",
             "created_at": "2026-12-10T06:29:00Z",
-            "content": "Live reply"
+            "content": "<USER_REQUEST>[Panoptes Peer from antigravity/parent-1] Live reply</USER_REQUEST>"
         })],
     );
     set_mtime_ms(&live_tr, NOW_MS - 60_000);
@@ -1162,7 +1204,7 @@ async fn live_cli_session_before_its_first_step_is_idle_and_sendable() {
     assert_eq!(fresh.pid, Some(pid));
 
     let msg = sanitize_message("First prompt").unwrap();
-    adapter.send_message(fresh, &msg).await.unwrap();
+    adapter.send_message(fresh, &msg, None).await.unwrap();
     assert_eq!(
         recorder.take(),
         vec![("fresh-cli".into(), Some(pid), "First prompt".into())]
@@ -1189,7 +1231,7 @@ async fn send_refuses_a_session_whose_db_row_is_killed() {
     let msg = sanitize_message("Continue").unwrap();
     assert!(matches!(
         adapter
-            .send_message(&session_snapshot("killed-cli", Some(pid)), &msg)
+            .send_message(&session_snapshot("killed-cli", Some(pid)), &msg, None)
             .await,
         Err(AdapterError::Send(SendError::Closed))
     ));
@@ -1624,7 +1666,7 @@ async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resum
 
     // Sending to a live subagent without its own CLI lock must be refused.
     let msg = sanitize_message("ping").unwrap();
-    let send_err = adapter.send_message(child, &msg).await.unwrap_err();
+    let send_err = adapter.send_message(child, &msg, None).await.unwrap_err();
     assert!(
         matches!(send_err, AdapterError::Send(SendError::Closed)),
         "{send_err:?}"
@@ -1888,7 +1930,7 @@ async fn ask_question_lifecycle_transitions_from_waiting_to_working_to_idle_and_
 
     let msg = sanitize_message("follow up").unwrap();
     assert!(matches!(
-        adapter1.send_message(s1, &msg).await,
+        adapter1.send_message(s1, &msg, None).await,
         Err(AdapterError::Send(SendError::WaitingForInput { .. }))
     ));
 
@@ -1944,7 +1986,7 @@ async fn ask_question_lifecycle_transitions_from_waiting_to_working_to_idle_and_
     assert_eq!(s3.status, SessionStatus::Idle);
     assert_eq!(s3.status_detail, None);
 
-    let sent = adapter3.send_message(s3, &msg).await.unwrap();
+    let sent = adapter3.send_message(s3, &msg, None).await.unwrap();
     assert!(sent.ok);
     assert_eq!(delivered.take().len(), 1);
 }
@@ -2022,7 +2064,7 @@ async fn send_refuses_db_has_waiting_steps_and_exit_plan_mode_and_hub_keeps_wait
 
     let msg = sanitize_message("continue").unwrap();
     assert!(matches!(
-        adapter.send_message(cli, &msg).await,
+        adapter.send_message(cli, &msg, None).await,
         Err(AdapterError::Send(SendError::WaitingForInput { .. }))
     ));
     assert!(delivered.take().is_empty());
@@ -2053,7 +2095,7 @@ async fn send_refuses_db_has_waiting_steps_and_exit_plan_mode_and_hub_keeps_wait
         .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
     let (plan_adapter, plan_delivered) = home.recording_adapter(plan_runner);
     assert!(matches!(
-        plan_adapter.send_message(cli, &msg).await,
+        plan_adapter.send_message(cli, &msg, None).await,
         Err(AdapterError::Send(SendError::WaitingForInput { detail }))
             if detail == "plan approval"
     ));
@@ -2117,7 +2159,7 @@ async fn plain_text_question_shows_waiting_for_input_and_allows_sending_answer()
     // Unlike a blocking confirmation widget, a plain-text question at the normal prompt can be
     // answered directly via `send_message`.
     let msg = sanitize_message("Use OAuth2").unwrap();
-    let res = adapter.send_message(s, &msg).await.unwrap();
+    let res = adapter.send_message(s, &msg, None).await.unwrap();
     assert!(res.ok);
     assert_eq!(delivered.take().len(), 1);
 }

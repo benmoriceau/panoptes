@@ -248,19 +248,24 @@ impl SimRig {
 impl Drop for SimRig {
     fn drop(&mut self) {
         // 1. Kill and reap any simulated claude processes spawned directly by the test.
+        let mut reaped = std::collections::HashSet::new();
         for child in &mut self.children {
+            reaped.insert(child.id());
             let _ = child.kill();
             let _ = child.wait();
         }
-        // 2. Send SIGTERM to every PID recorded in spawned.pids (including ones launched via
-        //    fake `tmux new-window` during `start` or `resume`).
+        // 2. Send SIGTERM to every remaining PID recorded in spawned.pids (ones launched via
+        //    fake `tmux new-window` during `start` or `resume`), skipping PIDs we already reaped
+        //    so a recycled PID from a concurrent test is never signalled.
         let pids_file = self.terminal.state_dir().join("spawned.pids");
         if let Ok(contents) = fs::read_to_string(&pids_file) {
             let self_pid = std::process::id();
             for line in contents.lines() {
                 if let Ok(raw_pid) = line.trim().parse::<i32>()
                     && raw_pid > 1
-                    && u32::try_from(raw_pid).ok() != Some(self_pid)
+                    && let Ok(pid_u32) = u32::try_from(raw_pid)
+                    && pid_u32 != self_pid
+                    && !reaped.contains(&pid_u32)
                     && let Some(pid) = Pid::from_raw(raw_pid)
                 {
                     let _ = kill_process(pid, Signal::TERM);

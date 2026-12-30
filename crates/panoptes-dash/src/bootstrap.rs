@@ -10,6 +10,7 @@ use crate::cli::GlobalArgs;
 use anyhow::{Context, Result};
 use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, PollContext};
 use panoptes_dash_core::engine::{DashboardEngine, INGEST_CAPACITY};
+use panoptes_dash_core::peer_links::PeerLinkStore;
 use panoptes_dash_core::plugin_host::{
     StdioPluginAdapter, default_plugin_dir, discover_plugin_executables,
 };
@@ -45,7 +46,8 @@ impl Runtime {
         let poll_ctx = PollContext {
             recent_hours: args.recent_hours,
         };
-        let engine = DashboardEngine::new(registry, poll_ctx, args.poll_interval());
+        let engine = DashboardEngine::new(registry, poll_ctx, args.poll_interval())
+            .with_link_store(PeerLinkStore::default_path());
         let ingest = engine.ingest_sender();
         forward_notifications(plugin_rx, move |msg| {
             let ingest = ingest.clone();

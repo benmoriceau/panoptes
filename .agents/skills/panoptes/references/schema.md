@@ -102,13 +102,30 @@ Note: `errors` is omitted when empty.
 ```
 
 - `role`: `"user"`, `"assistant"`, `"tool"`, `"peer"`, or `"system"`.
-- `label`: optional badge (`"Bash"`, `"error"`, `"to <peer>"`, `"from <peer>"`, `"stderr"`).
+- `label`: optional badge (`"Bash"`, `"error"`, `"to <short-id>"`, `"from <short-id>"`, `"stderr"`). Only `panoptes`-protocol peer messages use `role: "peer"`.
 
 ## `ProviderManifest` (`list --json` → `.providers[]`)
 
 Fields: `agent_id`, `display_name`, `protocol_version`, `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session` (`false` when absent: only providers with it set can resume their closed sessions).
 
-## `SendMessageResult` (`send --json`)
+## `SendMessageParams` & `SendMessageResult` (`send --json`)
+
+Wire params for `agent.send_message`:
+
+```json
+{
+  "session_id": "target-session-id",
+  "message": "[Panoptes Peer from claude-code/sender-id] Check schema",
+  "from": {
+    "agent_id": "claude-code",
+    "session_id": "sender-id"
+  }
+}
+```
+
+- `from` (`SessionEndpoint?`, omitted when `null`): set when sent via `panoptes send --from <id>`, `PANOPTES_SESSION_ID`, or ancestor-PID auto-detection. When set, `message` is wrapped in the canonical `[Panoptes Peer from <agent_id>/<session_id>]` envelope and the confirmed delivery is persisted to `<config_dir>/panoptes/links.json`.
+
+Result:
 
 ```json
 {

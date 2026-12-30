@@ -95,6 +95,7 @@ impl Widget for DashboardScreen<'_> {
             TileGrid {
                 scene: &frame.scene,
                 sessions: &frame.visible,
+                all_sessions: &state.sessions,
                 providers: &state.providers,
                 links: &state.links,
                 groups: &app.tab_groups,
@@ -313,6 +314,50 @@ mod tests {
                 "$4.34",
                 "$5.46",
                 "$0.75",
+            ],
+        );
+    }
+
+    #[test]
+    fn cross_agent_panoptes_links_render_as_a_cluster_with_connectors() {
+        use panoptes_dash_protocol::{SessionEndpoint, SessionLink};
+
+        let mut state = sample_dashboard();
+        state.sessions[0].agent_id = "claude-code".into();
+        state.sessions[0].agent_display_name = "Claude Code".into();
+        state.sessions[1].agent_id = "antigravity".into();
+        state.sessions[1].agent_display_name = "Antigravity CLI".into();
+        let link = SessionLink {
+            source: SessionEndpoint {
+                agent_id: "claude-code".into(),
+                session_id: state.sessions[0].session_id.clone(),
+            },
+            target: SessionEndpoint {
+                agent_id: "antigravity".into(),
+                session_id: state.sessions[1].session_id.clone(),
+            },
+            direction: LinkDirection::Bidirectional,
+            message_count: 4,
+            last_message_summary: Some("Schema ready".into()),
+            last_activity_ms: FIXED_NOW_MS,
+        };
+        state.links = vec![link.clone()];
+        state.groups = vec![SessionGroup {
+            group_id: format!("cluster:claude-code/{}", state.sessions[0].session_id),
+            members: vec![link.source.clone(), link.target.clone()],
+            links: vec![link],
+            last_activity_ms: FIXED_NOW_MS,
+        }];
+        let mut app = app_with(state, TabGroupStore::new_in_memory());
+        let rendered = render_screen(&mut app, 140, 28);
+        assert_contains_all(
+            &rendered,
+            &[
+                "Linked Group #1 · 2 sessions · 4 msgs",
+                "Claude Code",
+                "Antigravity CLI",
+                "#1",
+                "#2",
             ],
         );
     }

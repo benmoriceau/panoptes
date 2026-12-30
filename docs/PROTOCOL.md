@@ -165,7 +165,16 @@ Full snapshot printed by `panoptes list --json` and shown by the TUI.
 - **`ConversationMessage`**: `{ "role": MessageRole, "content": string, "timestamp_ms"?: u64, "label"?: string }` (`timestamp_ms` and `label` omitted when `null`).
 - **`SessionConversation`**: `{ "agent_id": string, "session_id": string, "messages": ConversationMessage[] }`.
 
-### 2.8 `SendMessageResult`
+### 2.8 `SendMessageParams` and `SendMessageResult`
+
+All cross-session communication flows strictly through the `panoptes` protocol (`panoptes_dash_protocol::peer`):
+
+- **`SendMessageParams`** (wire params for `agent.send_message`):
+  - `session_id` (`string`): target session ID.
+  - `message` (`string`): sanitized text. When `from` is set, the core wraps it in the canonical envelope `[Panoptes Peer from <agent_id>/<session_id>] <message>` (newline after `]` for multiline bodies).
+  - `from` (`SessionEndpoint?`, optional, omitted when `null`): sending session endpoint. When present and delivery succeeds (`ok: true`), the core records the directed link in `<config_dir>/panoptes/links.json` so cross-agent links (e.g. Claude Code ↔ Antigravity ↔ plugins) appear live across all dashboard surfaces.
+- Agent-specific peer messaging transports (such as Claude Code `SendMessage` / `/tmp/cc-socks` / `<cross-session-message>` or Antigravity `send_message` / `parent_conversation_id`) are **not** tracked as peer links. Providers reconstruct transcript peer activity solely from `[Panoptes Peer from ...]` inbound envelopes and `panoptes send` shell commands (`panoptes_dash_protocol::peer::parse_panoptes_send_command`).
+- Self-sends (`from == target`) are refused.
 
 Returned by `agent.send_message` and printed by `panoptes send --json`:
 
@@ -343,7 +352,7 @@ All method string constants live in `panoptes_dash_protocol::methods`.
 | `agent.list_sessions` | `supports_poll` | Optional `{"recent_hours": u64}` (defaults to `0`) | `{"sessions": SessionSnapshot[]}` | Reported as poll error for that tick. |
 | `agent.list_links` | `supports_poll` | None | `{"links": SessionLink[]}` | Treated as no links (`[]`). |
 | `agent.get_conversation` | `supports_poll` | Required `{"session_id": string}` | `{"conversation": SessionConversation}` | Treated as empty transcript. |
-| `agent.send_message` | `supports_send_message` | Required `{"session_id": string, "message": string}` | `SendMessageResult` | Mapped to `SendError::Unsupported`. |
+| `agent.send_message` | `supports_send_message` | Required `{"session_id": string, "message": string, "from"?: SessionEndpoint}` | `SendMessageResult` | Mapped to `SendError::Unsupported`. |
 | `agent.start_session` | `supports_start_session` | Optional `{"cwd"?: string, "prompt"?: string}` | `StartSessionResult` | Mapped to `StartSessionError::Unsupported`. |
 | `agent.resume_session` | `supports_resume_session` | Required `{"session_id": string}` | `ResumeSessionResult` | Mapped to `ResumeSessionError::Unsupported`. |
 | `agent.shutdown` | Always called | None | `{"ok": true}` | Ignored; host still waits `250 ms` then kills process. |

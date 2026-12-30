@@ -57,9 +57,9 @@ use panoptes_dash_protocol::{
     GetConversationParams, GetConversationResult, ListLinksResult, ListModelsResult,
     ListSessionsParams, ListSessionsResult, ModelOption, PluginNotification, ProviderManifest,
     RestartSessionParams, RestartSessionResult, ResumeSessionParams, ResumeSessionResult,
-    SendMessageParams, SendMessageResult, SessionConversation, SessionLink, SessionSnapshot,
-    SetModelParams, SetModelResult, SetTitleParams, SetTitleResult, StartSessionParams,
-    StartSessionResult, methods,
+    SendMessageParams, SendMessageResult, SessionConversation, SessionEndpoint, SessionLink,
+    SessionSnapshot, SetModelParams, SetModelResult, SetTitleParams, SetTitleResult,
+    StartSessionParams, StartSessionResult, methods,
 };
 use rpc::RpcClient;
 use serde::Serialize;
@@ -317,6 +317,7 @@ impl AgentAdapter for StdioPluginAdapter {
         &self,
         session: &SessionSnapshot,
         message: &SanitizedMessage,
+        from: Option<&SessionEndpoint>,
     ) -> AdapterResult<SendMessageResult> {
         if !self.manifest.supports_send_message {
             return Err(self.unsupported());
@@ -326,6 +327,7 @@ impl AgentAdapter for StdioPluginAdapter {
             &SendMessageParams {
                 session_id: session.session_id.clone(),
                 message: message.as_str().to_string(),
+                from: from.cloned(),
             },
         )?;
         let reply = match self

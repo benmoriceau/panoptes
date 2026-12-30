@@ -351,3 +351,137 @@ fn cli_simulated_claude_subagent_tokens_and_cost_are_folded_into_parent() {
         "expected subagent_cost_usd == 1.50: {after}"
     );
 }
+
+#[test]
+fn cli_cross_session_panoptes_protocol_links_and_transcript() {
+    let mut rig = SimRig::new();
+    let claude = rig.spawn_claude(SimClaudeOpts {
+        session_id: Some("e2e11113-0000-4000-8000-000000000003"),
+        prompt: Some("Cross-agent coordinator"),
+        peer_name: Some("coord-cc"),
+        ..Default::default()
+    });
+    let claude_id = claude.session_id().to_string();
+    let plugin = sim_plugin::install(
+        &rig.fixture().home().join("sim-plugin/agent.sh"),
+        &rig.fixture().home().join("sim-plugin/state"),
+    );
+    let plugin_str = plugin.to_str().unwrap();
+
+    poll_until(
+        "both claude and plugin sessions visible",
+        Duration::from_secs(5),
+        || {
+            let state = list_sessions(&rig, &["--plugin", plugin_str]);
+            (find_session(&state, &claude_id).is_some_and(|s| s["status"] == "idle")
+                && find_session(&state, SIM_PLUGIN_LIVE).is_some())
+            .then_some(())
+        },
+    );
+
+    // 1. Claude -> Plugin via panoptes protocol.
+    let res1 = common::json_stdout(rig.panoptes_cmd().args([
+        "--plugin",
+        plugin_str,
+        "send",
+        "--from",
+        &claude_id,
+        SIM_PLUGIN_LIVE,
+        "Check",
+        "schema",
+        "--json",
+    ]));
+    assert_eq!(res1["ok"], true, "{res1}");
+
+    // 2. Plugin -> Claude reply via panoptes protocol.
+    let res2 = common::json_stdout(rig.panoptes_cmd().args([
+        "--plugin",
+        plugin_str,
+        "send",
+        "--from",
+        SIM_PLUGIN_LIVE,
+        &claude_id,
+        "Schema",
+        "verified",
+        "--json",
+    ]));
+    assert_eq!(res2["ok"], true, "{res2}");
+
+    // Simulated Claude records the received `[Panoptes Peer from ...]` envelope.
+    poll_until(
+        "peer message in claude transcript",
+        Duration::from_secs(5),
+        || {
+            let conv = common::json_stdout(
+                rig.panoptes_cmd()
+                    .args(["--plugin", plugin_str, "show", &claude_id, "--json"]),
+            );
+            conv["messages"]
+                .as_array()?
+                .iter()
+                .any(|m| {
+                    m["role"] == "peer"
+                        && m["label"].as_str().is_some_and(|l| l.starts_with("from "))
+                        && m["content"] == "Schema verified"
+                })
+                .then_some(())
+        },
+    );
+
+    // 3. `list --json` reports a single bidirectional cross-agent link & cluster.
+    let state = list_sessions(&rig, &["--plugin", plugin_str]);
+    let links = state["links"].as_array().unwrap();
+    assert_eq!(links.len(), 1, "{state}");
+    assert_eq!(links[0]["direction"], "bidirectional");
+    assert_eq!(links[0]["message_count"], 2);
+    let groups = state["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{state}");
+    assert_eq!(groups[0]["members"].as_array().unwrap().len(), 2);
+
+    let agents: Vec<&str> = [
+        links[0]["source"]["agent_id"].as_str().unwrap(),
+        links[0]["target"]["agent_id"].as_str().unwrap(),
+    ]
+    .into_iter()
+    .collect();
+    assert!(agents.contains(&"claude-code"), "{agents:?}");
+    assert!(agents.contains(&SIM_PLUGIN_AGENT), "{agents:?}");
+
+    // 4. Plain-text `panoptes list` renders the group and bidirectional peer arrow.
+    let table = String::from_utf8(
+        rig.panoptes_cmd()
+            .args(["--plugin", plugin_str, "list"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(table.contains("Communication Groups: 1"), "{table}");
+    assert!(table.contains("↔"), "{table}");
+    assert!(table.contains("(2)"), "{table}");
+
+    // 5. Sending `--from` to a waiting-for-input session is refused and does not increment count.
+    claude.set_status("waiting:Approve deployment");
+    poll_until("claude waiting for input", Duration::from_secs(5), || {
+        let state = list_sessions(&rig, &["--plugin", plugin_str]);
+        find_session(&state, &claude_id)
+            .is_some_and(|s| s["status"] == "waiting for input")
+            .then_some(())
+    });
+    rig.panoptes_cmd()
+        .args([
+            "--plugin",
+            plugin_str,
+            "send",
+            "--from",
+            SIM_PLUGIN_LIVE,
+            &claude_id,
+            "Should be refused",
+        ])
+        .assert()
+        .code(1);
+    let after_refusal = list_sessions(&rig, &["--plugin", plugin_str]);
+    assert_eq!(after_refusal["links"][0]["message_count"], 2);
+}

@@ -85,10 +85,7 @@ impl LiveSession<'_> {
             pid: self.alive.then_some(rec.pid),
             started_at_ms: rec.started_at.or_else(|| tr.and_then(|t| t.started_at_ms)),
             updated_at_ms,
-            peer_name: rec
-                .name
-                .clone()
-                .or_else(|| tr.and_then(|t| t.peers.inferred_peer_name.clone())),
+            peer_name: rec.name.clone(),
             group_id: None,
             usage,
             metadata,
@@ -132,7 +129,7 @@ impl ClosedSession<'_> {
             pid: None,
             started_at_ms: tr.started_at_ms,
             updated_at_ms,
-            peer_name: tr.peers.inferred_peer_name.clone().or(self.known_peer_name),
+            peer_name: self.known_peer_name,
             group_id: None,
             usage,
             metadata,

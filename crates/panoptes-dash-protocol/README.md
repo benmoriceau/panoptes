@@ -232,8 +232,8 @@ pub trait AgentAdapter: Send + Sync {
         -> AdapterResult<Vec<SessionLink>>;                                 // default: none
     async fn get_conversation(&self, session_id: &str)
         -> AdapterResult<SessionConversation>;                              // default: empty
-    async fn send_message(&self, session: &SessionSnapshot, message: &SanitizedMessage)
-        -> AdapterResult<SendMessageResult>;                                // default: unsupported
+    async fn send_message(&self, session: &SessionSnapshot, message: &SanitizedMessage,
+        from: Option<&SessionEndpoint>) -> AdapterResult<SendMessageResult>; // default: unsupported
     async fn start_session(&self, params: &StartSessionParams)
         -> AdapterResult<StartSessionResult>;                               // default: unsupported
     async fn resume_session(&self, session: &SessionSnapshot)
@@ -296,7 +296,7 @@ impl AgentAdapter for ClaudeAdapter {
 | `poll_sessions`: **closed sessions** | Transcripts modified within `recent_hours` that no live process owns | Conversations with content, updated within `recent_hours`, not archived |
 | `poll_sessions`: **title** | Resolved via `panoptes_dash_protocol::title::resolve_session_title`: explicit user/`/rename` title, then AI title / summary / prompts (or first human prompt for `[Group Control Plane]` worker sessions), folder name, `"Untitled session"` | Resolved via `panoptes_dash_protocol::title::resolve_session_title`: annotation/summary-DB title, then prompts (or first human prompt for `[Group Control Plane]` worker sessions), folder name, `"Untitled session"` |
 | `poll_sessions`: **usage** | Per-turn `usage` (deduplicated by message id) fused with Claude Code's `cost-state` checkpoints. Context limit from the model catalog. `cost_usd` from list prices (`pricing.rs`) | Tokens and context window from the transcript. No cost estimate (`cost_usd: None`) |
-| `poll_links` | Matches a `SendMessage` tool call in the sender's transcript with the `<cross-session-message>` delivery in the receiver's, by a hash of the message body | `send_message` tool calls in transcripts, plus parent → subagent relationships |
+| `poll_links` | Reconstructs peer links exclusively from panoptes-protocol transcript evidence (`panoptes send` shell commands and `[Panoptes Peer from ...]` inbound envelopes) via shared `panoptes_peers.rs`, merged by `DashboardEngine` with persisted `links.json` (agent-native transports such as `SendMessage`/`/tmp/cc-socks`/`<cross-session-message>` are ignored) | Same shared `panoptes_peers.rs` panoptes-protocol transcript tracking, merged with persisted `links.json` (agent-native `send_message` and `parent_conversation_id` are ignored) |
 | `get_conversation` | Folds the JSONL transcript into `user`/`assistant`/`tool`/`peer`/`system` messages | Same, from the Antigravity step log |
 | `send_message` | Re-reads the pid file and refuses a closed session, a session waiting on a prompt, or a reused PID (process start time later than the pid file). Then types into the terminal | CLI (`agy`) sessions only, never the IDE. Re-checks the presence lock, the `lsof` owner PID, the `ps` command line and the disk state. Then types into the terminal |
 | `start_session` | `claude [<prompt>]` in a new terminal tab (a prompt starting with `-` goes after `--`) | `agy [--prompt-interactive <prompt>]` in a new terminal tab |

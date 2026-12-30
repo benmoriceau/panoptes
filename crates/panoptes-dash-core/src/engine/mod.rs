@@ -27,12 +27,14 @@ pub use conversation::ConversationService;
 use crate::adapter::{AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, PollContext};
 use crate::clock::now_ms;
 use crate::error::error_chain;
+use crate::peer_links::{FileStamp, reload_if_changed};
 use conversation::PushedConversations;
 use panoptes_dash_protocol::{
     DashboardState, PluginNotification, ProviderManifest, ProviderQuota, SessionEndpoint,
     SessionLink, SessionSnapshot, StatusCounts,
 };
 use send::SendTargets;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use store::{PolledAgent, SessionStore};
@@ -67,6 +69,9 @@ pub struct DashboardEngine {
     quotas: Vec<ProviderQuota>,
     quotas_updated_at_ms: Option<u64>,
     last_errors: Vec<String>,
+    link_store_path: Option<PathBuf>,
+    persisted_links: Vec<SessionLink>,
+    link_store_stamp: Option<FileStamp>,
 }
 
 impl DashboardEngine {
@@ -104,7 +109,17 @@ impl DashboardEngine {
             quotas: Vec::new(),
             quotas_updated_at_ms: None,
             last_errors: Vec::new(),
+            link_store_path: None,
+            persisted_links: Vec::new(),
+            link_store_stamp: None,
         }
+    }
+
+    /// Configures a persisted [`PeerLinkStore`](crate::peer_links::PeerLinkStore) file that
+    /// records confirmed panoptes peer sends and merges cross-agent links on every poll.
+    pub fn with_link_store(mut self, path: Option<PathBuf>) -> Self {
+        self.link_store_path = path;
+        self
     }
 
     /// A handle for reading transcripts and sending messages; stays valid after the engine
@@ -114,6 +129,7 @@ impl DashboardEngine {
             self.registry.clone(),
             self.pushed_conversations.clone(),
             self.targets_tx.subscribe(),
+            self.link_store_path.clone(),
         )
     }
 
@@ -141,8 +157,27 @@ impl DashboardEngine {
         self.drain_queues();
         let (polls, mut errors) = self.poll_while_ingesting().await;
         errors.extend(self.store.apply_polls(polls, now_ms()));
+        self.refresh_persisted_links().await;
         self.last_errors = errors;
         self.publish()
+    }
+
+    async fn refresh_persisted_links(&mut self) {
+        let Some(path) = self.link_store_path.clone() else {
+            return;
+        };
+        let mut stamp = self.link_store_stamp;
+        let reloaded = tokio::task::spawn_blocking(move || {
+            let links = reload_if_changed(&path, &mut stamp);
+            (stamp, links)
+        })
+        .await;
+        if let Ok((new_stamp, links)) = reloaded {
+            self.link_store_stamp = new_stamp;
+            if let Some(links) = links {
+                self.persisted_links = links;
+            }
+        }
     }
 
     /// Polls every adapter, applying the notifications that arrive meanwhile.
@@ -253,7 +288,12 @@ impl DashboardEngine {
 
     fn build_state(&self, now: u64) -> DashboardState {
         let mut sessions = self.store.sessions().clone();
-        let links = links::merge_valid_links(self.store.raw_links(), &sessions);
+        let links = links::merge_valid_links(
+            self.store
+                .raw_links()
+                .chain(self.persisted_links.iter().cloned()),
+            &sessions,
+        );
         let arrival_seq = self.store.arrival_seq();
         let groups = clustering::build_clusters(&mut sessions, &links, arrival_seq);
         let sessions = clustering::order_sessions(sessions, &groups, arrival_seq);

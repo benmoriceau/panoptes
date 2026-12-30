@@ -40,6 +40,9 @@ pub enum SendError {
     /// The message is empty, or too long, after sanitizing.
     #[error("invalid message: {0}")]
     InvalidMessage(String),
+    /// A peer message tried to address the same session that sent it.
+    #[error("cannot send a peer message to the same session")]
+    SelfSend,
     /// The session's provider cannot deliver messages to it.
     #[error("provider '{agent_id}' does not support sending messages")]
     Unsupported {
@@ -223,6 +226,7 @@ impl From<SendError> for SetModelError {
             SendError::WaitingForInput { detail } => Self::WaitingForInput { detail },
             SendError::InvalidMessage(reason) => Self::InvalidModel(reason),
             SendError::Unsupported { agent_id } => Self::Unsupported { agent_id },
+            SendError::SelfSend => Self::Failed(err.to_string()),
             SendError::Delivery(reason) => Self::Failed(reason),
         }
     }

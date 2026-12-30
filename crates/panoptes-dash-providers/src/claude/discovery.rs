@@ -40,8 +40,6 @@ pub(super) struct PidSessionRecord {
     #[serde(default)]
     pub status_updated_at: Option<u64>,
     #[serde(default)]
-    pub messaging_socket_path: Option<String>,
-    #[serde(default)]
     pub spare: Option<bool>,
 }
 

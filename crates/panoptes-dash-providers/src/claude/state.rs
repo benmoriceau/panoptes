@@ -9,7 +9,7 @@ use super::discovery::{
     read_pid_records_cached, transcript_session_id,
 };
 use super::model_catalog::ModelCatalog;
-use super::peers::{KnownPeerAliases, PeerSession, compute_links};
+use super::peers::{PeerSession, compute_links};
 use super::process_start::process_start_ms;
 use super::resume::{resume_args, verify_resume_target};
 use super::send::verify_send_target;
@@ -85,8 +85,8 @@ pub(super) struct ClaudeCache {
     conversations: HashMap<PathBuf, IncrementalFile<ConversationState>>,
     /// Transcript path per session id.
     session_paths: HashMap<String, PathBuf>,
-    /// Peer identities per session id, kept after the session's pid file is deleted.
-    peer_aliases: HashMap<String, KnownPeerAliases>,
+    /// Peer names remembered from pid files, kept after exit for closed sessions.
+    known_peer_names: HashMap<String, String>,
     /// Last good pid record per pid file path, reused across transient malformed writes.
     pid_records: HashMap<PathBuf, PidSessionRecord>,
     /// Loaded on first poll.
@@ -148,7 +148,7 @@ impl ClaudeState {
         let ClaudeCache {
             transcripts,
             session_paths,
-            peer_aliases,
+            known_peer_names,
             pid_records,
             catalog,
             ..
@@ -166,7 +166,7 @@ impl ClaudeState {
             projects_dir: &projects_dir,
             transcripts,
             session_paths,
-            peer_aliases,
+            known_peer_names,
             catalog: catalog.get_or_insert_with(|| ModelCatalog::load(&self.claude_dir)),
             now_ms,
         };
@@ -186,13 +186,12 @@ impl ClaudeState {
         Ok(found.into_snapshots())
     }
 
-    /// Detects peer-messaging links between `sessions`.
+    /// Detects panoptes-protocol peer links between `sessions`.
     pub fn poll_links(&self, sessions: &[SessionSnapshot]) -> Vec<SessionLink> {
         let mut guard = self.lock_cache();
         let ClaudeCache {
             transcripts,
             session_paths,
-            peer_aliases,
             ..
         } = &mut *guard;
         // Bring every listed session's transcript up to date, then read them all together.
@@ -207,9 +206,6 @@ impl ClaudeState {
             .iter()
             .map(|session| PeerSession {
                 session_id: &session.session_id,
-                peer_name: session.peer_name.as_deref(),
-                pid: session.pid,
-                known: peer_aliases.get(&session.session_id),
                 activity: session_paths
                     .get(&session.session_id)
                     .and_then(|path| transcripts.get(path))
@@ -446,7 +442,7 @@ struct PollPass<'a> {
     projects_dir: &'a Path,
     transcripts: &'a mut HashMap<PathBuf, IncrementalFile<TranscriptMetadata>>,
     session_paths: &'a mut HashMap<String, PathBuf>,
-    peer_aliases: &'a mut HashMap<String, KnownPeerAliases>,
+    known_peer_names: &'a mut HashMap<String, String>,
     catalog: &'a ModelCatalog,
     now_ms: u64,
 }
@@ -455,12 +451,10 @@ impl PollPass<'_> {
     /// Snapshot of a session that has a pid file.
     fn live_session(&mut self, record: &PidSessionRecord) -> SessionSnapshot {
         let alive = is_process_alive(record.pid);
-        remember_record(
-            self.peer_aliases
-                .entry(record.session_id.clone())
-                .or_default(),
-            record,
-        );
+        if let Some(name) = &record.name {
+            self.known_peer_names
+                .insert(record.session_id.clone(), name.clone());
+        }
         let path = self.transcript_path(record);
         let (sub_paths, sub_mtimes) = match path.as_deref() {
             Some(parent_path) => {
@@ -480,7 +474,7 @@ impl PollPass<'_> {
             subagents,
         }
         .snapshot(self.catalog, self.now_ms);
-        remember_peer_name(self.peer_aliases, &snapshot);
+        remember_peer_name(self.known_peer_names, &snapshot);
         snapshot
     }
 
@@ -516,10 +510,7 @@ impl PollPass<'_> {
             return None;
         }
         let subagents = build_subagent_data(self.transcripts, &sub_paths, &sub_mtimes);
-        let known_peer_name = self
-            .peer_aliases
-            .get(&session_id)
-            .and_then(|known| known.peer_name.clone());
+        let known_peer_name = self.known_peer_names.get(&session_id).cloned();
         let snapshot = ClosedSession {
             session_id,
             transcript,
@@ -528,7 +519,7 @@ impl PollPass<'_> {
             mtime_ms,
         }
         .snapshot(self.catalog);
-        remember_peer_name(self.peer_aliases, &snapshot);
+        remember_peer_name(self.known_peer_names, &snapshot);
         Some(snapshot)
     }
 
@@ -590,27 +581,11 @@ fn build_subagent_data<'a>(
     }
 }
 
-/// Remembers a pid file's name, socket and pid for link detection after it is deleted.
-fn remember_record(known: &mut KnownPeerAliases, record: &PidSessionRecord) {
-    if record.name.is_some() {
-        known.peer_name.clone_from(&record.name);
-    }
-    if record.messaging_socket_path.is_some() {
-        known.socket_path.clone_from(&record.messaging_socket_path);
-    }
-    known.pid = Some(record.pid);
-}
-
 /// Remembers the snapshot's peer name unless one is already known.
-fn remember_peer_name(
-    peer_aliases: &mut HashMap<String, KnownPeerAliases>,
-    snapshot: &SessionSnapshot,
-) {
+fn remember_peer_name(known_peer_names: &mut HashMap<String, String>, snapshot: &SessionSnapshot) {
     if let Some(name) = &snapshot.peer_name {
-        peer_aliases
+        known_peer_names
             .entry(snapshot.session_id.clone())
-            .or_default()
-            .peer_name
-            .get_or_insert_with(|| name.clone());
+            .or_insert_with(|| name.clone());
     }
 }
