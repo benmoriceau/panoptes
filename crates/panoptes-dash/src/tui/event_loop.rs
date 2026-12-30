@@ -17,12 +17,14 @@ use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::Result;
 use crossterm::event::{Event, EventStream};
-use futures_util::{Stream, StreamExt};
+use futures_util::future::BoxFuture;
+use futures_util::{FutureExt, Stream, StreamExt};
 use panoptes_dash_core::clock::now_ms;
 use panoptes_dash_core::engine::ConversationService;
 use panoptes_dash_protocol::{DashboardState, SessionEndpoint};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
+use std::future::Future;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +44,8 @@ pub struct DashboardStores {
     pub session_titles: SessionTitleStore,
 }
 
-/// Runs the interactive dashboard until the user quits or the state channel closes.
+/// Runs the interactive dashboard until the user quits, `exit_requested` resolves or the state
+/// channel closes.
 ///
 /// The terminal is restored by the time this returns. The caller then lets the returned work
 /// finish ([`PendingWork::finish`]) before it stops the engine, which that work still uses.
@@ -53,6 +56,7 @@ pub async fn run_tui(
     interval_ms: u64,
     startup_warnings: Vec<String>,
     stores: DashboardStores,
+    exit_requested: impl Future<Output = ()> + Send + 'static,
 ) -> (Result<()>, PendingWork) {
     let info = AppInfo {
         interval_ms,
@@ -75,6 +79,7 @@ pub async fn run_tui(
     let io = LoopIo {
         state_rx,
         input: EventStream::new(),
+        exit_requested: exit_requested.boxed(),
         conversations,
         dismiss_tx,
         focus: Arc::new(TerminalFocus),
@@ -88,14 +93,15 @@ pub async fn run_tui(
 struct LoopIo<I> {
     state_rx: watch::Receiver<DashboardState>,
     input: I,
+    exit_requested: BoxFuture<'static, ()>,
     conversations: ConversationService,
     dismiss_tx: mpsc::UnboundedSender<SessionEndpoint>,
     focus: Arc<dyn SessionFocus>,
     clock: ClockZone,
 }
 
-/// Runs the loop on `terminal` until the app quits, the state channel closes or the input
-/// ends; returns the final app, and the work still running.
+/// Runs the loop on `terminal` until the app quits, an exit is requested, the state channel closes
+/// or the input ends; returns the final app, and the work still running.
 async fn run_loop<B, I>(
     terminal: &mut Terminal<B>,
     mut app: App,
@@ -108,6 +114,7 @@ where
     let LoopIo {
         mut state_rx,
         mut input,
+        mut exit_requested,
         conversations,
         dismiss_tx,
         focus,
@@ -124,6 +131,7 @@ where
             break Err(err);
         }
         let event = tokio::select! {
+            () = &mut exit_requested => break Ok(()),
             changed = state_rx.changed() => {
                 if changed.is_err() {
                     break Ok(());
@@ -205,6 +213,7 @@ mod tests {
         let io = LoopIo {
             state_rx,
             input,
+            exit_requested: std::future::pending().boxed(),
             conversations: StubConversations::default().service(),
             dismiss_tx,
             focus: Arc::clone(&focus) as Arc<dyn SessionFocus>,
@@ -250,6 +259,14 @@ mod tests {
     async fn stops_when_the_state_channel_closes() {
         let rig = rig();
         drop(rig.state_tx);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        assert!(run(&mut terminal, app(), rig.io).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn stops_when_an_exit_is_requested() {
+        let mut rig = rig();
+        rig.io.exit_requested = std::future::ready(()).boxed();
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         assert!(run(&mut terminal, app(), rig.io).await.is_ok());
     }

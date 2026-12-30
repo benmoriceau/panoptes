@@ -287,14 +287,14 @@ In the TUI, `s` (switch) on a closed session whose provider declares `supports_r
 
 ```mermaid
 sequenceDiagram
-    participant Stop as "TUI Quit"
+    participant Stop as "TUI Quit / SIGINT / SIGTERM / SIGHUP"
     participant Loop as "tui::event_loop"
     participant Dash as "commands::dashboard"
     participant Eng as "DashboardEngine"
     participant Plug as "StdioPluginAdapter"
 
     Stop->>Loop: "Exit requested"
-    Loop->>Loop: "Restore TTY"
+    Loop->>Loop: "Leave the event loop, restore TTY"
     Loop-->>Dash: "PendingWork"
     Dash->>Dash: "PendingWork::finish (actions in progress, up to 45s)"
     Dash->>Dash: "terminal::cancel_commands()"
@@ -314,6 +314,13 @@ The terminal is given back first; what still runs then falls into three groups:
 - **Finished** (`PendingWork` in `tui/effects.rs`): a message or `/model` command being typed, a session being started, resumed or restarted, and state files being written. A restart may already have stopped its session, which must then be reopened. Quitting waits up to 45 s for them, which covers every command of a restart running into its own timeout. If it takes longer than 500 ms, a line on stderr says so, and `Ctrl+C` quits without waiting. An action that is still running after the 45 s is given up and reported as an error.
 - **Given a moment**: switching to a session's terminal, for up to 500 ms, so that `s` directly followed by `q` does both.
 - **Stopped**: everything else. `terminal::cancel_commands` makes `SystemRunner` kill and reap the external commands still running (a quota check's `curl`, `agy` or `security`, a poll's `ps` or `sqlite3`) within a few milliseconds and refuse new ones. Blocking work that is not a command, such as parsing a large transcript, cannot be interrupted, so `AsyncRuntime` (`bootstrap/async_runtime.rs`) abandons it 500 ms after everything else is done. One-shot subcommands end the same way, once their result is printed.
+
+**Signals** (`bootstrap/signals.rs`): while the dashboard runs, `ExitSignals` listens for `SIGTERM`, `SIGHUP` and `SIGINT`. The first one ends the event loop like `q` does (`Ctrl+C` in the dashboard is a key, not a signal), and the process then exits with status 128 + the signal number (`143`, `129`, `130`). The orderly exit is cut short, still restoring the terminal and killing external commands but without finishing actions or shutting plugins down (they see the end of their stdin), in two cases:
+
+- another signal arrives once the exit is under way, such as `Ctrl+C` while an action is being finished. A `SIGHUP` does not count: closing a terminal window can deliver it twice, and a restart in progress should still reopen its session;
+- the dashboard has not closed 3 s after the signal, because the event loop is stuck writing to a terminal that takes no more output.
+
+After `SIGHUP` the terminal is usually gone. Restoring it and reporting errors then fail silently, and the log file is the only trace. One-shot subcommands keep the default effect of these signals: they set nothing up in the terminal, and a half-finished command is what an interruption asks for.
 
 ---
 

@@ -29,7 +29,7 @@ fn main() -> ExitCode {
         }
     };
     match runtime.block_on(run()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             commands::print_error(&err);
             ExitCode::FAILURE
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<ExitCode> {
     let Cli { command, global } = Cli::parse();
 
     let dashboard = command.is_none();
@@ -51,7 +51,7 @@ async fn run() -> anyhow::Result<()> {
 
     if let Some(Command::Summary(args)) = &command {
         commands::print_warnings(&log_warnings);
-        return commands::summary::run(args);
+        return commands::summary::run(args).map(|()| ExitCode::SUCCESS);
     }
 
     let mut runtime = Runtime::start(&global).await;
@@ -72,6 +72,7 @@ async fn run() -> anyhow::Result<()> {
         Some(Command::Model(args)) => commands::model::run(runtime, &args).await,
         Some(Command::Summary(_)) => unreachable!("handled before Runtime::start"),
         Some(Command::Title(args)) => commands::title::run(runtime, &args).await,
-        None => commands::dashboard::run(runtime, &global).await,
+        None => return commands::dashboard::run(runtime, &global).await,
     }
+    .map(|()| ExitCode::SUCCESS)
 }

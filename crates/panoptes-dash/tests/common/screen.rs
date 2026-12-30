@@ -1,7 +1,7 @@
 //! Minimal VT100/ANSI screen buffer model for end-to-end TUI tests.
 //!
-//! Tracks a fixed-size character grid, cursor position, and alternate-screen transitions so
-//! tests can assert on what `panoptes` actually renders to a pseudo-terminal.
+//! Tracks a fixed-size character grid, cursor position and visibility, and alternate-screen
+//! transitions so tests can assert on what `panoptes` actually renders to a pseudo-terminal.
 
 use unicode_width::UnicodeWidthChar;
 
@@ -23,6 +23,9 @@ pub struct Screen {
     col: usize,
     alt_screen: bool,
     entered_alt_screen: bool,
+    /// The normal screen and its cursor position, while the alternate screen is shown.
+    normal: Option<(Vec<Vec<char>>, usize, usize)>,
+    cursor_visible: bool,
     state: ParseState,
     utf8_buf: Vec<u8>,
 }
@@ -48,6 +51,8 @@ impl Screen {
             col: 0,
             alt_screen: false,
             entered_alt_screen: false,
+            normal: None,
+            cursor_visible: true,
             state: ParseState::Ground,
             utf8_buf: Vec::with_capacity(4),
         }
@@ -61,6 +66,11 @@ impl Screen {
     /// Whether the alternate screen buffer was ever entered during this session.
     pub fn entered_alt_screen(&self) -> bool {
         self.entered_alt_screen
+    }
+
+    /// Whether the terminal currently shows its cursor.
+    pub fn cursor_visible(&self) -> bool {
+        self.cursor_visible
     }
 
     /// Feeds raw bytes from the PTY master into the terminal state machine.
@@ -220,8 +230,14 @@ impl Screen {
                 'h' | 'l' => {
                     let enable = final_byte == 'h';
                     for code in private.split(';') {
+                        if code == "25" {
+                            self.cursor_visible = enable;
+                        }
                         if matches!(code, "1049" | "1047" | "47") {
                             if enable {
+                                if !self.alt_screen {
+                                    self.normal = Some((self.grid.clone(), self.row, self.col));
+                                }
                                 self.alt_screen = true;
                                 self.entered_alt_screen = true;
                                 self.clear_all();
@@ -229,6 +245,11 @@ impl Screen {
                                 self.col = 0;
                             } else {
                                 self.alt_screen = false;
+                                if let Some((grid, row, col)) = self.normal.take() {
+                                    self.grid = grid;
+                                    self.row = row;
+                                    self.col = col;
+                                }
                             }
                         }
                     }

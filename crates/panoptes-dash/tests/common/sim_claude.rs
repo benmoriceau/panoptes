@@ -219,7 +219,9 @@ impl SimRig {
 
         let claude_dir = self.fixture.home().join(".claude");
         let pid_file = claude_dir.join("sessions").join(format!("{pid}.json"));
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Generous: macOS checks each new script before its first run, which can take seconds when
+        // many tests start theirs together.
+        let deadline = Instant::now() + Duration::from_secs(20);
         let session_id = loop {
             if let Ok(raw) = fs::read_to_string(&pid_file)
                 && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)

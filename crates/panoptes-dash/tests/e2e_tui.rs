@@ -7,10 +7,11 @@ mod common;
 
 use common::claude::{self, CLAUDE_SESSION};
 use common::pty::{Key, PtySession};
-use common::screen::Screen;
+use common::screen::{DEFAULT_COLS, DEFAULT_ROWS, Screen};
 use common::sim_claude::{SimClaudeOpts, SimRig};
-use common::sim_plugin;
-use rustix::process::{Pid, test_kill_process};
+use common::{plugin, sim_plugin};
+use rstest::rstest;
+use rustix::process::{Pid, Signal, test_kill_process};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,7 +43,8 @@ fn select_claude_tile(tui: &mut PtySession) {
 #[test]
 fn screen_buffer_handles_cursor_movement_erases_utf8_and_alt_screen() {
     let mut screen = Screen::new(20, 4);
-    screen.feed(b"\x1b[?1049h");
+    screen.feed(b"$ panoptes\r\n\x1b[?1049h\x1b[?25l");
+    assert!(!screen.cursor_visible());
     assert!(screen.entered_alt_screen());
     assert!(screen.in_alt_screen());
 
@@ -57,8 +59,11 @@ fn screen_buffer_handles_cursor_movement_erases_utf8_and_alt_screen() {
     screen.feed(b"\x1b[2;6H\x1b[K");
     assert_eq!(screen.text().lines().nth(1).unwrap(), "  Hi");
 
-    screen.feed(b"\x1b[?1049l");
+    // Leaving the alternate screen brings the normal one back, where output goes on.
+    screen.feed(b"\x1b[?1049l\x1b[?25hbye");
     assert!(!screen.in_alt_screen());
+    assert!(screen.cursor_visible());
+    assert_eq!(screen.text().trim_end(), "$ panoptes\nbye");
 }
 
 #[test]
@@ -187,8 +192,10 @@ fn tui_start_new_session_launches_simulated_claude_and_appears_on_grid() {
     tui.send_key(Key::Enter);
 
     // Fake `tmux new-window` launches simulated `claude` in the background, and its tile
-    // appears on the grid on the next poll.
-    tui.wait_for_text("Spawned from TUI dialog", WAIT);
+    // appears on the grid on the next poll (its title alone is already in the dialog).
+    tui.wait_for_predicate("the new session's tile", WAIT, |screen| {
+        screen.contains("Spawned from TUI dialog") && screen.contains("● idle: 1")
+    });
 
     tui.quit_and_wait();
 }
@@ -688,6 +695,104 @@ fn quitting_during_a_restart_still_reopens_the_session() {
             .any(|call| call[0] == "new-window"
                 && call.iter().any(|arg| arg.starts_with("--resume="))),
         "the session was never reopened: {calls:?}\n{}",
-        fs::read_to_string(rig.fixture().home().join("panoptes-e2e.log")).unwrap_or_default()
+        dashboard_log(&rig)
     );
+}
+
+/// The contents of the log that [`spawn_tui`] makes the dashboard write.
+fn dashboard_log(rig: &SimRig) -> String {
+    fs::read_to_string(rig.fixture().home().join("panoptes-e2e.log")).unwrap_or_default()
+}
+
+#[rstest]
+#[case::sigterm(Signal::TERM, 143)]
+#[case::sighup(Signal::HUP, 129)]
+#[case::sigint(Signal::INT, 130)]
+fn a_signal_restores_the_terminal_and_shuts_the_plugins_down(
+    #[case] signal: Signal,
+    #[case] expected_status: i32,
+) {
+    let rig = SimRig::new();
+    let script = plugin::install_fixture(&rig.fixture().home().join("fixture-plugin.sh"), false);
+    let tui = spawn_tui(&rig, &["--plugin", script.to_str().unwrap()]);
+    tui.wait_for_text("Alpha parser refactor", WAIT);
+    assert!(!tui.cursor_visible());
+
+    tui.signal(signal);
+    let (status, screen) = tui.wait_closed(EXIT_LIMIT);
+
+    assert_eq!(status.code(), Some(expected_status), "{status}");
+    assert!(screen.cursor_visible());
+    let requests = plugin::received_requests(&script);
+    assert_eq!(
+        requests.last().map(|request| &request["method"]),
+        Some(&serde_json::json!("agent.shutdown")),
+    );
+}
+
+#[test]
+fn closing_the_terminal_window_ends_the_dashboard_cleanly() {
+    let rig = SimRig::new();
+    let tui = spawn_tui(&rig, &[]);
+    tui.wait_for_text("Start", WAIT);
+
+    let status = tui.hang_up(EXIT_LIMIT);
+
+    // Status 1 is the write error of a dashboard that was done before the signal reached it.
+    // Printing to the closed terminal must not have made it panic (101).
+    assert!(
+        matches!(status.code(), Some(129 | 1)),
+        "{status}\n{}",
+        dashboard_log(&rig)
+    );
+}
+
+#[test]
+fn a_signal_ends_a_dashboard_whose_terminal_takes_no_more_output() {
+    let rig = SimRig::new();
+    let mut tui = spawn_tui(&rig, &[]);
+    tui.wait_for_text("Start", WAIT);
+
+    // Redraw the screen until the output that nobody reads has filled the terminal's buffer
+    // (at most 64 KiB; a screen takes several).
+    tui.stop_reading();
+    for step in 0..60 {
+        tui.resize(DEFAULT_COLS - step % 2, DEFAULT_ROWS);
+        tui.send_key(Key::Tab);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    tui.signal(Signal::TERM);
+    let status = tui.wait_exit(WAIT);
+
+    let log = dashboard_log(&rig);
+    assert_eq!(status.code(), Some(143), "{status}\n{log}");
+    assert!(log.contains("exiting without waiting"), "{log}");
+}
+
+#[test]
+fn a_signal_while_an_action_is_finished_exits_at_once() {
+    let mut rig = SimRig::new();
+    // This test does not reap the session, so the restart waits 5 s for it to disappear.
+    let _agent = rig.spawn_claude(SimClaudeOpts {
+        session_id: Some("e2e20012-0000-4000-8000-000000000012"),
+        prompt: Some("Slow to stop"),
+        ..Default::default()
+    });
+    let mut tui = spawn_tui(&rig, &["--no-quota"]);
+    tui.wait_for_text("Slow to stop", WAIT);
+    tui.wait_for_text("● idle: 1", WAIT);
+    select_claude_tile(&mut tui);
+    tui.send_key(Key::Char('R'));
+    tui.wait_for_text("Restart Session", WAIT);
+    tui.send_text("\rq");
+
+    // The terminal is given back before the wait, which the user can then interrupt.
+    tui.wait_for_text("Finishing the action in progress", WAIT);
+    assert!(tui.cursor_visible());
+    tui.signal(Signal::INT);
+    let (status, _) = tui.wait_closed(EXIT_LIMIT);
+
+    assert_eq!(status.code(), Some(130), "{status}");
+    let log = dashboard_log(&rig);
+    assert!(!log.contains("SessionRestarted"), "it waited:\n{log}");
 }
