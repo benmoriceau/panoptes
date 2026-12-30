@@ -32,8 +32,17 @@ pub(super) fn live_pid() -> u32 {
 
 /// An exclusive `flock` held on a presence lockfile for the lifetime of this guard.
 pub(super) struct HeldLock {
-    _file: File,
+    file: File,
     pub path: PathBuf,
+}
+
+/// Releases the lock at once. Closing the file is not enough: a process that a parallel test is
+/// just starting has a copy of it until it runs, and would keep the lock for that long.
+#[cfg(unix)]
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
+    }
 }
 
 /// Synthetic `~/.gemini` directory for isolated Antigravity provider tests.
@@ -134,7 +143,7 @@ impl AntigravityHome {
         let file = File::options().read(true).write(true).open(&path).unwrap();
         rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
             .expect("acquire exclusive flock on synthetic presence lock");
-        HeldLock { _file: file, path }
+        HeldLock { file, path }
     }
 
     /// An environment that reaches no terminal or process, running commands through `runner`.
