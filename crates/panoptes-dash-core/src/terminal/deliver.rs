@@ -179,7 +179,7 @@ mod tests {
             ])
             .on_prefix(
                 &["tmux", "list-panes"],
-                CommandOutput::ok("/dev/ttys011\tmain\t1\t%3\n/dev/ttys012\tmain\t2\t%4\n"),
+                CommandOutput::ok("/dev/ttys011\tmain\t1\t%3\t$0\n/dev/ttys012\tmain\t2\t%4\t$0\n"),
             )
             .on_prefix(&["tmux", "send-keys"], CommandOutput::ok(""))
     }
@@ -526,7 +526,7 @@ mod tests {
             ])
             .on_prefix(
                 &["tmux", "list-panes"],
-                CommandOutput::ok("/dev/ttys011\tmain\t1\t%3\n"),
+                CommandOutput::ok("/dev/ttys011\tmain\t1\t%3\t$0\n"),
             )
             .on_prefix(&["tmux", "send-keys"], CommandOutput::ok(""));
         assert_eq!(deliver(&fake, "hi"), Ok(delivered("tmux main:1")));

@@ -9,7 +9,8 @@ use crate::terminal::runner::CommandSpec;
 use std::borrow::Cow;
 use std::time::Duration;
 
-const LIST_PANES_FORMAT: &str = "#{pane_tty}\t#{session_name}\t#{window_index}\t#{pane_id}";
+const LIST_PANES_FORMAT: &str =
+    "#{pane_tty}\t#{session_name}\t#{window_index}\t#{pane_id}\t#{session_id}";
 const LIST_CLIENTS_FORMAT: &str = "#{client_tty}\t#{client_pid}\t#{session_name}";
 
 /// Pause between typing the last line and pressing Enter.
@@ -25,6 +26,7 @@ struct TmuxPane {
     session_name: String,
     window_index: String,
     pane_id: String,
+    session_id: String,
 }
 
 impl TmuxPane {
@@ -134,11 +136,15 @@ fn pane_not_found(tty: &str) -> TerminalError {
     TerminalError::TargetNotFound(format!("no tmux pane found for {tty}"))
 }
 
+/// The id (e.g. `$3`) of the session holding the pane whose TTY is `tty`.
+///
+/// tmux reads some characters of a session name as target syntax (a leading `$` or `=`), and a
+/// name can change at any time. An id always means the same session.
 pub(in crate::terminal) fn find_session_for_tty(
     env: &TerminalEnv<'_>,
     tty: &str,
 ) -> Option<String> {
-    find_pane(env, tty).map(|pane| pane.session_name)
+    find_pane(env, tty).map(|pane| pane.session_id)
 }
 
 fn find_pane(env: &TerminalEnv<'_>, tty: &str) -> Option<TmuxPane> {
@@ -166,12 +172,18 @@ fn escape_trailing_semicolon(line: &str) -> Cow<'_, str> {
 fn parse_tmux_pane_match(stdout: &str, tty: &str) -> Option<TmuxPane> {
     stdout.lines().find_map(|line| {
         let mut parts = line.split('\t');
-        let (p_tty, session_name, window_index, pane_id) =
-            (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let (p_tty, session_name, window_index, pane_id, session_id) = (
+            parts.next()?,
+            parts.next()?,
+            parts.next()?,
+            parts.next()?,
+            parts.next()?,
+        );
         (p_tty.trim() == tty).then(|| TmuxPane {
             session_name: session_name.to_string(),
             window_index: window_index.to_string(),
             pane_id: pane_id.to_string(),
+            session_id: session_id.to_string(),
         })
     })
 }
@@ -195,13 +207,14 @@ mod tests {
     use crate::terminal::testing::{Call, FakeRunner};
     use rstest::rstest;
 
-    const PANES: &str = "/dev/ttys001\twork\t2\t%14\n/dev/ttys005\tmain\t0\t%1\n";
+    const PANES: &str = "/dev/ttys001\twork\t2\t%14\t$3\n/dev/ttys005\tmain\t0\t%1\t$0\n";
 
-    fn pane(session_name: &str, window_index: &str, pane_id: &str) -> TmuxPane {
+    fn pane(session_name: &str, window_index: &str, pane_id: &str, session_id: &str) -> TmuxPane {
         TmuxPane {
             session_name: session_name.into(),
             window_index: window_index.into(),
             pane_id: pane_id.into(),
+            session_id: session_id.into(),
         }
     }
 
@@ -219,16 +232,16 @@ mod tests {
     fn finds_the_pane_by_tty() {
         assert_eq!(
             parse_tmux_pane_match(PANES, "/dev/ttys005"),
-            Some(pane("main", "0", "%1"))
+            Some(pane("main", "0", "%1", "$0"))
         );
     }
 
     #[test]
     fn skips_malformed_pane_rows() {
-        let panes = "/dev/ttys001\twork\t2\t%5\nmalformed\n/dev/ttys002\tdev\t0\t%9\n";
+        let panes = "/dev/ttys001\twork\t2\t%5\t$3\nmalformed\n/dev/ttys002\tdev\t0\t%9\t$1\n";
         assert_eq!(
             parse_tmux_pane_match(panes, "/dev/ttys002"),
-            Some(pane("dev", "0", "%9"))
+            Some(pane("dev", "0", "%9", "$1"))
         );
         assert_eq!(parse_tmux_pane_match(panes, "/dev/ttys999"), None);
     }

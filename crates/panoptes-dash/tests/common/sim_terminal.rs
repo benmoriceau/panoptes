@@ -3,8 +3,10 @@
 //! Unlike [`super::terminal::FakeTerminal`] (which only records `tmux` calls), [`SimTerminal`]
 //! builds an isolated `PATH` containing:
 //! - a fake `ps` that reports processes as running behind `tmux` on `/dev/ttys<pid>`;
-//! - a fake `tmux` that lists panes for running simulated agents, routes `send-keys` into the
-//!   target agent's inbox directory, and actually spawns launched commands on `new-window`;
+//! - a fake `tmux` with one session (id `$0`, called `0` as tmux names its first one) that lists
+//!   panes for running simulated agents, routes `send-keys` into the target agent's inbox
+//!   directory, and actually spawns launched commands on `new-window`, whose target it reads as
+//!   strictly as tmux does;
 //! - a minimal directory of symlinks to basic POSIX utilities (`sh`, `awk`, `sed`, `sleep`, ...)
 //!   so scripts work without exposing real `tmux`, `osascript`, `wezterm`, `kitty`, `claude`, or
 //!   `agy` on `PATH`.
@@ -84,7 +86,7 @@ impl SimTerminal {
                  for f in \"$SIM_STATE/panes/\"*; do\n\
                    [ -e \"$f\" ] || continue\n\
                    p=$(basename \"$f\")\n\
-                   printf '/dev/ttys%s\\tsim\\t%s\\t%%%s\\n' \"$p\" \"$idx\" \"$p\"\n\
+                   printf '/dev/ttys%s\\t0\\t%s\\t%%%s\\t$0\\n' \"$p\" \"$idx\" \"$p\"\n\
                    idx=$((idx + 1))\n\
                  done\n\
                  ;;\n\
@@ -129,8 +131,16 @@ impl SimTerminal {
                      -c) cwd=\"$2\"; shift 2 ;;\n\
                      -P) shift ;;\n\
                      -F) shift 2 ;;\n\
+                     -t)\n\
+                       case \"$2\" in\n\
+                         '$0:'|0:|=0:) ;;\n\
+                         0|:0) echo 'create window failed: index 0 in use' >&2; exit 1 ;;\n\
+                         *) echo \"can't find window: $2\" >&2; exit 1 ;;\n\
+                       esac\n\
+                       shift 2 ;;\n\
                      --) shift; break ;;\n\
-                     *) shift ;;\n\
+                     -*) echo \"command new-window: unknown flag $1\" >&2; exit 1 ;;\n\
+                     *) break ;;\n\
                    esac\n\
                  done\n\
                  if [ \"$#\" -gt 0 ]; then\n\
@@ -140,7 +150,7 @@ impl SimTerminal {
                      printf '%s\\n' \"$!\" >> \"$SIM_STATE/spawned.pids\"\n\
                    )\n\
                  fi\n\
-                 printf 'sim:1\\n'\n\
+                 printf '0:1\\n'\n\
                  ;;\n\
                select-window|select-pane|switch-client|list-clients)\n\
                  ;;\n\

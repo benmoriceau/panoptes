@@ -260,7 +260,7 @@ mod tests {
             ])
             .on_prefix(
                 &["tmux", "list-panes"],
-                CommandOutput::ok("/dev/ttys011\tmain\t2\t%7\n"),
+                CommandOutput::ok("/dev/ttys011\tmain\t2\t%7\t$0\n"),
             )
             .on_prefix(&["tmux", "select-window"], CommandOutput::ok(""))
             .on_prefix(&["tmux", "select-pane"], CommandOutput::ok(""))

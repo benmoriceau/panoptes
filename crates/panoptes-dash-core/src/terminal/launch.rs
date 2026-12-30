@@ -3,7 +3,8 @@
 //! Inspects the current process's parent chain (via [`process::inspect_process_chain`] and
 //! [`host::detect_host_terminal`]) so a new session opens inside the terminal the user is
 //! already using:
-//! - inside `tmux`: `tmux new-window -c <cwd> -- <program> <args…>` (no shell interpolation);
+//! - inside `tmux`: `tmux new-window -c <cwd> -- <program> <args…>` (no shell interpolation),
+//!   with `-t <session id>:` when it is opened beside another session;
 //! - in `WezTerm`: `wezterm cli spawn --cwd <cwd> -- <program> <args…>`;
 //! - in `kitty`: `kitty @ launch --type=tab --cwd <cwd> -- <program> <args…>`;
 //! - in `iTerm2` (macOS): AppleScript creating a tab (or window) with the command line built by
@@ -264,7 +265,7 @@ fn utf8_cwd(cmd: &LaunchCommand) -> Result<&str, StartSessionError> {
 /// Where a command is launched: a terminal, and optionally the tmux session, window or tab to
 /// open it beside.
 enum LaunchPlace {
-    Tmux { session: Option<String> },
+    Tmux { session_id: Option<String> },
     WezTerm { window_id: Option<u64> },
     Kitty { window_id: Option<u64> },
     ITerm2 { beside_tty: Option<String> },
@@ -291,7 +292,7 @@ impl LaunchPlace {
         cmd: &LaunchCommand,
     ) -> Result<String, TerminalError> {
         match self {
-            Self::Tmux { session } => launch_tmux(env, session.as_deref(), cwd, cmd),
+            Self::Tmux { session_id } => launch_tmux(env, session_id.as_deref(), cwd, cmd),
             Self::WezTerm { window_id } => launch_wezterm(env, *window_id, cwd, cmd),
             Self::Kitty { window_id } => launch_kitty(env, *window_id, cwd, cmd),
             Self::ITerm2 { beside_tty: None } => launch_iterm2(env, cwd, cmd),
@@ -315,7 +316,7 @@ fn host_place(env: &TerminalEnv<'_>, host_pid: u32) -> Result<LaunchPlace, Start
             behind_tmux: false,
         });
     if detection.behind_tmux {
-        return Ok(LaunchPlace::Tmux { session: None });
+        return Ok(LaunchPlace::Tmux { session_id: None });
     }
     match detection.host {
         HostTerminal::WezTerm { .. } => Ok(LaunchPlace::WezTerm { window_id: None }),
@@ -351,11 +352,11 @@ fn anchor_place(env: &TerminalEnv<'_>, anchor_pid: u32) -> Result<LaunchPlace, T
 
     if detection.behind_tmux {
         let tty = tty.ok_or(TerminalError::NoTty { host: "tmux" })?;
-        let session = tmux::find_session_for_tty(env, &tty).ok_or_else(|| {
+        let session_id = tmux::find_session_for_tty(env, &tty).ok_or_else(|| {
             TerminalError::TargetNotFound(format!("no tmux pane found for {tty}"))
         })?;
         return Ok(LaunchPlace::Tmux {
-            session: Some(session),
+            session_id: Some(session_id),
         });
     }
 
@@ -398,13 +399,15 @@ fn anchor_place(env: &TerminalEnv<'_>, anchor_pid: u32) -> Result<LaunchPlace, T
 
 fn launch_tmux(
     env: &TerminalEnv<'_>,
-    target_session: Option<&str>,
+    session_id: Option<&str>,
     cwd: &str,
     cmd: &LaunchCommand,
 ) -> Result<String, TerminalError> {
     let mut spec = CommandSpec::new("tmux").arg("new-window");
-    if let Some(session) = target_session {
-        spec = spec.args(["-t", session]);
+    if let Some(id) = session_id {
+        // The target is a window, `session:window`: with nothing after the colon tmux picks the
+        // session's next unused index. Without the colon it could look for a window instead.
+        spec = spec.arg("-t").arg(format!("{id}:"));
     }
     spec = spec
         .args([
@@ -871,7 +874,7 @@ mod tests {
     /// Off macOS, a dashboard outside any supported terminal can still launch beside an anchor
     /// that is in one, as long as the anchor's window or tmux session is found.
     #[rstest]
-    #[case::found("/dev/pts/4\tcp-group\t1\t%7\n", true)]
+    #[case::found("/dev/pts/4\tcp-group\t1\t%7\t$2\n", true)]
     #[case::not_found("", false)]
     fn checking_a_launch_accepts_the_anchors_terminal(#[case] panes: &str, #[case] ok: bool) {
         let fake = FakeRunner::new()
@@ -914,8 +917,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn colocates_in_tmux_session_of_anchor_pid() {
+    /// The session is named by its id and the target ends with a colon. tmux would take the name
+    /// `0`, which it gives to the first session, for the window 0; `=main` and `$HOME` start with
+    /// characters it reads as target syntax.
+    #[rstest]
+    #[case::named("cp-group")]
+    #[case::default_numeric_name("0")]
+    #[case::exact_match_prefix("=main")]
+    #[case::id_prefix("$HOME")]
+    fn colocates_in_tmux_session_of_anchor_pid(#[case] name: &str) {
         let fake = FakeRunner::new()
             .on_os(Platform::Other)
             .with_processes(&[
@@ -926,19 +936,22 @@ mod tests {
             ])
             .on_prefix(
                 &["tmux", "list-panes"],
-                CommandOutput::ok("/dev/pts/4\tcp-group\t1\t%7\n"),
+                CommandOutput::ok(format!("/dev/pts/4\t{name}\t1\t%7\t$2\n")),
             )
-            .on_prefix(&["tmux", "new-window"], CommandOutput::ok("cp-group:2\n"));
+            .on_prefix(
+                &["tmux", "new-window"],
+                CommandOutput::ok(format!("{name}:2\n")),
+            );
 
         let launched = launch_in_terminal_with(&fake.env(), 500, &colocated_cmd(900)).unwrap();
-        assert_eq!(launched, "tmux cp-group:2");
+        assert_eq!(launched, format!("tmux {name}:2"));
         assert_eq!(
             fake.argvs().last().unwrap(),
             &[
                 "tmux",
                 "new-window",
                 "-t",
-                "cp-group",
+                "$2:",
                 "-c",
                 "/tmp/my repo",
                 "-P",

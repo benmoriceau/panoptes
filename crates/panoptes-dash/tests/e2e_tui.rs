@@ -198,6 +198,48 @@ fn tui_start_new_session_launches_simulated_claude_and_appears_on_grid() {
 }
 
 #[test]
+fn tui_session_started_beside_a_control_plane_opens_in_its_tmux_session() {
+    let mut rig = SimRig::new();
+    let control_plane = "e2e20015-0000-4000-8000-000000000015";
+    let _agent = rig.spawn_claude(SimClaudeOpts {
+        session_id: Some(control_plane),
+        prompt: Some("Control plane tile"),
+        ..Default::default()
+    });
+    let member = serde_json::json!({
+        "agent_id": "claude-code", "session_id": control_plane, "group": "Ops"
+    });
+    let config_dir = rig.fixture().plugin_dir().parent().unwrap().to_path_buf();
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("groups.json"),
+        serde_json::json!({
+            "version": 1, "groups": ["Ops"], "assignments": [member], "control_planes": [member]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut tui = spawn_tui(&rig, &[]);
+    tui.wait_for_text("Control plane tile", WAIT);
+    // `3` jumps to the group's tab: All=1, Ungrouped=2, Ops=3.
+    tui.send_key(Key::Char('3'));
+    tui.send_key(Key::Char('+'));
+    tui.wait_for_text("Group:  Ops", WAIT);
+    tui.send_key(Key::Tab);
+    tui.send_key(Key::Tab);
+    tui.send_text("Worker task");
+    tui.send_key(Key::Enter);
+    tui.wait_for_text("● idle: 2", WAIT);
+    tui.quit_and_wait();
+
+    let calls = rig.terminal().tmux_calls();
+    let launches: Vec<_> = calls.iter().filter(|c| c[0] == "new-window").collect();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert_eq!(launches[0][1..3], ["-t", "$0:"], "{launches:?}");
+}
+
+#[test]
 fn tui_resume_closed_session_reopens_simulated_claude_tile() {
     let rig = SimRig::new();
     claude::write_transcript(rig.fixture(), rig.project_dir(), rig.project_dir());
