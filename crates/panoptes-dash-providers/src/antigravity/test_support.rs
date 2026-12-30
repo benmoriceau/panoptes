@@ -137,6 +137,23 @@ impl AntigravityHome {
         HeldLock { _file: file, path }
     }
 
+    /// An environment that reaches no terminal or process, running commands through `runner`.
+    pub fn env(&self, runner: FakeRunner) -> AntigravityEnv {
+        AntigravityEnv {
+            deliver: Box::new(|_, _| {
+                Ok(SendMessageResult {
+                    ok: true,
+                    delivery: Some("recorded".into()),
+                })
+            }),
+            launch: Box::new(|_| Ok("recorded-terminal".into())),
+            check_launch: Box::new(|_| Ok(())),
+            terminate: Box::new(|_| Ok(())),
+            runner: Arc::new(runner),
+            clock: Arc::new(FixedClock(NOW_MS)),
+        }
+    }
+
     pub fn recording_adapter(&self, runner: FakeRunner) -> (AntigravityAdapter, RecordingDelivery) {
         self.recording_adapter_shared(Arc::new(runner), NOW_MS)
     }

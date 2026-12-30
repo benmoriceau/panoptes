@@ -15,12 +15,13 @@ use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::verify_send_target;
 use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
 use super::transcript::TranscriptMetadata;
+use crate::transcript_cache::{ConversationCache, TranscriptCache, is_gone};
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
 };
-use panoptes_dash_core::provider_support::jsonl::{IncrementalFile, modified_ms, refresh_cached};
+use panoptes_dash_core::provider_support::jsonl::modified_ms;
 use panoptes_dash_core::provider_support::process::{is_process_alive, validate_model_name};
 use panoptes_dash_core::provider_support::{
     CheckLaunch, Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd,
@@ -34,7 +35,7 @@ use panoptes_dash_protocol::{
     SessionConversation, SessionLink, SessionSnapshot, SetModelResult, StartSessionParams,
     StartSessionResult,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -79,21 +80,53 @@ pub(super) struct ClaudeState {
     env: ClaudeEnv,
 }
 
-/// Parsed state kept between polls.
+/// Parsed state kept between polls. A successful poll forgets what is gone from disk or no
+/// longer needed (see [`ClaudeCache::forget_unused`]).
 #[derive(Default)]
 pub(super) struct ClaudeCache {
     /// Session metadata per transcript file (parent and subagent).
-    transcripts: HashMap<PathBuf, IncrementalFile<TranscriptMetadata>>,
+    transcripts: TranscriptCache<TranscriptMetadata>,
     /// Conversation per transcript file, built on demand for the detail view.
-    conversations: HashMap<PathBuf, IncrementalFile<ConversationState>>,
-    /// Transcript path per session id.
+    conversations: ConversationCache<ConversationState>,
+    /// Transcript path per session id, for every transcript on disk.
     session_paths: HashMap<String, PathBuf>,
-    /// Peer names remembered from pid files, kept after exit for closed sessions.
+    /// Peer names remembered from pid files. The pid file disappears when its process exits,
+    /// so the name is kept for as long as the session can still be listed as closed.
     known_peer_names: HashMap<String, String>,
     /// Last good pid record per pid file path, reused across transient malformed writes.
     pid_records: HashMap<PathBuf, PidSessionRecord>,
     /// Loaded on first poll.
     catalog: Option<ModelCatalog>,
+}
+
+impl ClaudeCache {
+    /// Indexes the transcripts in `listed` by session id, first dropping the paths of deleted
+    /// ones. A path that is not listed may only be in a directory that could not be read, so
+    /// it is dropped only when it is known to be gone.
+    fn index_transcripts(&mut self, listed: &[PathBuf]) {
+        let paths: HashSet<&PathBuf> = listed.iter().collect();
+        self.session_paths
+            .retain(|_, path| paths.contains(path) || !is_gone(path));
+        for path in listed {
+            if let Some(session_id) = transcript_session_id(path) {
+                self.session_paths
+                    .entry(session_id.to_string())
+                    .or_insert_with(|| path.clone());
+            }
+        }
+    }
+
+    /// Ends a poll that listed the sessions `found`: drops what it did not need and will not
+    /// need again. A peer name is dropped once its session is not listed and has no transcript
+    /// it could be listed from.
+    fn forget_unused(&mut self, found: &SessionSet) {
+        self.transcripts.forget_unused();
+        self.conversations.forget_gone();
+        let session_paths = &self.session_paths;
+        self.known_peer_names.retain(|session_id, _| {
+            found.contains(session_id) || session_paths.contains_key(session_id)
+        });
+    }
 }
 
 impl ClaudeState {
@@ -148,23 +181,17 @@ impl ClaudeState {
             .map_err(|err| cannot_list(&projects_dir, err))?;
 
         let mut guard = self.lock_cache();
+        let records = read_pid_records_cached(&sessions_dir, &mut guard.pid_records)
+            .map_err(|err| cannot_list(&sessions_dir, err))?;
+        guard.index_transcripts(&project_files);
+        guard.transcripts.begin_poll();
         let ClaudeCache {
             transcripts,
             session_paths,
             known_peer_names,
-            pid_records,
             catalog,
             ..
         } = &mut *guard;
-        let records = read_pid_records_cached(&sessions_dir, pid_records)
-            .map_err(|err| cannot_list(&sessions_dir, err))?;
-        for path in &project_files {
-            if let Some(session_id) = transcript_session_id(path) {
-                session_paths
-                    .entry(session_id.to_string())
-                    .or_insert_with(|| path.clone());
-            }
-        }
         let mut pass = PollPass {
             projects_dir: &projects_dir,
             transcripts,
@@ -186,6 +213,7 @@ impl ClaudeState {
                 }
             }
         }
+        guard.forget_unused(&found);
         Ok(found.into_snapshots())
     }
 
@@ -200,9 +228,9 @@ impl ClaudeState {
         // Bring every listed session's transcript up to date, then read them all together.
         for session in sessions {
             if let Some(path) = session_paths.get(&session.session_id) {
-                // Failures are logged by `refresh_cached` and leave no cache entry, so the
-                // session simply contributes no peer activity below.
-                refresh_cached(transcripts, path, "Claude");
+                // Failures are logged and leave no cache entry, so the session simply
+                // contributes no peer activity below.
+                transcripts.refresh(path, "Claude");
             }
         }
         let peers: Vec<PeerSession<'_>> = sessions
@@ -212,7 +240,7 @@ impl ClaudeState {
                 activity: session_paths
                     .get(&session.session_id)
                     .and_then(|path| transcripts.get(path))
-                    .map(|file| &file.state().peers),
+                    .map(|transcript| &transcript.peers),
             })
             .collect();
         compute_links(&peers)
@@ -229,26 +257,16 @@ impl ClaudeState {
             return Ok(empty());
         };
 
-        let mut cache = self.lock_cache();
-        let file = cache.conversations.entry(path.clone()).or_default();
-        let read = file.refresh(&path).map(|state| state.messages.clone());
-        match read {
-            Ok(messages) => Ok(SessionConversation {
-                messages,
+        match self.lock_cache().conversations.refresh(&path) {
+            Ok(state) => Ok(SessionConversation {
+                messages: state.messages.clone(),
                 ..empty()
             }),
-            Err(err) => {
-                // Never reuse a partially applied read.
-                cache.conversations.remove(&path);
-                if err.kind() == io::ErrorKind::NotFound {
-                    Ok(empty())
-                } else {
-                    Err(AdapterError::io(
-                        format!("cannot read {}", path.display()),
-                        err,
-                    ))
-                }
-            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(empty()),
+            Err(err) => Err(AdapterError::io(
+                format!("cannot read {}", path.display()),
+                err,
+            )),
         }
     }
 
@@ -472,7 +490,7 @@ fn cannot_list(dir: &Path, err: io::Error) -> AdapterError {
 /// One poll's view of the cache, borrowed field by field.
 struct PollPass<'a> {
     projects_dir: &'a Path,
-    transcripts: &'a mut HashMap<PathBuf, IncrementalFile<TranscriptMetadata>>,
+    transcripts: &'a mut TranscriptCache<TranscriptMetadata>,
     session_paths: &'a mut HashMap<String, PathBuf>,
     known_peer_names: &'a mut HashMap<String, String>,
     catalog: &'a ModelCatalog,
@@ -490,14 +508,12 @@ impl PollPass<'_> {
         let path = self.transcript_path(record);
         let (sub_paths, sub_mtimes) = match path.as_deref() {
             Some(parent_path) => {
-                refresh_cached(self.transcripts, parent_path, "Claude");
+                self.transcripts.refresh(parent_path, "Claude");
                 self.refresh_subagents(parent_path)
             }
             None => (Vec::new(), Vec::new()),
         };
-        let transcript = path
-            .as_deref()
-            .and_then(|p| self.transcripts.get(p).map(IncrementalFile::state));
+        let transcript = path.as_deref().and_then(|p| self.transcripts.get(p));
         let subagents = build_subagent_data(self.transcripts, &sub_paths, &sub_mtimes);
         let snapshot = LiveSession {
             record,
@@ -530,9 +546,9 @@ impl PollPass<'_> {
         if mtime_ms < cutoff_ms || stem.is_some_and(|id| found.contains(id)) {
             return None;
         }
-        refresh_cached(self.transcripts, path, "Claude")?;
+        self.transcripts.refresh(path, "Claude")?;
         let (sub_paths, sub_mtimes) = self.refresh_subagents(path);
-        let transcript = self.transcripts.get(path).map(IncrementalFile::state)?;
+        let transcript = self.transcripts.get(path)?;
         let session_id = transcript
             .session_id
             .clone()
@@ -561,7 +577,7 @@ impl PollPass<'_> {
         let mut mtimes = Vec::with_capacity(paths.len());
         for sub_path in &paths {
             mtimes.push(fs::metadata(sub_path).ok().map(|meta| modified_ms(&meta)));
-            refresh_cached(self.transcripts, sub_path, "Claude");
+            self.transcripts.refresh(sub_path, "Claude");
         }
         (paths, mtimes)
     }
@@ -588,7 +604,7 @@ impl PollPass<'_> {
 
 /// Builds [`SubagentData`] from already-refreshed subagent transcripts.
 fn build_subagent_data<'a>(
-    transcripts: &'a HashMap<PathBuf, IncrementalFile<TranscriptMetadata>>,
+    transcripts: &'a TranscriptCache<TranscriptMetadata>,
     sub_paths: &[PathBuf],
     sub_mtimes: &[Option<u64>],
 ) -> SubagentData<'a> {
@@ -596,7 +612,7 @@ fn build_subagent_data<'a>(
     let mut latest_activity_ms: Option<u64> = None;
     for (path, mtime) in sub_paths.iter().zip(sub_mtimes.iter()) {
         let mut ts = *mtime;
-        if let Some(meta) = transcripts.get(path).map(IncrementalFile::state) {
+        if let Some(meta) = transcripts.get(path) {
             ledgers.push(&meta.usage);
             if let Some(tr_ts) = meta.updated_at_ms {
                 ts = Some(ts.map_or(tr_ts, |m| m.max(tr_ts)));
@@ -621,3 +637,6 @@ fn remember_peer_name(known_peer_names: &mut HashMap<String, String>, snapshot: 
             .or_insert_with(|| name.clone());
     }
 }
+
+#[cfg(test)]
+mod tests;

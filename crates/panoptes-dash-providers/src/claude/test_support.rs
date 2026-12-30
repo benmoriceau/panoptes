@@ -52,6 +52,24 @@ impl ClaudeHome {
         self.path().join("sessions")
     }
 
+    /// An environment that reaches nothing outside this directory: no terminal, no process, and
+    /// a `ps` that knows nothing.
+    pub fn env(&self) -> ClaudeEnv {
+        ClaudeEnv {
+            deliver: Box::new(|_, _| {
+                Ok(SendMessageResult {
+                    ok: true,
+                    delivery: Some("recorded".into()),
+                })
+            }),
+            launch: Box::new(|_| Ok("recorded-terminal".into())),
+            check_launch: Box::new(|_| Ok(())),
+            terminate: Box::new(|_| Ok(())),
+            runner: Arc::new(FakeRunner::new().on_program("ps", CommandOutput::failed(""))),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
     /// An adapter over this directory whose deliveries are recorded, never typed into a
     /// real terminal.
     pub fn adapter(&self) -> ClaudeAdapter {
