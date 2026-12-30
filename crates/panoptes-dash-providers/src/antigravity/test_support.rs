@@ -166,8 +166,10 @@ impl AntigravityHome {
         let recorder = RecordingDelivery::default();
         let sink = recorder.clone();
         let env = AntigravityEnv {
-            deliver: Box::new(move |session, message| {
-                sink.record(session, message.as_str());
+            deliver: Box::new(move |message, verify| {
+                verify()?;
+                sink.wait_for_turn();
+                sink.record(&verify()?, message.as_str());
                 Ok(SendMessageResult {
                     ok: true,
                     delivery: Some("recorded".into()),
@@ -210,7 +212,8 @@ impl AntigravityHome {
         let terminator = RecordingTerminate::default();
         let terminate_sink = terminator.clone();
         let env = AntigravityEnv {
-            deliver: Box::new(|_, _| {
+            deliver: Box::new(|_, verify| {
+                verify()?;
                 Ok(SendMessageResult {
                     ok: true,
                     delivery: Some("recorded".into()),
@@ -238,13 +241,27 @@ impl AntigravityHome {
 
 type RecordedDelivery = (String, Option<u32>, String);
 
+type Hook = Box<dyn FnOnce() + Send>;
+
 /// Records every delivered `(session_id, pid, message)` tuple instead of touching a terminal.
 #[derive(Clone, Default)]
 pub(super) struct RecordingDelivery {
     sent: Arc<Mutex<Vec<RecordedDelivery>>>,
+    on_wait: Arc<Mutex<Option<Hook>>>,
 }
 
 impl RecordingDelivery {
+    /// Runs `hook` while the next message waits for its turn to be typed.
+    pub fn on_wait(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.on_wait.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    fn wait_for_turn(&self) {
+        if let Some(hook) = self.on_wait.lock().unwrap().take() {
+            hook();
+        }
+    }
+
     fn record(&self, session: &SessionSnapshot, message: &str) {
         self.sent.lock().unwrap().push((
             session.session_id.clone(),
@@ -285,13 +302,11 @@ impl RecordingLaunch {
     }
 }
 
-type StopHook = Box<dyn FnOnce() + Send>;
-
 /// Records every pid the fake process termination was asked to stop.
 #[derive(Clone, Default)]
 pub(super) struct RecordingTerminate {
     stopped: Arc<Mutex<Vec<u32>>>,
-    on_stop: Arc<Mutex<Option<StopHook>>>,
+    on_stop: Arc<Mutex<Option<Hook>>>,
 }
 
 impl RecordingTerminate {

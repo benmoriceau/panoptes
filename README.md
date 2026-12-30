@@ -221,6 +221,10 @@ stderr (nothing on stdout, even with `--json`) when the session is unknown, ambi
 or waiting for input, the message is empty, or the delivery fails, including a provider
 answering `"ok": false`.
 
+Messages sent to one terminal at the same moment, even by separate `panoptes` processes, are
+typed one after the other, in no particular order. `send` waits up to 30 seconds for its turn,
+then fails without typing anything.
+
 `resume` exits the same way when the session is unknown, ambiguous or still running, its
 provider cannot resume sessions (or this session, e.g. an Antigravity IDE conversation, a
 Claude Code session whose transcript was deleted, or a workspace that no longer exists), or the
@@ -279,6 +283,9 @@ without its content, warns you, and leaves it in place so that you can repair it
 The next change that Panoptes saves to that file first moves the damaged one to
 `<file>.corrupt-<time>` next to it. A file that Panoptes has no permission to read is never
 saved over.
+
+Empty lock files in `locks/`, in the per-user state directory that also holds the
+[log file](#logging), keep messages sent at the same moment apart. They can stay there.
 
 ### Logging
 

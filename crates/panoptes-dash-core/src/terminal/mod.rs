@@ -13,12 +13,14 @@
 //!   other macOS apps, an unidentified TTY), each able to focus the session and type into it.
 //! - Orchestration: [`focus_session`] brings a session's tab to the front;
 //!   [`deliver_message`] validates a message ([`sanitize_message`], [`ensure_sendable`]) and
-//!   types it into the session without stealing focus; [`launch_in_terminal`] opens a new
+//!   types it into the session without stealing focus, one message at a time per terminal
+//!   ([`DeliveryLocks`]); [`launch_in_terminal`] opens a new
 //!   terminal tab/pane/window running a coding-agent CLI, and [`check_launch_in_terminal`]
 //!   tells beforehand whether there is a terminal to open it in.
 
 pub mod backends;
 mod deliver;
+mod delivery_lock;
 mod error;
 mod focus;
 pub mod host;
@@ -32,7 +34,8 @@ mod shell_line;
 pub mod testing;
 
 pub use backends::{SessionTarget, TerminalBackend};
-pub use deliver::{deliver_message, deliver_message_with};
+pub use deliver::{VerifyTarget, deliver_message, deliver_message_with};
+pub use delivery_lock::DeliveryLocks;
 pub use error::TerminalError;
 pub use focus::{SwitchOutcome, focus_session, focus_session_with};
 pub use launch::{

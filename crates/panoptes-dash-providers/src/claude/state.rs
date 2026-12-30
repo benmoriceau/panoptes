@@ -306,8 +306,8 @@ impl ClaudeState {
         message: &SanitizedMessage,
     ) -> Result<SendMessageResult, SendError> {
         let process_start = |pid| process_start_ms(&*self.env.runner, pid, self.now_ms());
-        let target = verify_send_target(&self.sessions_dir(), session, &process_start)?;
-        (self.env.deliver)(&target, message)
+        let verify = || verify_send_target(&self.sessions_dir(), session, &process_start);
+        (self.env.deliver)(message, &verify)
     }
 
     /// Launches a new interactive `claude` session in a terminal window/tab.
@@ -449,9 +449,9 @@ impl ClaudeState {
     ) -> Result<SetModelResult, SetModelError> {
         let clean = validate_model_name(model).map_err(SetModelError::InvalidModel)?;
         let process_start = |pid| process_start_ms(&*self.env.runner, pid, self.now_ms());
-        let target = verify_send_target(&self.sessions_dir(), session, &process_start)?;
+        let verify = || verify_send_target(&self.sessions_dir(), session, &process_start);
         let command = sanitize_message(&format!("/model {clean}"))?;
-        let sent = (self.env.deliver)(&target, &command)?;
+        let sent = (self.env.deliver)(&command, &verify)?;
         Ok(SetModelResult {
             ok: sent.ok,
             detail: sent.delivery,

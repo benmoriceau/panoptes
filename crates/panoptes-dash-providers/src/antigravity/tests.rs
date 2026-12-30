@@ -2444,3 +2444,35 @@ async fn plain_text_question_shows_waiting_for_input_and_allows_sending_answer()
     assert!(res.ok);
     assert_eq!(delivered.take().len(), 1);
 }
+
+#[tokio::test]
+async fn a_session_that_ends_while_its_message_waits_for_its_turn_is_refused() {
+    let home = AntigravityHome::new();
+    let id = "10000000-0000-4000-8000-000000000045";
+    let session = session_snapshot(id, Some(live_pid()));
+    let msg = sanitize_message("hello").unwrap();
+    let lock = home.hold_lock("antigravity-cli", id);
+    let runner = FakeRunner::new()
+        .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+    let (adapter, delivery) = home.recording_adapter(runner);
+    adapter.send_message(&session, &msg, None).await.unwrap();
+    assert_eq!(delivery.take().len(), 1);
+
+    // The session releases its presence lock when it ends.
+    delivery.on_wait(move || drop(lock));
+    let sent = adapter.send_message(&session, &msg, None).await;
+    assert!(
+        matches!(sent, Err(AdapterError::Send(SendError::Closed))),
+        "{sent:?}"
+    );
+
+    let lock = home.hold_lock("antigravity-cli", id);
+    delivery.on_wait(move || drop(lock));
+    let switched = adapter.set_model(&session, "gemini-3-pro").await;
+    assert!(
+        matches!(switched, Err(AdapterError::SetModel(SetModelError::Closed))),
+        "{switched:?}"
+    );
+    assert!(delivery.take().is_empty(), "nothing may be typed");
+}

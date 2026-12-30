@@ -184,8 +184,11 @@ sequenceDiagram
         Send->>Send: "ensure_sendable(target)"
         Send->>Ad: "adapter.send_message(target, &sanitized)"
         alt Built-in Provider (spawn_blocking)
-            Ad->>Ad: "re-read <pid>.json, check kill(pid,0), ps etime vs startedAt, WaitingForInput"
-            Ad->>Term: "deliver_message (bracketed paste + Enter, no focus steal)"
+            Ad->>Term: "deliver_message(message, verify)"
+            Term->>Ad: "verify(): re-read <pid>.json, check kill(pid,0), ps etime vs startedAt, WaitingForInput"
+            Term->>Term: "find the tty, take its delivery lock (30s, else SendError::Busy)"
+            Term->>Ad: "verify() again, now that no other message can come in between"
+            Term->>Term: "bracketed paste + Enter (no focus steal), release the lock"
             Ad-->>Caller: "SendMessageResult"
         else StdioPluginAdapter
             Ad->>Ad: "agent.send_message RPC (3s timeout)"
@@ -195,6 +198,8 @@ sequenceDiagram
 ```
 
 Key trust invariant: `SessionSnapshot` values pushed via stdio plugin notifications write only to the display `sessions` map — **never** to `SendTargets` (`verified`). A pushed payload can never spoof a PID, redirect terminal keystrokes, or get a session resumed. Nor can it touch another agent's sessions in the display: the plugin host forwards only pushes about the `agent_id` in the plugin's own manifest (`plugin_host/push_gate.rs`).
+
+One message at a time per terminal: a delivery is several commands (the text, a pause, Enter), so two of them at once, for example from several agents running `panoptes send` to one Control Plane, would mix their text. The whole delivery, from the provider's last re-verification to Enter, happens under an exclusive lock on the target's tty, shared by every `panoptes` process of the user. Different terminals do not wait for each other. Messages that wait are not queued in order.
 
 ### 3.3 Conversation Transcript Lookup
 
@@ -395,7 +400,7 @@ Each built-in provider follows the same architecture:
 - **Subagent accounting & pricing**: shared Claude pricing and Bedrock/Vertex model ID normalization live in `crates/panoptes-dash-providers/src/pricing.rs`.
   - **Claude Code**: folds `<session>/subagents/*.jsonl` transcripts into the parent session's cumulative tokens and `cost_usd` (each subagent turn priced at its own model, deduplicated against parent turns and gated against parent `cost-state` checkpoint timestamps) while keeping parent `context_tokens`, `context_limit_tokens`, and `model` strictly from the main chain. Exposes `subagent_count` (when > 0) and `subagent_cost_usd` (when > 0) in `metadata`, and bumps parent `updated_at_ms` with subagent activity.
   - **Antigravity**: keeps each subagent as its own session tile (never rolling child usage into the parent), treats active subagents of a live parent as live without giving them a sendable `pid`, refuses direct send/resume on subagents without their own live CLI lock, prices per-step Claude usage when every counted step uses a recognized Claude model, and exposes `subagent_count` on parent snapshots when children are present.
-- **Send-time target re-verification**: immediately before typing into a terminal via `panoptes_dash_core::terminal::deliver_message`, re-verifies process liveness, PID ownership, and prompt readiness so keystrokes never reach a dead, recycled, or prompt-blocked process.
+- **Send-time target re-verification**: passes its check to `panoptes_dash_core::terminal::deliver_message`, which runs it first, to refuse without waiting, and again immediately before typing (messages and `/model` switches alike), once no other delivery to that terminal can come in between. It re-verifies process liveness, PID ownership, and prompt readiness so keystrokes never reach a dead, recycled, or prompt-blocked process.
 - **Terminal session launching**: providers with `supports_start_session: true` validate the requested working directory and invoke `panoptes_dash_core::terminal::launch_in_terminal`.
 - **Resume-time re-verification**: providers with `supports_resume_session: true` re-check a closed session on disk (not reopened since the last poll, still stored, of a resumable kind, workspace still present) before launching the agent CLI's resume command through the same `launch_in_terminal`.
 - **Check before stopping**: providers with `supports_restart_session: true` check everything that can refuse a restart while the session still runs (the resume checks above, except that the process about to be stopped may hold the session, plus `terminal::check_launch_in_terminal` for a usable terminal). Only then do they send `SIGTERM`, so a refused session is left running. Once the process has exited, the full resume-time re-verification runs again before launching.
@@ -416,6 +421,7 @@ See the module-level `//!` docs inside `crates/panoptes-dash-providers/src/` for
 - **`CommandRunner` (`runner.rs`)**: every external command (`ps`, `tmux`, `osascript`, `wezterm`, `kitty`) executes via `CommandSpec` (program + argv + optional stdin + timeout, `DEFAULT_COMMAND_TIMEOUT = 10s`) with no shell interpolation. A command that overruns its timeout is killed and reaped, as is one that prints more than 32 MiB (`MAX_OUTPUT_BYTES`) on stdout or stderr (`RunError::OutputTooLarge`). `cancel_commands` kills the running ones when the process exits. Tests inject `FakeRunner` to verify exact argv/stdin without touching real terminals.
 - **Host detection (`process.rs`, `host.rs`)**: walks the parent PID chain via `ps` to identify the outermost terminal host (`Terminal.app`, `iTerm2`, `WezTerm`, `kitty`, or macOS `.app` bundle) and whether `tmux` sits between the session and its host.
 - **Backends (`backends/`)**: dedicated implementations for `tmux`, `Terminal.app`, `iTerm2`, `WezTerm`, `kitty`, generic macOS apps (`macos_app`), and fallback `tty`. AppleScript backends pass untrusted values as argv rather than splicing them into script text (`osascript.rs`).
+- **Delivery lock (`delivery_lock.rs`)**: `DeliveryLocks` holds an exclusive `flock` on one file per tty (per pid for a process without one) while `deliver.rs` verifies and types. It waits up to 30 s, then fails with `SendError::Busy` before anything is typed. The kernel releases the lock of a process that dies. If the lock cannot be taken at all (unwritable directory, no `flock`), the message is delivered without it and a warning is logged: the lock prevents a rare mix-up, it is not an access check. Waiting blocks the thread, so providers deliver on Tokio's blocking pool.
 - **Session launching (`launch.rs`)**: when `LaunchCommand::anchor_pid` is set (e.g. a group's open Control Plane), attempts to co-locate the new shell as a new tab/window inside that anchor's terminal window or tmux session before falling back to the current `panoptes` process's own terminal host (`inspect_process_chain` + `detect_host_terminal`). Opens a new tab/pane/window running the provider's CLI (`tmux new-window -c <cwd> -- <program> <args…>`, `wezterm cli spawn`, `kitty @ launch --type=tab`, or iTerm2/Terminal.app `osascript` with a command line passed via `argv`, falling back to Terminal.app on macOS). iTerm2 and Terminal.app type that command line into the user's login shell, so `shell_line.rs` quotes every word to mean the same in `sh`, `bash`, `zsh` and `fish` (3.4 or later), replaces tabs (the completion key) with `"$(printf '\t')"`, and refuses any other control character except a newline (`TerminalError::UntypableCharacter`). Because macOS `Terminal.app` has no native AppleScript command to create a tab in an existing window, co-locating in `Terminal.app` uses `System Events` (`Cmd+T`) and requires Accessibility permission for `Terminal.app` (falling back to a new window with an actionable notice if denied).
 - **Safety (`message.rs`)**: `sanitize_message` normalizes CRLF/CR to `\n`, strips control characters except `\n` and `\t` (preventing bracketed-paste breakout such as `ESC [201~`), trims trailing newlines, and caps length at `MAX_MESSAGE_CHARS = 16_000`. `ensure_sendable` blocks closed sessions and prompt-blocked sessions (`WaitingForInput` with a non-empty `status_detail`).
 
@@ -512,7 +518,7 @@ For the complete end-to-end playbook (discovery, protocol mapping, templates, te
 - **Restarts never lose a session to a refusal**: the same rules apply to restarts through a `supports_restart_session` provider, which stops a live process only after checking that the session can be reopened.
 - **No terminal control codes from content**: transcripts, plugins and external commands are untrusted text, so no C0 control (`ESC` included), DEL or C1 control from them reaches the terminal; only newlines and tabs keep their meaning in multi-line text. The engine cleans displayed text and refuses ids with control characters (see [5.1](#51-dashboard-engine-cratespanoptes-dash-coresrcengine)). As a second barrier, the CLI cleans everything it prints (text, warnings and errors), `--json` output escapes DEL and C1 as `\u00XX`, and the TUI blanks any control character left in a rendered frame (`widgets/control_guard.rs`).
 - **No code from the current directory**: when the `sqlite3` command is missing or fails, the Antigravity provider reads the conversation index with `python3 -I`. Isolated mode keeps Python from importing a `json.py` found in the directory `panoptes` was started from.
-- **PID & prompt safety**: built-in providers re-verify process liveness, PID ownership (against PID reuse), and prompt status before typing `SanitizedMessage` without stealing focus.
+- **PID & prompt safety**: built-in providers re-verify process liveness, PID ownership (against PID reuse), and prompt status before typing `SanitizedMessage` without stealing focus. They do so while they hold the terminal's delivery lock, so a message that waited for another one is checked against the session as that one left it.
 
 ### Platform Runtime Files
 
@@ -521,6 +527,7 @@ For the complete end-to-end playbook (discovery, protocol mapping, templates, te
 | **Auto-discovered plugins** | `~/Library/Application Support/panoptes/plugins/` | `$XDG_CONFIG_HOME/panoptes/plugins/` (else `~/.config/panoptes/plugins/`) | `%APPDATA%\panoptes\plugins\` |
 | **TUI tab groups** | `~/Library/Application Support/panoptes/groups.json` | `$XDG_CONFIG_HOME/panoptes/groups.json` (else `~/.config/panoptes/groups.json`) | `%APPDATA%\panoptes\groups.json` |
 | **Damaged state files, kept by the next save** | `<state file>.corrupt-<unix ms>` | same | same |
+| **Delivery locks** (empty files, one per terminal, kept) | `~/Library/Caches/panoptes/locks/` | `$XDG_STATE_HOME/panoptes/locks/` (else `~/.local/state/panoptes/locks/`) | none |
 | **Dashboard default log** | `~/Library/Caches/panoptes/panoptes.log` | `$XDG_STATE_HOME/panoptes/panoptes.log` (else `~/.local/state/panoptes/panoptes.log`) | `%LOCALAPPDATA%\panoptes\panoptes.log` |
 
 ### Logging (`crates/panoptes-dash/src/bootstrap/logging.rs`)
