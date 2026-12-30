@@ -247,6 +247,8 @@ pub(crate) struct FakeAdapter {
     pub(crate) quota_delay: Mutex<Option<Duration>>,
     /// Calls of `poll_quota`.
     pub(crate) quota_polls: Arc<CallGauge>,
+    /// When set, the next `poll_quota` panics.
+    pub(crate) quota_panics: AtomicBool,
     pub(crate) conversations: Mutex<HashMap<String, SessionConversation>>,
     pub(crate) poll_error: Mutex<Option<String>>,
     pub(crate) links_error: Mutex<Option<String>>,
@@ -299,6 +301,7 @@ impl FakeAdapter {
             quota_error: Mutex::new(None),
             quota_delay: Mutex::new(None),
             quota_polls: Arc::default(),
+            quota_panics: AtomicBool::new(false),
             conversations: Mutex::new(HashMap::new()),
             poll_error: Mutex::new(None),
             links_error: Mutex::new(None),
@@ -503,6 +506,10 @@ impl AgentAdapter for FakeAdapter {
     async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
         let delay = *lock(&self.quota_delay);
         self.quota_polls.call(delay).await;
+        assert!(
+            !self.quota_panics.swap(false, Ordering::SeqCst),
+            "scripted panic"
+        );
         if let Some(err) = lock(&self.quota_error).clone() {
             return Err(AdapterError::other(err));
         }
