@@ -25,12 +25,8 @@ impl TerminalBackend for UnknownTty {
                 "terminal switching for {tty} is not supported on this OS"
             )));
         }
-        running_scriptable_terminals(env)
-            .iter()
-            .find_map(|backend| backend.focus(env, target).ok())
-            .ok_or_else(|| {
-                TerminalError::TargetNotFound(format!("no supported terminal window matched {tty}"))
-            })
+        let not_found = format!("no supported terminal window matched {tty}");
+        first_success(env, not_found, |backend| backend.focus(env, target))
     }
 
     fn send_text(
@@ -49,11 +45,34 @@ impl TerminalBackend for UnknownTty {
         if !env.platform.is_macos() {
             return Err(TerminalError::Unsupported(no_host));
         }
-        running_scriptable_terminals(env)
-            .iter()
-            .find_map(|backend| backend.send_text(env, target, message).ok())
-            .ok_or(TerminalError::TargetNotFound(no_host))
+        first_success(env, no_host, |backend| {
+            backend.send_text(env, target, message)
+        })
     }
+}
+
+/// Runs `attempt` on each running scriptable terminal until one succeeds.
+///
+/// When none does, a terminal that could not be asked (e.g. for lack of the macOS Automation
+/// permission) explains more than one that answered it has no such tab, because the tab may
+/// well be there. So its error is returned, and `not_found` only without any.
+fn first_success(
+    env: &TerminalEnv<'_>,
+    not_found: String,
+    attempt: impl Fn(&dyn TerminalBackend) -> Result<String, TerminalError>,
+) -> Result<String, TerminalError> {
+    let mut failure = None;
+    for backend in running_scriptable_terminals(env) {
+        match attempt(backend.as_ref()) {
+            Ok(done) => return Ok(done),
+            Err(TerminalError::TargetNotFound(_)) => {}
+            Err(err) => {
+                tracing::debug!(error = %err, "could not look for the session in a running terminal");
+                failure.get_or_insert(err);
+            }
+        }
+    }
+    Err(failure.unwrap_or(TerminalError::TargetNotFound(not_found)))
 }
 
 /// Terminal.app and iTerm2, whichever are running. Checking first matters: telling a
@@ -78,6 +97,7 @@ mod tests {
     use super::*;
     use crate::terminal::testing::FakeRunner;
     use crate::terminal::{CommandOutput, Platform, sanitize_message};
+    use rstest::rstest;
 
     const TARGET: SessionTarget<'static> = SessionTarget {
         pid: 42,
@@ -147,6 +167,59 @@ mod tests {
             err.to_string(),
             "no supported terminal window matched /dev/ttys005"
         );
+    }
+
+    const DENIED: &str = "execution error: Not authorized to send Apple events (-1743)";
+
+    /// Focuses, then sends to [`TARGET`], and returns both outcomes.
+    fn focus_and_send(fake: &FakeRunner) -> [Result<String, String>; 2] {
+        let msg = sanitize_message("hi").unwrap();
+        [
+            UnknownTty.focus(&fake.env(), &TARGET),
+            UnknownTty.send_text(&fake.env(), &TARGET, &msg),
+        ]
+        .map(|outcome| outcome.map_err(|err| err.to_string()))
+    }
+
+    #[rstest]
+    #[case::first_denied(CommandOutput::failed(DENIED), CommandOutput::ok("not_found"))]
+    #[case::second_denied(CommandOutput::ok("not_found"), CommandOutput::failed(DENIED))]
+    fn a_terminal_that_could_not_be_asked_is_reported(
+        #[case] terminal_app: CommandOutput,
+        #[case] iterm2: CommandOutput,
+    ) {
+        let fake = running(&["Terminal", "iTerm2"])
+            .on_script("tell application \"Terminal\"", terminal_app)
+            .on_script("tell application \"iTerm\"", iterm2);
+        for outcome in focus_and_send(&fake) {
+            assert_eq!(outcome, Err(format!("osascript failed: {DENIED}")));
+        }
+        let scripts = fake.argvs().iter().filter(|a| a[0] == "osascript").count();
+        assert_eq!(scripts, 4, "both terminals are tried each time");
+    }
+
+    #[test]
+    fn a_pending_permission_prompt_is_reported() {
+        let fake = FakeRunner::new()
+            .on_program("pgrep", CommandOutput::ok("1\n"))
+            .on_program_err("osascript", FakeRunner::timeout);
+        for outcome in focus_and_send(&fake) {
+            let err = outcome.unwrap_err();
+            assert!(err.contains("Automation permission"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_could_not_be_asked_does_not_stop_the_search() {
+        let fake = running(&["Terminal", "iTerm2"])
+            .on_script(
+                "tell application \"Terminal\"",
+                CommandOutput::failed(DENIED),
+            )
+            .on_script("tell application \"iTerm\"", CommandOutput::ok("ok"));
+        for outcome in focus_and_send(&fake) {
+            assert_eq!(outcome, Ok("iTerm2 /dev/ttys005".into()));
+        }
     }
 
     #[test]
