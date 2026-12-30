@@ -14,7 +14,7 @@ use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, PollContext};
 use panoptes_dash_core::engine::{DashboardEngine, INGEST_CAPACITY};
 use panoptes_dash_core::peer_links::PeerLinkStore;
 use panoptes_dash_core::plugin_host::{
-    StdioPluginAdapter, default_plugin_dir, discover_plugin_executables,
+    PluginHostError, StdioPluginAdapter, default_plugin_dir, discover_plugin_executables,
 };
 use panoptes_dash_protocol::PluginNotification;
 use panoptes_dash_providers::register_builtin_providers;
@@ -104,9 +104,9 @@ pub fn plugin_sources(plugin_dir: Option<&Path>, explicit: &[String]) -> Vec<Plu
 /// Spawns each plugin and registers the ones that complete their handshake.
 ///
 /// A plugin whose handshake claims an `agent_id` that is already registered (a built-in
-/// provider's, or an earlier plugin's) is shut down instead: [`AdapterRegistry::find`] returns
-/// the first match, so registering it would leave it silently unreachable. Returns one warning
-/// per plugin that failed to start or was refused.
+/// provider's, or an earlier plugin's) is shut down by the plugin host instead, before any of
+/// its notifications are let through. Returns one warning per plugin that failed to start or was
+/// refused.
 async fn start_plugins(
     registry: &mut AdapterRegistry,
     sources: Vec<PluginSource>,
@@ -116,25 +116,20 @@ async fn start_plugins(
     for source in sources {
         let started = match &source {
             PluginSource::Discovered(path) => {
-                StdioPluginAdapter::spawn_executable(path, notifications.clone()).await
+                StdioPluginAdapter::spawn_executable(path, registry, notifications.clone()).await
             }
             PluginSource::Explicit(command) => {
-                StdioPluginAdapter::spawn(command, notifications.clone()).await
+                StdioPluginAdapter::spawn(command, registry, notifications.clone()).await
             }
         };
         match started {
             Ok(adapter) => {
                 let agent_id = adapter.manifest().agent_id;
-                if registry.find(&agent_id).is_some() {
-                    adapter.shutdown().await;
-                    warnings.push(format!(
-                        "plugin `{source}` ignored: agent_id `{agent_id}` is already used by \
-                         another provider"
-                    ));
-                    continue;
-                }
                 info!(plugin = %source, %agent_id, "plugin started");
                 registry.register(Arc::new(adapter));
+            }
+            Err(err @ PluginHostError::AgentIdTaken { .. }) => {
+                warnings.push(format!("plugin `{source}` ignored: {err}"));
             }
             Err(err) => warnings.push(format!("plugin `{source}` failed to start: {err:#}")),
         }
@@ -274,8 +269,8 @@ mod tests {
         assert_eq!(explicit("node x.js").to_string(), "node x.js");
     }
 
-    /// A plugin that answers the handshake as `agent_id`, and on `agent.shutdown` creates
-    /// `<path>.shutdown` and exits.
+    /// A plugin that answers the handshake as `agent_id`, then pushes the removal of the session
+    /// `s1` of that agent, and on `agent.shutdown` creates `<path>.shutdown` and exits.
     #[cfg(unix)]
     fn write_handshake_plugin(path: &Path, agent_id: &str) {
         let script = r#"#!/bin/sh
@@ -284,7 +279,8 @@ while IFS= read -r line; do
   id=${id%%,*}
   case "$line" in
     *'"method":"agent.handshake"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" '{"agent_id":"AGENT_ID","display_name":"Plugin","protocol_version":"0.1.0"}' ;;
+      printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" '{"agent_id":"AGENT_ID","display_name":"Plugin","protocol_version":"0.1.0"}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"agent.session_remove","params":{"agent_id":"AGENT_ID","session_id":"s1"}}' ;;
     *'"method":"agent.shutdown"'*)
       : > "$0.shutdown"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"ok":true}}\n' "$id"; exit 0 ;;
@@ -338,7 +334,7 @@ done
         let taken_id = builtins[0].agent_id.clone();
         let plugin = cfg.path().join("plugins/dup-builtin");
         write_handshake_plugin(&plugin, &taken_id);
-        let (tx, _rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel(8);
 
         let warnings = start_plugins(
             &mut registry,
@@ -359,6 +355,8 @@ done
             shutdown_marker(&plugin).exists(),
             "the refused plugin was not shut down"
         );
+        let pushed = rx.try_recv();
+        assert!(pushed.is_err(), "the refused plugin pushed {pushed:?}");
     }
 
     #[cfg(unix)]

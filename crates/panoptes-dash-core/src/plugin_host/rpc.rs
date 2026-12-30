@@ -17,6 +17,7 @@
 //! it waits on adapters) makes room or stops.
 
 use super::lines::{BoundedLines, Line, MAX_LINE_BYTES};
+use super::push_gate::PushGate;
 use crate::display_text::{clean_line, clean_text};
 use panoptes_dash_protocol::{
     JsonRpcError, JsonRpcNotificationEnvelope, JsonRpcRequest, JsonRpcResponse, PluginNotification,
@@ -223,6 +224,8 @@ pub(super) struct RpcClient {
     /// Tells the writer to close the plugin's stdin.
     close_stdin: Arc<Notify>,
     pending: Arc<Pending>,
+    /// Tells the reader whose pushes to forward; `None` once it has.
+    accept_pushes: Option<oneshot::Sender<String>>,
     next_id: AtomicU64,
     writer: AbortHandle,
     reader: AbortHandle,
@@ -230,7 +233,8 @@ pub(super) struct RpcClient {
 
 impl RpcClient {
     /// Starts a client writing requests to `writer` and routing the lines read from `reader`:
-    /// replies to waiting calls, notifications to `events`. `label` names the plugin in logs.
+    /// replies to waiting calls, notifications to `events` once [`Self::accept_pushes`] allows
+    /// it. `label` names the plugin in logs.
     pub(super) fn start<W, R>(
         writer: W,
         reader: R,
@@ -261,14 +265,31 @@ impl RpcClient {
         let (outbox, requests) = mpsc::channel(OUTBOX_CAPACITY);
         let writer = write_loop(writer, requests, Arc::clone(&close_stdin), label.clone());
         let lines = BoundedLines::new(reader, max_line_bytes);
-        let reader = read_loop(lines, Arc::clone(&pending), events, label);
+        let (accept_pushes, accepted) = oneshot::channel();
+        let pushes = Pushes {
+            gate: PushGate::new(label.clone()),
+            accepted: Some(accepted),
+            events,
+        };
+        let reader = read_loop(lines, Arc::clone(&pending), pushes, label);
         Self {
             outbox,
             close_stdin,
             pending,
+            accept_pushes: Some(accept_pushes),
             next_id: AtomicU64::new(1),
             writer: tokio::spawn(writer).abort_handle(),
             reader: tokio::spawn(reader).abort_handle(),
+        }
+    }
+
+    /// Forwards the plugin's notifications about `agent_id` from now on, starting with those
+    /// already received. Until then none are forwarded, and those about another agent never are
+    /// (see [`PushGate`]).
+    pub(super) fn accept_pushes(&mut self, agent_id: String) {
+        if let Some(accept) = self.accept_pushes.take() {
+            // The reader is gone only when it failed, and has nothing to forward then.
+            let _ = accept.send(agent_id);
         }
     }
 
@@ -441,15 +462,64 @@ async fn write_rest<W: AsyncWrite + Unpin>(writer: &mut W, rest: &[u8]) -> io::R
     writer.flush().await
 }
 
+/// The way from the reader to the engine for the plugin's notifications.
+struct Pushes {
+    gate: PushGate,
+    /// Receives the `agent_id` the plugin may push about, once its manifest is accepted; `None`
+    /// after that.
+    accepted: Option<oneshot::Receiver<String>>,
+    events: mpsc::Sender<PluginNotification>,
+}
+
+impl Pushes {
+    /// Waits until the plugin's manifest is accepted and returns its `agent_id`, once. `None`
+    /// if that can no longer happen. Losing nothing when dropped, it can be called again.
+    async fn accepted(&mut self) -> Option<String> {
+        let agent_id = self.accepted.as_mut()?.await.ok();
+        self.accepted = None;
+        agent_id
+    }
+
+    /// Forwards what was held until now, and pushes about `agent_id` from now on.
+    async fn open(&mut self, agent_id: String) {
+        for notification in self.gate.open(agent_id) {
+            self.send(notification).await;
+        }
+    }
+
+    /// Forwards `notification`, which took `bytes` of JSON, as far as the gate lets it through.
+    async fn push(&mut self, notification: PluginNotification, bytes: usize) {
+        if let Some(notification) = self.gate.admit(notification, bytes) {
+            self.send(notification).await;
+        }
+    }
+
+    /// Waits for room in the event channel.
+    async fn send(&self, notification: PluginNotification) {
+        let method = notification.method();
+        if self.events.send(notification).await.is_err() {
+            debug!(method, "no receiver for plugin notification");
+        }
+    }
+}
+
 async fn read_loop<R: AsyncRead + Unpin>(
     mut lines: BoundedLines<R>,
     pending: Arc<Pending>,
-    events: mpsc::Sender<PluginNotification>,
+    mut pushes: Pushes,
     label: String,
 ) {
     loop {
-        match lines.next_line().await {
-            Ok(Some(Line::Whole(line))) => route_line(&line, &pending, &events, &label).await,
+        let line = tokio::select! {
+            biased;
+            Some(agent_id) = pushes.accepted() => {
+                pushes.open(agent_id).await;
+                continue;
+            }
+            line = lines.next_line() => line,
+        };
+        match line {
+            Ok(Some(Line::Whole(line))) => route_line(&line, &pending, &mut pushes, &label).await,
             Ok(Some(Line::TooLong(start))) => {
                 skip_long_line(&start, lines.max_bytes(), &pending, &label);
             }
@@ -462,6 +532,10 @@ async fn read_loop<R: AsyncRead + Unpin>(
     }
     debug!(plugin = %label, "plugin stdout closed");
     pending.close();
+    // A plugin can push and exit before its manifest was looked at.
+    if let Some(agent_id) = pushes.accepted().await {
+        pushes.open(agent_id).await;
+    }
 }
 
 /// Logs a line that is too long to read, and fails the call it answers if `start` tells which
@@ -511,21 +585,13 @@ fn leading_id(start: &[u8]) -> Option<u64> {
     id
 }
 
-/// Routes one line: a reply to its caller, a notification to `events` (waiting for room).
-async fn route_line(
-    line: &[u8],
-    pending: &Pending,
-    events: &mpsc::Sender<PluginNotification>,
-    label: &str,
-) {
+/// Routes one line: a reply to its caller, a notification to `pushes` (waiting for room).
+async fn route_line(line: &[u8], pending: &Pending, pushes: &mut Pushes, label: &str) {
     match parse_inbound(line) {
         Ok(None) => {}
         Ok(Some(Inbound::Response(response))) => deliver_reply(response, pending, label),
         Ok(Some(Inbound::Notification(notification))) => {
-            let method = notification.method();
-            if events.send(*notification).await.is_err() {
-                debug!(plugin = %label, method, "no receiver for plugin notification");
-            }
+            pushes.push(*notification, line.len()).await;
         }
         Err(reason) => {
             warn!(plugin = %label, %reason, "skipping malformed line from plugin stdout");
@@ -662,31 +728,42 @@ mod tests {
     fn connect_with_line_limit(
         bytes: usize,
     ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
-        connect_to(64 * 1024, 64, bytes)
+        connect_to(64 * 1024, 64, bytes, true)
+    }
+
+    /// Like [`connect_with_capacity`], before the plugin's manifest is accepted.
+    fn connect_unaccepted(
+        capacity: usize,
+    ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
+        connect_to(64 * 1024, capacity, MAX_LINE_BYTES, false)
     }
 
     fn connect_with(
         stdin_buffer: usize,
         event_capacity: usize,
     ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
-        connect_to(stdin_buffer, event_capacity, MAX_LINE_BYTES)
+        connect_to(stdin_buffer, event_capacity, MAX_LINE_BYTES, true)
     }
 
     fn connect_to(
         stdin_buffer: usize,
         event_capacity: usize,
         max_line_bytes: usize,
+        accept_pushes: bool,
     ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
         let (host_writer, peer_reader) = tokio::io::duplex(stdin_buffer);
         let (peer_writer, host_reader) = tokio::io::duplex(64 * 1024);
         let (events_tx, events_rx) = mpsc::channel(event_capacity);
-        let client = RpcClient::start_with_line_limit(
+        let mut client = RpcClient::start_with_line_limit(
             host_writer,
             host_reader,
             events_tx,
             "fake".into(),
             max_line_bytes,
         );
+        if accept_pushes {
+            client.accept_pushes("a".into());
+        }
         let peer = FakePeer {
             requests: BufReader::new(peer_reader).lines(),
             replies: peer_writer,
@@ -970,6 +1047,49 @@ mod tests {
         for id in ["1", "2", "3"] {
             assert_eq!(events.recv().await, Some(removed(id)));
         }
+    }
+
+    #[tokio::test]
+    async fn notifications_are_held_until_the_manifest_is_accepted() {
+        // Room for one at a time: the others wait for it while more lines arrive.
+        let (mut client, mut peer, mut events) = connect_unaccepted(1);
+        let early = ["s1", "s2", "s3"];
+        for id in early {
+            peer.send(&remove(id)).await;
+        }
+        let (result, ()) = tokio::join!(client.call("m", None, TIMEOUT), async {
+            let (id, _) = peer.next_request().await;
+            peer.send(&result_reply(id, json!(1))).await;
+        });
+        // The reply came after the notifications, so all of them have been read.
+        assert_eq!(result.unwrap(), json!(1));
+        assert!(events.try_recv().is_err());
+
+        client.accept_pushes("a".into());
+        peer.send(&remove("s4")).await;
+        for id in early.into_iter().chain(["s4"]) {
+            assert_eq!(events.recv().await, Some(removed(id)));
+        }
+    }
+
+    #[tokio::test]
+    async fn notifications_held_when_the_plugin_exits_are_still_forwarded() {
+        let (mut client, mut peer, mut events) = connect_unaccepted(4);
+        peer.send(&remove("s1")).await;
+        drop(peer);
+        let ended = client.call("m", None, TIMEOUT).await;
+        assert!(ended.is_err(), "{ended:?}");
+        client.accept_pushes("a".into());
+        assert_eq!(events.recv().await, Some(removed("s1")));
+        assert_eq!(events.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn notifications_of_a_refused_plugin_are_never_forwarded() {
+        let (client, mut peer, mut events) = connect_unaccepted(4);
+        peer.send(&remove("s1")).await;
+        drop(client);
+        assert_eq!(events.recv().await, None);
     }
 
     #[tokio::test(start_paused = true)]

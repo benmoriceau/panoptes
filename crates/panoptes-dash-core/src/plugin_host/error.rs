@@ -42,4 +42,13 @@ pub enum PluginHostError {
         /// The plugin's command, as given.
         plugin: String,
     },
+    /// The plugin's `agent_id` belongs to an adapter that is already registered, a built-in
+    /// provider or another plugin, which this one would shadow or impersonate.
+    #[error("agent_id `{agent_id}` is already used by another provider")]
+    AgentIdTaken {
+        /// The plugin's command, as given.
+        plugin: String,
+        /// The id it claims.
+        agent_id: String,
+    },
 }

@@ -29,7 +29,7 @@ Identifies an agent provider (returned by `agent.handshake`, and listed in `Dash
 
 | Field | Type | Required / Default | Description |
 |---|---|---|---|
-| `agent_id` | `string` | Required | Stable provider identifier (e.g. `"opencode"`, `"codex-cli"`). Sessions carry the same `agent_id`. Must be unique: a plugin claiming an id already used by a built-in provider or by an earlier plugin is shut down after its handshake and reported as a startup warning. |
+| `agent_id` | `string` | Required | Stable provider identifier (e.g. `"opencode"`, `"codex-cli"`). Sessions carry the same `agent_id`. Must be unique: a plugin claiming an id already used by a built-in provider or by an earlier plugin is shut down after its handshake and reported as a startup warning, and nothing it pushed is used. |
 | `display_name` | `string` | Required | Human-readable agent name shown in the dashboard. |
 | `protocol_version` | `string` | Required | Protocol version spoken by the provider (currently `"0.1.0"`). |
 | `supports_poll` | `bool` | Optional (`true`) | Core may call `agent.list_sessions`, `agent.list_links`, and `agent.get_conversation`. |
@@ -394,6 +394,16 @@ Notifications (`PluginNotification`) may be emitted asynchronously over `stdout`
 | `agent.links_snapshot` | `{"agent_id": string, "links": SessionLink[]}` | Replaces all pushed links for `agent_id`. |
 | `agent.conversation_snapshot` | `{"conversation": SessionConversation}` | Stores transcript in `PushedConversations` cache (used when `supports_poll == false` or polled transcript is empty). |
 
+**A plugin pushes about its own agent only.** The `agent_id` of a notification must be the one in the plugin's handshake manifest, compared exactly. An empty one stands for the plugin's own. The core drops the rest before it reaches the engine:
+
+- A notification about another agent is dropped whole: `session.agent_id` in `agent.session_upsert`, `conversation.agent_id` in `agent.conversation_snapshot`, and the top-level `agent_id` in the others.
+- In an `agent.sessions_snapshot`, listed sessions of another agent are left out. The other sessions still count as the plugin's complete set.
+- In an `agent.links_snapshot`, a link needs at least one endpoint in the plugin's own agent, and is left out otherwise. The other endpoint may be a session of any agent, so a plugin can report that its sessions talk to those of another agent.
+
+What is dropped is logged, as a warning the first time and then each time the number of dropped notifications has doubled.
+
+A plugin may push before it has answered `agent.handshake`. The core holds up to 8 MiB of such notifications, then checks and applies them in order once it has accepted the manifest. Those beyond 8 MiB are dropped.
+
 Any notification targeting a session the user dismissed (`d` in the TUI) is ignored for the rest of the run.
 
 ### 3.6 Error Codes & Host Resilience
@@ -414,7 +424,7 @@ Host behavior on plugin input and output:
 - **Over-long lines**: a line of more than 64 MiB is logged at `warn` level and skipped up to its newline; the lines after it are read as usual. If it is a reply with its `id` before `result` or `error`, as in the examples above, its call fails at once with `TransportError::ReplyTooLong`. Otherwise the core cannot tell which call it answers, and that call times out.
 - **Late replies**: responses arriving after their call timed out or was cancelled are dropped.
 - **Slow readers**: requests always arrive as whole lines. If the plugin stops reading `stdin`, calls time out as usual. When it reads again it gets what was already in the pipe, but not the requests that were still waiting in the core when their call timed out or was cancelled, so request `id`s can skip numbers.
-- **Backpressure**: notifications go through a bounded channel (`INGEST_CAPACITY = 1024`). When full, `RpcClient` pauses reading `stdout` until the engine drains room (notifications are never dropped, and the engine continues draining `ingest_rx` during polls so replies are not deadlocked).
+- **Backpressure**: notifications go through a bounded channel (`INGEST_CAPACITY = 1024`). When full, `RpcClient` pauses reading `stdout` until the engine drains room (no notification is dropped for lack of room there, and the engine continues draining `ingest_rx` during polls so replies are not deadlocked).
 - **EOF**: when the plugin closes `stdout`, all waiting calls immediately fail with `TransportError::Closed`.
 
 ### 3.7 Implementing a Plugin
