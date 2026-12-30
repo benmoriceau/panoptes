@@ -10,23 +10,27 @@ pub mod text;
 
 use crate::adapter::{AdapterError, AdapterResult};
 use crate::error::{SendError, StartSessionError};
-use crate::terminal::{self, LaunchCommand, SanitizedMessage};
-use panoptes_dash_protocol::{SendMessageResult, SessionSnapshot};
+use crate::terminal::{self, LaunchCommand, SanitizedMessage, VerifyTarget};
+use panoptes_dash_protocol::SendMessageResult;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-/// Callback that delivers a verified, sanitized message to a live session's terminal.
+/// Callback that delivers a sanitized message to a live session's terminal.
+///
+/// It calls the given [`VerifyTarget`] first, and again when it is this message's turn, and types
+/// nothing if either refuses. A provider passes its send-time check there instead of running it
+/// itself: other deliveries may come first, and leave the session waiting on a prompt.
 ///
 /// Production providers use [`system_deliver`]; tests substitute an in-memory recorder.
 pub type Deliver = Box<
-    dyn Fn(&SessionSnapshot, &SanitizedMessage) -> Result<SendMessageResult, SendError>
+    dyn Fn(&SanitizedMessage, VerifyTarget<'_>) -> Result<SendMessageResult, SendError>
         + Send
         + Sync,
 >;
 
 /// Default [`Deliver`] implementation backed by [`terminal::deliver_message`].
 pub fn system_deliver() -> Deliver {
-    Box::new(|session, message| terminal::deliver_message(session, message.as_str()))
+    Box::new(|message, verify| terminal::deliver_message(message.as_str(), verify))
 }
 
 /// Callback that launches a coding-agent command inside a new terminal tab, pane or window.

@@ -286,8 +286,8 @@ impl AgentAdapter for MyAgentAdapter {
 
 The engine's `deliver()` already validates the message (`SanitizedMessage`, max `16_000` chars), checks `ensure_sendable` on the cached snapshot, and passes you the provider's own polled `SessionSnapshot`. Inside your adapter's `send_message`:
 
-1. **Re-verify the target live at send time**: re-read the session's state record/IPC directly, verify process liveness and non-reuse of PID (`ps -o etime=` if delivering to a terminal PID), and reject closed or prompt-blocked sessions with typed `SendError::{Closed, NotFound, WaitingForInput, Delivery}`.
-2. **Deliver safely**: either call the agent's authenticated local IPC/RPC or `panoptes_dash_core::terminal::deliver_message_with(&TerminalEnv::system(), &verified_session, message.as_str())`. Never pass untrusted text to a shell or splice it into AppleScript.
+1. **Re-verify the target live at send time**: write a check that re-reads the session's state record/IPC directly, verifies process liveness and non-reuse of PID (`ps -o etime=` if delivering to a terminal PID), and rejects closed or prompt-blocked sessions with typed `SendError::{Closed, NotFound, WaitingForInput, Delivery}`.
+2. **Deliver safely**: either call the agent's authenticated local IPC/RPC or `panoptes_dash_core::terminal::deliver_message(message.as_str(), &verify)` through the injected `provider_support::Deliver`. Pass the check as `verify` instead of running it yourself: it is called first, and again when it is this message's turn to be typed, under a lock that keeps other messages out of that terminal. Everything typed into a session goes this way, `/model` commands included. Never pass untrusted text to a shell or splice it into AppleScript.
 3. If live target re-verification is not yet reliable, leave `supports_send_message: false`.
 
 ### 4A.5 Implementing `start_session` Safely *(only if `supports_start_session: true`)*

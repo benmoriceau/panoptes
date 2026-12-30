@@ -484,8 +484,8 @@ impl AntigravityState {
     ) -> Result<SendMessageResult, SendError> {
         let app_dirs = discover_app_dirs(&self.root_dir)
             .map_err(|err| SendError::Delivery(format!("cannot inspect Antigravity dir: {err}")))?;
-        let target = verify_send_target(&app_dirs, &*self.env.runner, session)?;
-        (self.env.deliver)(&target, message)
+        let verify = || verify_send_target(&app_dirs, &*self.env.runner, session);
+        (self.env.deliver)(message, &verify)
     }
 
     /// Launches a new interactive Antigravity CLI (`agy`) session in a terminal window/tab.
@@ -624,9 +624,9 @@ impl AntigravityState {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             SetModelError::Failed(format!("cannot inspect Antigravity dir: {err}"))
         })?;
-        let target = verify_send_target(&app_dirs, &*self.env.runner, session)?;
+        let verify = || verify_send_target(&app_dirs, &*self.env.runner, session);
         let command = sanitize_message(&format!("/model {clean}"))?;
-        let sent = (self.env.deliver)(&target, &command)?;
+        let sent = (self.env.deliver)(&command, &verify)?;
         Ok(SetModelResult {
             ok: sent.ok,
             detail: sent.delivery,

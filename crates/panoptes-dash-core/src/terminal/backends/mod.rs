@@ -57,6 +57,9 @@ pub trait TerminalBackend {
     ) -> Result<String, TerminalError>;
 
     /// Types `message` into the session without stealing focus, then submits it exactly once.
+    ///
+    /// This takes several steps, so the caller makes sure that nothing else types into the same
+    /// terminal meanwhile, as [`deliver_message`](crate::terminal::deliver_message) does.
     fn send_text(
         &self,
         env: &TerminalEnv<'_>,

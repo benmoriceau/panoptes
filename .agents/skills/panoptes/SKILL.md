@@ -77,6 +77,8 @@ Use the full `session_id` or a unique prefix (from `list`):
 
 `send` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout, even with `--json`) when the message was not delivered (including self-sends, unknown/ambiguous `--from`, closed or waiting-for-input targets, or `"ok": false`).
 
+Several sessions can `send` to the same target at once: the messages are typed one after the other, in no particular order. A `send` waits up to 30 seconds for its turn, then fails with `another message is being delivered to this session` without typing anything; send it again.
+
 Messages reach only sessions discovered by their own provider (whose manifest sets `supports_send_message`), never sessions pushed by plugin notifications.
 
 ### Start a New Coding-Agent Session

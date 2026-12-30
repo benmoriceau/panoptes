@@ -94,8 +94,10 @@ impl ClaudeHome {
         let launcher = RecordingLaunch::default();
         let launch_sink = launcher.clone();
         let env = ClaudeEnv {
-            deliver: Box::new(move |session, message| {
-                sink.record(session, message.as_str());
+            deliver: Box::new(move |message, verify| {
+                verify()?;
+                sink.wait_for_turn();
+                sink.record(&verify()?, message.as_str());
                 Ok(SendMessageResult {
                     ok: true,
                     delivery: Some("recorded".into()),
@@ -131,7 +133,8 @@ impl ClaudeHome {
         let terminate_sink = terminator.clone();
         let sessions_dir = self.sessions_dir();
         let env = ClaudeEnv {
-            deliver: Box::new(|_, _| {
+            deliver: Box::new(|_, verify| {
+                verify()?;
                 Ok(SendMessageResult {
                     ok: true,
                     delivery: Some("recorded".into()),
@@ -262,20 +265,36 @@ pub(super) struct DeliveredMessage {
     pub text: String,
 }
 
+type Hook = Box<dyn FnOnce() + Send>;
+
 /// Fake terminal delivery that records every call.
-#[derive(Debug, Clone, Default)]
-pub(super) struct RecordingDelivery(Arc<Mutex<Vec<DeliveredMessage>>>);
+#[derive(Clone, Default)]
+pub(super) struct RecordingDelivery {
+    delivered: Arc<Mutex<Vec<DeliveredMessage>>>,
+    on_wait: Arc<Mutex<Option<Hook>>>,
+}
 
 impl RecordingDelivery {
+    /// Runs `hook` while the next message waits for its turn to be typed.
+    pub fn on_wait(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.on_wait.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    fn wait_for_turn(&self) {
+        if let Some(hook) = self.on_wait.lock().unwrap().take() {
+            hook();
+        }
+    }
+
     fn record(&self, session: &SessionSnapshot, text: &str) {
-        self.0.lock().unwrap().push(DeliveredMessage {
+        self.delivered.lock().unwrap().push(DeliveredMessage {
             session: session.clone(),
             text: text.to_string(),
         });
     }
 
     pub fn delivered(&self) -> Vec<DeliveredMessage> {
-        self.0.lock().unwrap().clone()
+        self.delivered.lock().unwrap().clone()
     }
 }
 
@@ -306,13 +325,11 @@ impl RecordingLaunch {
     }
 }
 
-type StopHook = Box<dyn FnOnce() + Send>;
-
 /// Fake process termination that records every pid it was asked to stop.
 #[derive(Clone, Default)]
 pub(super) struct RecordingTerminate {
     stopped: Arc<Mutex<Vec<u32>>>,
-    on_stop: Arc<Mutex<Option<StopHook>>>,
+    on_stop: Arc<Mutex<Option<Hook>>>,
 }
 
 impl RecordingTerminate {

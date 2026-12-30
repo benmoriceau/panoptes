@@ -1,5 +1,6 @@
 //! End-to-end tests of `ClaudeAdapter` over a temporary `~/.claude` directory.
 
+use super::discovery::pid_file_path;
 use super::test_support::{
     ClaudeHome, DEAD_PID, OTHER_LIVE_PID, PidJson, RecordingDelivery, append_line, live_pid,
     session_snapshot, set_mtime,
@@ -8,7 +9,8 @@ use super::*;
 use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, LaunchOptions, PollContext};
 use panoptes_dash_core::engine::DashboardEngine;
 use panoptes_dash_core::error::{
-    AdapterError, RestartSessionError, ResumeSessionError, SendError, StartSessionError,
+    AdapterError, RestartSessionError, ResumeSessionError, SendError, SetModelError,
+    StartSessionError,
 };
 use panoptes_dash_core::terminal::CommandOutput;
 use panoptes_dash_core::terminal::testing::FakeRunner;
@@ -538,6 +540,34 @@ async fn send_refuses_a_pid_without_a_pid_file() {
     let home = ClaudeHome::new();
     let unregistered = session_snapshot("s1", Some(live_pid()));
     assert_eq!(refusal(&home, &unregistered).await, SendError::Closed);
+}
+
+#[tokio::test]
+async fn a_session_that_ends_while_its_message_waits_for_its_turn_is_refused() {
+    let home = ClaudeHome::new();
+    let session = session_snapshot("s1", Some(live_pid()));
+    let pid_file = pid_file_path(&home.sessions_dir(), live_pid());
+    let (adapter, delivery) = home.recording_adapter();
+    let end_the_session = || {
+        home.write_pid_file(&PidJson::new(live_pid(), "s1"));
+        let pid_file = pid_file.clone();
+        delivery.on_wait(move || fs::remove_file(pid_file).unwrap());
+    };
+
+    end_the_session();
+    let sent = adapter.send_message(&session, &hello(), None).await;
+    assert!(
+        matches!(sent, Err(AdapterError::Send(SendError::Closed))),
+        "{sent:?}"
+    );
+
+    end_the_session();
+    let switched = adapter.set_model(&session, "opus").await;
+    assert!(
+        matches!(switched, Err(AdapterError::SetModel(SetModelError::Closed))),
+        "{switched:?}"
+    );
+    assert!(delivery.delivered().is_empty(), "nothing may be typed");
 }
 
 /// A poll blocked on the file system must not stall the async runtime: with a single

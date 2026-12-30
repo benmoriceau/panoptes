@@ -5,6 +5,9 @@
 //! | Log | `~/Library/Caches/panoptes/panoptes.log` | `$XDG_STATE_HOME/panoptes/panoptes.log` (`~/.local/state/panoptes/panoptes.log`) |
 //!
 //! On Windows it lives in `%LOCALAPPDATA%\panoptes\`.
+//!
+//! The locks that keep messages to one terminal apart are in `locks/` next to it
+//! ([`DeliveryLocks::system`](panoptes_dash_core::terminal::DeliveryLocks::system)).
 
 use std::path::PathBuf;
 
