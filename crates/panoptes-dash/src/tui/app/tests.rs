@@ -480,7 +480,7 @@ fn hiding_without_sessions_opens_nothing() {
 #[test]
 fn creating_a_tab_group_saves_and_reports_it() {
     let mut app = app();
-    press(&mut app, key(KeyCode::Char('n')));
+    press(&mut app, key(KeyCode::Char('N')));
     type_text(&mut app, "Ops");
     let effects = press(&mut app, key(KeyCode::Enter));
     assert!(matches!(&effects[..], [Effect::SaveTabGroups(store)] if store.groups() == ["Ops"]));
@@ -491,7 +491,7 @@ fn creating_a_tab_group_saves_and_reports_it() {
 #[test]
 fn invalid_tab_group_names_keep_the_dialog_open_with_the_error() {
     let mut app = app();
-    press(&mut app, key(KeyCode::Char('n')));
+    press(&mut app, key(KeyCode::Char('N')));
     type_text(&mut app, "All");
     assert!(press(&mut app, key(KeyCode::Enter)).is_empty());
     let Modal::NewTabGroup(dialog) = &app.modal else {
@@ -507,7 +507,7 @@ fn assign_picker_creates_and_assigns_in_one_go() {
     let mut app = app();
     select(&mut app, 1);
     press(&mut app, key(KeyCode::Char('g')));
-    press(&mut app, key(KeyCode::Char('n')));
+    press(&mut app, key(KeyCode::Char('N')));
     assert!(matches!(
         &app.modal,
         Modal::NewTabGroup(dialog) if dialog.assign_on_create.as_ref().unwrap().session_id == WORKING_ID
@@ -783,7 +783,7 @@ fn composer_edits_and_pastes_into_the_draft() {
 #[test]
 fn paste_goes_to_the_new_tab_group_name() {
     let mut app = app();
-    press(&mut app, key(KeyCode::Char('n')));
+    press(&mut app, key(KeyCode::Char('N')));
     handle(&mut app, AppEvent::Paste("Back\nend".into()));
     let Modal::NewTabGroup(dialog) = &app.modal else {
         panic!("dialog closed");
@@ -1458,8 +1458,8 @@ fn app_only_mode_tracks_immediate_session_id_and_control_plane_launches() {
         },
     );
 
-    // 2. Control-plane launch from `n` (New Group).
-    press(&mut app, key(KeyCode::Char('n')));
+    // 2. Control-plane launch from `N` (New Group).
+    press(&mut app, key(KeyCode::Char('N')));
     type_text(&mut app, "Squad");
     press(&mut app, key(KeyCode::Tab));
     press(&mut app, key(KeyCode::Char(' ')));
@@ -1634,7 +1634,7 @@ fn deleting_group_on_all_or_ungrouped_tab_warns_and_opens_nothing() {
 #[test]
 fn creating_group_with_control_plane_launches_session_and_records_on_immediate_id() {
     let mut app = app();
-    press(&mut app, key(KeyCode::Char('n')));
+    press(&mut app, key(KeyCode::Char('N')));
     type_text(&mut app, "ControlOps");
     // Move to ControlPlane toggle and enable it.
     press(&mut app, key(KeyCode::Tab));
@@ -1696,7 +1696,7 @@ fn creating_group_with_control_plane_launches_session_and_records_on_immediate_i
 #[test]
 fn creating_group_with_control_plane_records_session_when_discovered_on_poll() {
     let mut app = app();
-    press(&mut app, key(KeyCode::Char('n')));
+    press(&mut app, key(KeyCode::Char('N')));
     type_text(&mut app, "Mesh");
     press(&mut app, key(KeyCode::Tab));
     press(&mut app, key(KeyCode::Char(' ')));

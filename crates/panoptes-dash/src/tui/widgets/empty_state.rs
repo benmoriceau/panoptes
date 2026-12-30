@@ -1,6 +1,6 @@
 //! Placeholder shown when no session matches the active tab and filters.
 
-use crate::tui::keymap::{DASHBOARD, DashboardCommand, hint_keys, keys_for};
+use crate::tui::keymap::{DASHBOARD, DashboardCommand, hint_keys, keys_for, primary_key};
 use crate::tui::state::{ActiveTab, StatusFilter};
 use crate::tui::theme::Theme;
 use ratatui::buffer::Buffer;
@@ -39,9 +39,9 @@ impl EmptyState<'_> {
         };
         let tabs = hint_keys(DASHBOARD, "Tabs");
         let assign = keys_for(DASHBOARD, DashboardCommand::AssignTabGroup);
+        let start = primary_key(DASHBOARD, DashboardCommand::NewSession);
         if self.app_created_only {
             let toggle = keys_for(DASHBOARD, DashboardCommand::ToggleAppCreated);
-            let start = keys_for(DASHBOARD, DashboardCommand::NewSession);
             return format!(
                 "No app-created sessions in {} {filters}.\n\nPress {start} to start a new \
                  session here, or press {toggle} to show all sessions.",
@@ -50,8 +50,9 @@ impl EmptyState<'_> {
         }
         match self.tab {
             ActiveTab::All => format!(
-                "No matching agent sessions right now {filters}.\n\nStart a coding-agent session \
-                 with '+' or in another terminal tab, or attach a 3rd-party plugin via --plugin."
+                "No matching agent sessions right now {filters}.\n\nPress {start} to start a \
+                 session here, start one in another terminal tab, or attach a 3rd-party plugin via \
+                 --plugin."
             ),
             ActiveTab::Ungrouped => format!(
                 "No matching agent sessions in Ungrouped {filters}.\n\nAll matching tiles are \

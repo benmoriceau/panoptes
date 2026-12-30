@@ -550,11 +550,11 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('g')], C::AssignTabGroup)
             .hint("Grp")
             .placement(Placement::TabBar),
-        Binding::new(&[K::ch('n')], C::NewTabGroup)
-            .hint("New")
+        Binding::new(&[K::ch('N')], C::NewTabGroup)
+            .hint("New grp")
             .placement(Placement::TabBar),
         Binding::new(&[K::ch('D')], C::DeleteTabGroup)
-            .hint("Del")
+            .hint("Del grp")
             .placement(Placement::TabBar),
         Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
         Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
@@ -564,7 +564,9 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('f')], C::CycleFilter).hint("Filter"),
         Binding::new(&[K::ch('o')], C::ToggleSort).hint("Sort"),
         Binding::new(&[K::ch('a')], C::ToggleAppCreated).toggle_hint("All", "App-only"),
-        Binding::new(&[K::ch('+')], C::NewSession).hint("Start"),
+        Binding::new(&[K::ch('n'), K::ch('+')], C::NewSession)
+            .hint("New")
+            .show_keys(1),
         Binding::new(&[K::ch('r')], C::Refresh),
     ]
 };
@@ -769,7 +771,7 @@ pub static ASSIGN_TAB_GROUP: &[Binding<AssignCommand>] = {
             .hint("Apply")
             .show_keys(1)
             .tone(HintTone::Primary),
-        Binding::new(&[K::ch('n')], C::NewTabGroup).hint("New"),
+        Binding::new(&[K::ch('N')], C::NewTabGroup).hint("New"),
         Binding::new(
             &[
                 K::ch('D'),
@@ -1256,7 +1258,7 @@ mod tests {
         assert_eq!(
             footer,
             "q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • \
-             x: Hide • c: Hide closed • f: Filter • o: Sort • a: App-only • +: Start"
+             x: Hide • c: Hide closed • f: Filter • o: Sort • a: App-only • n: New"
         );
     }
 
@@ -1281,7 +1283,7 @@ mod tests {
         let tab_bar = render(&hints(DASHBOARD, Placement::TabBar, |_| false));
         assert_eq!(
             tab_bar,
-            "S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • D: Del"
+            "S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • N: New grp • D: Del grp"
         );
     }
 
@@ -1314,7 +1316,7 @@ mod tests {
         );
         assert_eq!(
             render(&hints(ASSIGN_TAB_GROUP, Placement::Footer, |_| false)),
-            "jk/↓↑: Select • Enter: Apply • n: New • D: Del • Esc: Cancel"
+            "jk/↓↑: Select • Enter: Apply • N: New • D: Del • Esc: Cancel"
         );
         assert_eq!(
             render(&hints(NEW_TAB_GROUP, Placement::Footer, |_| false)),

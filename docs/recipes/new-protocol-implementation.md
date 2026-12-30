@@ -85,7 +85,7 @@ Regardless of track, verify every wire mapping against [`../PROTOCOL.md`](../PRO
 - **`ProviderManifest`**:
   - `protocol_version`: `PROTOCOL_VERSION.to_string()` (`"0.1.0"`).
   - `agent_id`: stable lowercase slug; **every** `SessionSnapshot` and `SessionConversation` you emit must carry this exact `agent_id` (foreign `agent_id`s in poll results are dropped and reported in `DashboardState::errors`; in push notifications they are dropped and logged).
-  - `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session`: set accurately. Setting `supports_start_session: true` adds the provider to the TUI's `+` "New Session" picker and `panoptes start`. Setting `supports_resume_session: true` makes `s` on its closed tiles (and `panoptes resume`) reopen the session through the provider.
+  - `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session`: set accurately. Setting `supports_start_session: true` adds the provider to the TUI's "Start New Session" picker (`n`) and `panoptes start`. Setting `supports_resume_session: true` makes `s` on its closed tiles (and `panoptes resume`) reopen the session through the provider.
 - **`SessionSnapshot`**:
   - Always set all required fields: `session_id`, `agent_id`, `agent_display_name`, `title`, `status`, `updated_at_ms`.
   - Always set `group_id: None` (the engine assigns cluster IDs during `clustering::build_clusters`).

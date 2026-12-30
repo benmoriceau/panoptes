@@ -9,9 +9,9 @@ expression: "render(&state(1), &TabGroupStore::new_in_memory(), 16)"
    ║Current: (Ungrouped)                                          ║
    ║                                                              ║
    ║  [0/u] (No group / Ungrouped) ✓                              ║
-   ║▶ [n]   + Create new group…                                   ║
+   ║▶ [N]   + Create new group…                                   ║
    ║                                                              ║
    ║                                                              ║
    ║                                                              ║
-   ║[jk/↓↑] Select  [Enter] Apply  [n] New  [D] Del  [Esc] Cancel ║
+   ║[jk/↓↑] Select  [Enter] Apply  [N] New  [D] Del  [Esc] Cancel ║
    ╚══════════════════════════════════════════════════════════════╝

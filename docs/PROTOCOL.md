@@ -35,7 +35,7 @@ Identifies an agent provider (returned by `agent.handshake`, and listed in `Dash
 | `supports_poll` | `bool` | Optional (`true`) | Core may call `agent.list_sessions`, `agent.list_links`, and `agent.get_conversation`. |
 | `supports_push` | `bool` | Optional (`false`) | Provider emits asynchronous push notifications. |
 | `supports_send_message` | `bool` | Optional (`false`) | Provider implements `agent.send_message`. Core never sends messages to a provider that leaves this `false`. |
-| `supports_start_session` | `bool` | Optional (`false`) | Provider implements `agent.start_session`. Dashboard only offers providers with this flag in the `+` "Start New Session" picker. |
+| `supports_start_session` | `bool` | Optional (`false`) | Provider implements `agent.start_session`. Dashboard only offers providers with this flag in the "Start New Session" picker (`n`). |
 | `supports_resume_session` | `bool` | Optional (`false`) | Provider implements `agent.resume_session`. Dashboard only resumes closed sessions of providers with this flag (`s` on a closed tile, `panoptes resume`). |
 | `supports_set_title` | `bool` | Optional (`false`) | Provider implements `agent.set_title` to update a session's concise functional title (max 5 words). |
 

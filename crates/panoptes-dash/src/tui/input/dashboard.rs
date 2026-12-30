@@ -58,7 +58,8 @@ mod tests {
     #[case::enter(KeyCode::Enter, Action::OpenDetail)]
     #[case::m(KeyCode::Char('m'), Action::ComposeToSelected)]
     #[case::g(KeyCode::Char('g'), Action::OpenAssignTabGroup)]
-    #[case::n(KeyCode::Char('n'), Action::OpenNewTabGroup)]
+    #[case::n(KeyCode::Char('n'), Action::OpenNewSession)]
+    #[case::upper_n(KeyCode::Char('N'), Action::OpenNewTabGroup)]
     #[case::upper_d(KeyCode::Char('D'), Action::RequestDeleteTabGroup)]
     #[case::plus(KeyCode::Char('+'), Action::OpenNewSession)]
     #[case::s(KeyCode::Char('s'), Action::SwitchToSelected)]
@@ -165,9 +166,9 @@ mod tests {
     }
 
     #[test]
-    fn n_opens_the_new_tab_group_dialog() {
+    fn upper_n_opens_the_new_tab_group_dialog() {
         let mut app = app();
-        press(&mut app, key(KeyCode::Char('n')));
+        press(&mut app, key(KeyCode::Char('N')));
         assert!(matches!(
             &app.modal,
             Modal::NewTabGroup(dialog) if dialog.assign_on_create.is_none()
@@ -270,7 +271,7 @@ mod tests {
         app.tab_groups.create_group("EmptyTab").unwrap();
         press(&mut app, key(KeyCode::Char('5')));
         assert!(app.visible_sessions().is_empty());
-        press(&mut app, key(KeyCode::Char('n')));
+        press(&mut app, key(KeyCode::Char('N')));
         assert!(matches!(app.modal, Modal::NewTabGroup(_)));
     }
 }

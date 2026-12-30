@@ -360,8 +360,8 @@ fn tui_tab_group_creation_assignment_and_persistence_across_restarts() {
         tui.wait_for_text("Grouped session tile", WAIT);
         wait_for_selected_claude_tile(&tui);
 
-        // Create tab group `Ops` (`n` -> type name -> Enter).
-        tui.send_key(Key::Char('n'));
+        // Create tab group `Ops` (`N` -> type name -> Enter).
+        tui.send_key(Key::Char('N'));
         tui.wait_for_text("Create", WAIT);
         tui.send_text("Ops");
         tui.send_key(Key::Enter);
@@ -463,15 +463,15 @@ fn tui_layout_positions_stay_identical_when_no_new_session_is_created() {
 fn tui_new_session_from_group_tab_attaches_automatically_and_delete_group_moves_to_ungrouped() {
     let rig = SimRig::new();
 
-    // First run: create group `Backend`, switch to it, start a new session with `+`, verify
+    // First run: create group `Backend`, switch to it, start a new session with `n`, verify
     // it auto-attaches to `Backend`, then delete `Backend` with `D` and verify tile moves to
     // `Ungrouped`.
     {
         let mut tui = spawn_tui(&rig, &[]);
         tui.wait_for_text("Start", WAIT);
 
-        // Create group `Backend` (`n` -> "Backend" -> Enter).
-        tui.send_key(Key::Char('n'));
+        // Create group `Backend` (`N` -> "Backend" -> Enter).
+        tui.send_key(Key::Char('N'));
         tui.wait_for_text("Create", WAIT);
         tui.send_text("Backend");
         tui.send_key(Key::Enter);
@@ -480,8 +480,8 @@ fn tui_new_session_from_group_tab_attaches_automatically_and_delete_group_moves_
         // Jump to `Backend` tab (`3`: All=1, Ungrouped=2, Backend=3).
         tui.send_key(Key::Char('3'));
 
-        // Open Start New Session (`+`) and verify the dialog shows `Group:  Backend`.
-        tui.send_key(Key::Char('+'));
+        // Open Start New Session (`n`) and verify the dialog shows `Group:  Backend`.
+        tui.send_key(Key::Char('n'));
         tui.wait_for_text("Group:  Backend", WAIT);
 
         // Tab to Prompt, enter prompt, submit.

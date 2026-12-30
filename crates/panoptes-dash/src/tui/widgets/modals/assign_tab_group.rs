@@ -215,7 +215,7 @@ mod tests {
             groups.create_group(&format!("G{i}")).unwrap();
         }
         let out = render(&state(13), &groups, 14);
-        assert!(out.contains("▶ [n]   + Create new group…"), "{out}");
+        assert!(out.contains("▶ [N]   + Create new group…"), "{out}");
         assert!(!out.contains("(No group / Ungrouped)"));
         assert!(out.contains("    [G11]"));
     }

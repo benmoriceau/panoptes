@@ -11,8 +11,8 @@ expression: "render(&state(1), &groups, 16)"
    ║  [0/u] (No group / Ungrouped)                                ║
    ║▶ [1] [Core]                                                  ║
    ║  [2] [Ops] ✓                                                 ║
-   ║  [n]   + Create new group…                                   ║
+   ║  [N]   + Create new group…                                   ║
    ║                                                              ║
    ║                                                              ║
-   ║[jk/↓↑] Select  [Enter] Apply  [n] New  [D] Del  [Esc] Cancel ║
+   ║[jk/↓↑] Select  [Enter] Apply  [N] New  [D] Del  [Esc] Cancel ║
    ╚══════════════════════════════════════════════════════════════╝

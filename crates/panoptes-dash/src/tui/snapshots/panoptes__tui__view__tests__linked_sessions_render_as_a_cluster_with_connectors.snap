@@ -4,7 +4,7 @@ expression: rendered
 ---
  ⚡ PANOPTES  │ Total: 4 · 1 linked grp  ◆ waiting for input: 1  ⚙ working: 1  ● idle: 1  ○ close: 1  │  Est: $22.12
  Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated 22:15:00 · every 1s
-  1: All (4)   2: Ungrouped (4)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • D: Del
+  1: All (4)   2: Ungrouped (4)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • N: New grp • D: Del grp
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭ Summary ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ This feature is not available because no orchestrator is present.                                                                                            │
@@ -33,4 +33,4 @@ expression: rendered
 │                                                                                                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Agent Alpha ──────────────────────────────────────╮╭ New Session ───────────────────────────────────────╮
- q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Hide • c: Hide closed • f: Filter • o: Sort • a: App-only • +: Start
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Hide • c: Hide closed • f: Filter • o: Sort • a: App-only • n: New
