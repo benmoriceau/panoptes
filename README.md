@@ -258,6 +258,12 @@ Tab groups are saved in `groups.json` (and control-plane status summaries in `su
 `~/Library/Application Support/panoptes/` on macOS, `$XDG_CONFIG_HOME/panoptes/` or
 `~/.config/panoptes/` on Linux.
 
+If one of the files there is damaged (or was written by a newer Panoptes), Panoptes starts
+without its content, warns you, and leaves it in place so that you can repair it and restart.
+The next change that Panoptes saves to that file first moves the damaged one to
+`<file>.corrupt-<time>` next to it. A file that Panoptes has no permission to read is never
+saved over.
+
 ### Logging
 
 | Mode | Destination | Default level |

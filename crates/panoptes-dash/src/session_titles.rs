@@ -4,12 +4,11 @@
 //! any coding agent (built-in or 3rd-party plugin) can set a concise functional role title (at
 //! most 5 words) that survives restarts and updates live across all providers.
 
+use panoptes_dash_core::state_file::{StateFile, StateFileError};
 use panoptes_dash_protocol::title::validate_session_title;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -35,31 +34,14 @@ pub enum TitleStoreError {
     /// The title failed protocol validation (empty, control characters, or > 5 words).
     #[error("invalid title: {0}")]
     InvalidTitle(String),
-    /// Reading or writing `titles.json` failed.
-    #[error("cannot access session titles at {path}: {source}")]
-    Io {
-        /// Path that failed.
-        path: PathBuf,
-        /// Underlying I/O error.
-        #[source]
-        source: std::io::Error,
-    },
-    /// Parsing `titles.json` failed.
-    #[error("invalid session titles file {path}: {source}")]
-    Parse {
-        /// Path that failed.
-        path: PathBuf,
-        /// Underlying JSON parse error.
-        #[source]
-        source: serde_json::Error,
-    },
 }
 
 /// Persistent map of explicit functional session titles, keyed by `<agent_id>/<session_id>`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionTitleStore {
     titles: BTreeMap<String, String>,
-    persist_path: Option<PathBuf>,
+    /// `None` for a store that lives in memory only.
+    file: Option<StateFile>,
 }
 
 impl SessionTitleStore {
@@ -74,67 +56,37 @@ impl SessionTitleStore {
         dirs::config_dir().map(|dir| dir.join("panoptes").join(TITLES_FILENAME))
     }
 
-    /// Loads from the default config path, returning an empty store plus an optional warning
-    /// if the file exists but cannot be read or parsed.
-    pub fn load_default() -> (Self, Option<TitleStoreError>) {
+    /// Loads titles from [`Self::default_path`]; see [`Self::load_from_path`].
+    pub fn load_default() -> (Self, Option<StateFileError>) {
         match Self::default_path() {
             Some(path) => Self::load_from_path(path),
             None => (Self::default(), None),
         }
     }
 
-    /// Loads from `path`, returning an empty store backed by `path` when missing or corrupt.
-    pub fn load_from_path(path: PathBuf) -> (Self, Option<TitleStoreError>) {
-        let raw = match fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return (
-                    Self {
-                        titles: BTreeMap::new(),
-                        persist_path: Some(path),
-                    },
-                    None,
-                );
-            }
-            Err(source) => {
-                return (
-                    Self {
-                        titles: BTreeMap::new(),
-                        persist_path: Some(path.clone()),
-                    },
-                    Some(TitleStoreError::Io { path, source }),
-                );
-            }
+    /// Loads from `path`, returning an empty store backed by `path` when the file is missing,
+    /// or cannot be read or used. In the last two cases the error is a non-fatal warning, and
+    /// [`Self::save`] keeps the file.
+    pub fn load_from_path(path: PathBuf) -> (Self, Option<StateFileError>) {
+        let file = StateFile::new(path);
+        let (titles, warning) = match file.load::<PersistedTitles>(STORE_VERSION) {
+            Ok(saved) => (saved.map_or_else(BTreeMap::new, |saved| saved.titles), None),
+            Err(err) => (BTreeMap::new(), Some(err)),
         };
-
-        match serde_json::from_str::<PersistedTitles>(&raw) {
-            Ok(parsed) => {
-                let titles = parsed
-                    .titles
-                    .into_iter()
-                    .filter_map(|(k, v)| validate_session_title(&v).ok().map(|clean| (k, clean)))
-                    .collect();
-                (
-                    Self {
-                        titles,
-                        persist_path: Some(path),
-                    },
-                    None,
-                )
-            }
-            Err(source) => (
-                Self {
-                    titles: BTreeMap::new(),
-                    persist_path: Some(path.clone()),
-                },
-                Some(TitleStoreError::Parse { path, source }),
-            ),
-        }
+        let titles = titles
+            .into_iter()
+            .filter_map(|(k, v)| validate_session_title(&v).ok().map(|clean| (k, clean)))
+            .collect();
+        let store = Self {
+            titles,
+            file: Some(file),
+        };
+        (store, warning)
     }
 
     /// Backing file path, when persisted on disk.
     pub fn persist_path(&self) -> Option<&Path> {
-        self.persist_path.as_deref()
+        self.file.as_ref().map(StateFile::path)
     }
 
     /// Looks up the explicit title for `endpoint`, if one is stored.
@@ -177,40 +129,19 @@ impl SessionTitleStore {
         }
     }
 
-    /// Persists the store atomically (write temp file in same directory, then rename).
-    pub fn save(&self) -> Result<(), TitleStoreError> {
-        let Some(path) = &self.persist_path else {
+    /// Writes the store atomically to the file it was loaded from (a no-op for an in-memory
+    /// store).
+    ///
+    /// # Errors
+    /// As [`StateFile::save`]; what was in the file is then kept.
+    pub fn save(&self) -> Result<(), StateFileError> {
+        let Some(file) = &self.file else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| TitleStoreError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let payload = PersistedTitles {
+        file.save(&PersistedTitles {
             version: STORE_VERSION,
             titles: self.titles.clone(),
-        };
-        let json = serde_json::to_string_pretty(&payload).expect("PersistedTitles is serializable");
-        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-        let mut file = fs::File::create(&tmp).map_err(|source| TitleStoreError::Io {
-            path: tmp.clone(),
-            source,
-        })?;
-        file.write_all(json.as_bytes())
-            .and_then(|()| file.write_all(b"\n"))
-            .and_then(|()| file.sync_all())
-            .map_err(|source| TitleStoreError::Io {
-                path: tmp.clone(),
-                source,
-            })?;
-        drop(file);
-        fs::rename(&tmp, path).map_err(|source| TitleStoreError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        Ok(())
+        })
     }
 }
 
@@ -222,6 +153,7 @@ fn endpoint_key(agent_id: &str, session_id: &str) -> String {
 mod tests {
     use super::*;
     use crate::tui::test_support::sample_sessions;
+    use std::fs;
     use tempfile::TempDir;
 
     fn ep(agent_id: &str, session_id: &str) -> SessionEndpoint {
@@ -250,6 +182,46 @@ mod tests {
             reloaded.get("antigravity", "s-1"),
             Some("Audit JWT token refresh")
         );
+    }
+
+    #[test]
+    fn saving_after_a_failed_load_keeps_the_original_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("titles.json");
+        let original = r#"{"titles": {"claude-code/s-1": "Audit tokens",}}"#;
+        fs::write(&path, original).unwrap();
+
+        let (mut store, warning) = SessionTitleStore::load_from_path(path.clone());
+        let warning = warning.expect("warning").to_string();
+        store.set(&ep("claude-code", "s-2"), "Fix login").unwrap();
+        store.save().unwrap();
+
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| p.to_string_lossy().contains("titles.json.corrupt-"))
+            .expect("backup");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        assert!(warning.contains(&backup.display().to_string()), "{warning}");
+        let (reloaded, warning) = SessionTitleStore::load_from_path(path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert_eq!(reloaded.get("claude-code", "s-2"), Some("Fix login"));
+    }
+
+    #[test]
+    fn unreadable_file_is_never_saved_over() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("titles.json");
+        fs::create_dir(&path).unwrap();
+        let (mut store, warning) = SessionTitleStore::load_from_path(path.clone());
+        assert!(warning.is_some());
+
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, "{}").unwrap();
+        store.set(&ep("claude-code", "s-2"), "Fix login").unwrap();
+        let err = store.save().unwrap_err();
+        assert!(matches!(err, StateFileError::NeverRead { .. }), "{err:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
     }
 
     #[test]

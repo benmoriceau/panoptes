@@ -6,16 +6,16 @@
 //!
 //! The store is an in-memory model: [`TabGroupStore::create_group`],
 //! [`TabGroupStore::assign_session`] and [`TabGroupStore::delete_group`] only validate and
-//! change memory. [`TabGroupStore::save`] writes the whole store atomically as JSON
+//! change memory. [`TabGroupStore::save`] writes the whole store as JSON
 //! (`{"version": 1, "groups": [...], "assignments": [...]}`, the original `groups.json` format)
-//! to the file it was loaded from; the TUI runs it as a background effect after each change.
+//! to the [`StateFile`] it was loaded from; the TUI runs it as a background effect after each
+//! change.
 
+use panoptes_dash_core::state_file::{StateFile, StateFileError};
 use panoptes_dash_protocol::SessionEndpoint;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use thiserror::Error;
 
 /// Maximum length (in Unicode scalar values) allowed for a tab group name.
@@ -51,54 +51,6 @@ pub enum TabGroupError {
     UnknownGroup {
         /// The requested name.
         name: String,
-    },
-}
-
-/// Why the tab group file could not be read or written.
-#[derive(Debug, Error)]
-pub enum TabGroupFileError {
-    /// The store file exists but could not be read.
-    #[error("groups store {}: {source}", path.display())]
-    Read {
-        /// Store file.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: io::Error,
-    },
-    /// The store file is not valid JSON for this format.
-    #[error("groups store {}: {source}", path.display())]
-    Parse {
-        /// Store file.
-        path: PathBuf,
-        /// Underlying parse error.
-        source: serde_json::Error,
-    },
-    /// The store could not be serialized.
-    #[error("Failed to serialize groups: {0}")]
-    Serialize(#[source] serde_json::Error),
-    /// The store's parent directory could not be created.
-    #[error("Failed to create {}: {source}", path.display())]
-    CreateDir {
-        /// Directory that could not be created.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: io::Error,
-    },
-    /// The temporary file could not be written.
-    #[error("Failed to write {}: {source}", path.display())]
-    WriteTemp {
-        /// Temporary file next to the store.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: io::Error,
-    },
-    /// The temporary file could not be moved over the store file.
-    #[error("Failed to save {}: {source}", path.display())]
-    Replace {
-        /// Store file.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: io::Error,
     },
 }
 
@@ -143,7 +95,8 @@ pub struct TabGroupStore {
     assignments: BTreeMap<SessionEndpoint, String>,
     /// Control plane session per canonical tab group name.
     control_planes: BTreeMap<String, SessionEndpoint>,
-    persist_path: Option<PathBuf>,
+    /// `None` for a store that lives in memory only.
+    file: Option<StateFile>,
 }
 
 impl TabGroupStore {
@@ -152,12 +105,12 @@ impl TabGroupStore {
         Self::empty(None)
     }
 
-    fn empty(persist_path: Option<PathBuf>) -> Self {
+    fn empty(file: Option<StateFile>) -> Self {
         Self {
             groups: Vec::new(),
             assignments: BTreeMap::new(),
             control_planes: BTreeMap::new(),
-            persist_path,
+            file,
         }
     }
 
@@ -168,7 +121,7 @@ impl TabGroupStore {
     }
 
     /// Loads tab groups from [`Self::default_path`]; see [`Self::load_from_path`].
-    pub fn load_default() -> (Self, Option<TabGroupFileError>) {
+    pub fn load_default() -> (Self, Option<StateFileError>) {
         match Self::default_path() {
             Some(path) => Self::load_from_path(path),
             None => (Self::new_in_memory(), None),
@@ -177,26 +130,28 @@ impl TabGroupStore {
 
     /// Loads tab groups and tile assignments from `path`, binding the store to it.
     ///
-    /// A missing file gives an empty store and no warning. An unreadable or invalid file gives
-    /// an empty store plus the error as a non-fatal warning. Loaded data is sanitized: reserved,
-    /// empty and case-insensitively duplicate names are dropped, long names are truncated, and
-    /// assignments to unknown groups or with empty IDs are dropped.
-    pub fn load_from_path(path: PathBuf) -> (Self, Option<TabGroupFileError>) {
-        match read_file(&path) {
-            Ok(None) => (Self::empty(Some(path)), None),
-            Ok(Some(file)) => {
-                let groups = sanitize_loaded_groups(file.groups);
-                let assignments = sanitize_loaded_assignments(file.assignments, &groups);
-                let control_planes = sanitize_loaded_control_planes(file.control_planes, &groups);
+    /// A missing file gives an empty store and no warning. A file that cannot be read or used
+    /// gives an empty store plus the error as a non-fatal warning; [`Self::save`] then keeps
+    /// that file. Loaded data is sanitized: reserved, empty and case-insensitively duplicate
+    /// names are dropped, long names are truncated, and assignments to unknown groups or with
+    /// empty IDs are dropped.
+    pub fn load_from_path(path: PathBuf) -> (Self, Option<StateFileError>) {
+        let file = StateFile::new(path);
+        match file.load::<PersistedGroupsFile>(FILE_VERSION) {
+            Ok(None) => (Self::empty(Some(file)), None),
+            Ok(Some(saved)) => {
+                let groups = sanitize_loaded_groups(saved.groups);
+                let assignments = sanitize_loaded_assignments(saved.assignments, &groups);
+                let control_planes = sanitize_loaded_control_planes(saved.control_planes, &groups);
                 let store = Self {
                     groups,
                     assignments,
                     control_planes,
-                    persist_path: Some(path),
+                    file: Some(file),
                 };
                 (store, None)
             }
-            Err(err) => (Self::empty(Some(path)), Some(err)),
+            Err(err) => (Self::empty(Some(file)), Some(err)),
         }
     }
 
@@ -362,12 +317,12 @@ impl TabGroupStore {
     /// store).
     ///
     /// # Errors
-    /// The file could not be serialized or written; the previous file is then left intact.
-    pub fn save(&self) -> Result<(), TabGroupFileError> {
-        let Some(path) = self.persist_path.as_deref() else {
+    /// As [`StateFile::save`]; what was in the file is then kept.
+    pub fn save(&self) -> Result<(), StateFileError> {
+        let Some(file) = &self.file else {
             return Ok(());
         };
-        let file = PersistedGroupsFile {
+        file.save(&PersistedGroupsFile {
             version: FILE_VERSION,
             groups: self.groups.clone(),
             assignments: self
@@ -388,9 +343,7 @@ impl TabGroupStore {
                     session_id: ep.session_id.clone(),
                 })
                 .collect(),
-        };
-        let json = serde_json::to_string_pretty(&file).map_err(TabGroupFileError::Serialize)?;
-        write_atomic(path, json.as_bytes())
+        })
     }
 }
 
@@ -409,26 +362,6 @@ fn is_reserved(name: &str) -> bool {
     RESERVED_NAMES
         .iter()
         .any(|reserved| name.eq_ignore_ascii_case(reserved))
-}
-
-/// `Ok(None)` if the file does not exist.
-fn read_file(path: &Path) -> Result<Option<PersistedGroupsFile>, TabGroupFileError> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(TabGroupFileError::Read {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    serde_json::from_str(&raw)
-        .map(Some)
-        .map_err(|source| TabGroupFileError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })
 }
 
 /// Sanitizes, truncates to [`MAX_TAB_GROUP_NAME_CHARS`], and drops empty, reserved and
@@ -498,38 +431,12 @@ fn sanitize_loaded_control_planes(
     control_planes
 }
 
-/// Writes `bytes` to a temporary file next to `path`, then renames it over `path`.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), TabGroupFileError> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
-    if let Some(parent) = parent {
-        fs::create_dir_all(parent).map_err(|source| TabGroupFileError::CreateDir {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-
-    let tmp_name = format!(".groups.json.tmp.{}", std::process::id());
-    let tmp_path = parent.map_or_else(|| PathBuf::from(&tmp_name), |p| p.join(&tmp_name));
-    fs::write(&tmp_path, bytes).map_err(|source| TabGroupFileError::WriteTemp {
-        path: tmp_path.clone(),
-        source,
-    })?;
-
-    if let Err(source) = fs::rename(&tmp_path, path) {
-        // Best-effort cleanup: the rename failure is the error worth reporting.
-        let _ = fs::remove_file(&tmp_path);
-        return Err(TabGroupFileError::Replace {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstest::rstest;
+    use std::fs;
+    use std::path::Path;
     use tempfile::{TempDir, tempdir};
 
     const AGENT: &str = "agent-alpha";
@@ -569,7 +476,7 @@ mod tests {
             groups: vec!["Existing".to_string()],
             assignments: BTreeMap::from([(endpoint("a", "s1"), "Existing".to_string())]),
             control_planes: BTreeMap::new(),
-            persist_path: Some(bad_path),
+            file: Some(StateFile::new(bad_path)),
         };
         (dir, store)
     }
@@ -783,39 +690,77 @@ mod tests {
         assert_eq!(names, ["groups.json"]);
     }
 
-    #[test]
-    fn corrupt_file_loads_empty_with_parse_warning() {
+    /// The files next to `path` that hold what a save moved out of its way, sorted by name.
+    fn backups(path: &Path) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("groups.json.corrupt-"))
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[rstest]
+    #[case::trailing_comma(br#"{"groups": ["Backend", "Infra",]}"#)]
+    #[case::truncated(br#"{"groups": ["Backend", "In"#)]
+    #[case::empty(b"")]
+    #[case::not_utf8(b"{\"groups\": [\"\xff\"]}")]
+    #[case::newer_format(br#"{"version": 2, "groups": ["Backend"], "extra": 1}"#)]
+    fn saving_after_a_failed_load_keeps_the_original_file(#[case] original: &[u8]) {
         let dir = tempdir().unwrap();
         let path = dir.path().join("groups.json");
-        fs::write(&path, "{not valid json").unwrap();
+        fs::write(&path, original).unwrap();
 
-        let (store, warning) = TabGroupStore::load_from_path(path.clone());
-
+        let (mut store, warning) = TabGroupStore::load_from_path(path.clone());
         assert!(store.groups().is_empty());
-        let warning = warning.expect("warning");
-        assert!(
-            matches!(warning, TabGroupFileError::Parse { .. }),
-            "{warning:?}"
+        let warning = warning.expect("warning").to_string();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            original,
+            "loading changes nothing"
         );
+
+        // The TUI saves clones of its store, one per change.
+        for name in ["One", "Two"] {
+            store.create_group(name).unwrap();
+            store.clone().save().unwrap();
+        }
+
+        let backups = backups(&path);
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        assert_eq!(fs::read(&backups[0]).unwrap(), original);
         assert!(
-            warning
-                .to_string()
-                .starts_with(&format!("groups store {}: ", path.display()))
+            warning.contains(&backups[0].display().to_string()),
+            "{warning}"
         );
+        let (reloaded, warning) = TabGroupStore::load_from_path(path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert_eq!(reloaded.groups(), ["One", "Two"]);
     }
 
     #[test]
-    fn unreadable_file_loads_empty_with_read_warning() {
+    fn unreadable_file_is_never_saved_over() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("groups.json");
+        // Reading a directory fails for every user, root included.
         fs::create_dir(&path).unwrap();
-
-        let (store, warning) = TabGroupStore::load_from_path(path);
-
+        let (mut store, warning) = TabGroupStore::load_from_path(path.clone());
         assert!(store.groups().is_empty());
         assert!(
-            matches!(warning, Some(TabGroupFileError::Read { .. })),
+            matches!(warning, Some(StateFileError::Read { .. })),
             "{warning:?}"
+        );
+
+        // Even once the file is readable again: the store never saw what is in it.
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, r#"{"groups": ["Backend"]}"#).unwrap();
+        store.create_group("One").unwrap();
+        let err = store.save().unwrap_err();
+        assert!(matches!(err, StateFileError::NeverRead { .. }), "{err:?}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"{"groups": ["Backend"]}"#
         );
     }
 
@@ -881,9 +826,9 @@ mod tests {
         let (_dir, mut store) = unsaveable_store();
         store.create_group("NewGrp").unwrap();
         let err = store.save().unwrap_err();
-        assert!(matches!(err, TabGroupFileError::Replace { .. }), "{err:?}");
+        assert!(matches!(err, StateFileError::Replace { .. }), "{err:?}");
         assert_eq!(store.groups(), ["Existing", "NewGrp"]);
-        assert!(store.persist_path.as_deref().is_some_and(Path::is_dir));
+        assert!(store.file.is_some_and(|file| file.path().is_dir()));
     }
 
     #[test]
@@ -903,7 +848,7 @@ mod tests {
         let mut store = TabGroupStore::new_in_memory();
         store.create_group("Solo").unwrap();
         assert!(store.save().is_ok());
-        assert!(store.persist_path.is_none());
+        assert!(store.file.is_none());
     }
 
     // --- control planes ---
