@@ -14,7 +14,9 @@ pub mod scroll;
 
 use super::app::App;
 use super::state::find_session;
+use super::widgets::footer::quota_row_count;
 use super::widgets::summary_bar::resolved_summary_lines;
+use crate::format::ClockZone;
 use crate::group_summaries::MAX_SUMMARY_LINES;
 use detail::DetailLayout;
 use panoptes_dash_protocol::SessionSnapshot;
@@ -38,14 +40,20 @@ pub struct ScreenAreas {
 
 impl ScreenAreas {
     /// Splits the terminal area, sizing the summary bar to fit `summary_lines` bullet lines
-    /// while preserving room for the tile grid.
-    pub fn split(area: Rect, summary_lines: usize) -> Self {
+    /// and giving the footer extra rows for remaining quotas when available.
+    pub fn split(area: Rect, summary_lines: usize, quota_lines: usize) -> Self {
+        let extra_footer = if area.height < 6 {
+            0
+        } else {
+            u16::try_from(quota_lines).unwrap_or(0)
+        };
+        let footer_height = 1u16.saturating_add(extra_footer);
         let summary_height = if area.height < 10 {
             0
         } else {
             let lines = u16::try_from(summary_lines.clamp(1, MAX_SUMMARY_LINES)).unwrap_or(1);
             let desired = lines.saturating_add(2);
-            let max_allowed = area.height.saturating_sub(14).max(3);
+            let max_allowed = area.height.saturating_sub(13 + footer_height).max(3);
             desired.min(max_allowed)
         };
         let chunks = Layout::default()
@@ -55,7 +63,7 @@ impl ScreenAreas {
                 Constraint::Length(2),
                 Constraint::Length(summary_height),
                 Constraint::Min(1),
-                Constraint::Length(1),
+                Constraint::Length(footer_height),
             ])
             .split(area);
         Self {
@@ -108,7 +116,13 @@ pub struct FrameLayout {
 /// Lays out a frame of `area` and stores what navigation and scrolling need in `app`.
 pub fn update(app: &mut App, area: Rect) -> FrameLayout {
     app.ensure_valid_active_tab();
-    let screen = ScreenAreas::split(area, active_summary_lines(app));
+    let quota_lines = quota_row_count(
+        &app.state.quotas,
+        app.state.quotas_updated_at_ms,
+        ClockZone::Local,
+        area.width,
+    );
+    let screen = ScreenAreas::split(area, active_summary_lines(app), quota_lines);
     let visible = app.visible_sessions();
     let has_new_session = app.has_new_session_tile();
     app.selection.sync(&visible, has_new_session);

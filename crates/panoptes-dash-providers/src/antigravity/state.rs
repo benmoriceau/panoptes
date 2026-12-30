@@ -31,9 +31,9 @@ use panoptes_dash_core::terminal::{
     CommandRunner, CommandSpec, LaunchCommand, SanitizedMessage, SystemRunner, sanitize_message,
 };
 use panoptes_dash_protocol::{
-    ModelOption, RestartSessionResult, ResumeSessionResult, SendMessageResult, SessionConversation,
-    SessionLink, SessionSnapshot, SessionStatus, SetModelResult, StartSessionParams,
-    StartSessionResult,
+    ModelOption, ProviderQuota, RestartSessionResult, ResumeSessionResult, SendMessageResult,
+    SessionConversation, SessionLink, SessionSnapshot, SessionStatus, SetModelResult,
+    StartSessionParams, StartSessionResult,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -120,6 +120,10 @@ impl AntigravityState {
 
     pub fn now_ms(&self) -> u64 {
         self.env.clock.now_ms()
+    }
+
+    pub fn poll_quota(&self) -> Vec<ProviderQuota> {
+        super::quota::poll_quota(self.env.runner.as_ref())
     }
 
     fn lock_cache(&self) -> MutexGuard<'_, AntigravityCache> {

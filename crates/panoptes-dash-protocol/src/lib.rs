@@ -511,6 +511,32 @@ impl StatusCounts {
     }
 }
 
+/// Remaining quota for a single rate-limit window (for example, a 5-hour session or 7-day
+/// weekly window).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaWindow {
+    /// Remaining quota percentage in `0.0..=100.0`.
+    pub remaining_percent: f64,
+    /// When the quota window resets, in milliseconds since the Unix epoch, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<u64>,
+}
+
+/// Account quota snapshot reported by a coding-agent provider (or one of its model groups).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderQuota {
+    /// Stable identifier of the provider; matches [`ProviderManifest::agent_id`].
+    pub agent_id: String,
+    /// Short human-readable label shown in the dashboard (e.g. `"Claude"`, `"Antigravity"`).
+    pub label: String,
+    /// Current session (e.g. 5-hour rolling window) remaining quota, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<QuotaWindow>,
+    /// Weekly (e.g. 7-day rolling window) remaining quota, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly: Option<QuotaWindow>,
+}
+
 /// Full dashboard snapshot shown by the TUI and printed by `panoptes list --json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DashboardState {
@@ -528,6 +554,12 @@ pub struct DashboardState {
     /// Connected clusters of communicating sessions.
     #[serde(default)]
     pub groups: Vec<SessionGroup>,
+    /// Remaining account quotas reported by available providers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotas: Vec<ProviderQuota>,
+    /// When remaining quotas were last refreshed, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quotas_updated_at_ms: Option<u64>,
     /// Errors from the last poll, one per failing provider.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
@@ -1685,6 +1717,36 @@ mod tests {
             let raw = serde_json::to_value(&notification).unwrap();
             assert_eq!(raw["method"], json!(constant));
         }
+    }
+
+    #[test]
+    fn dashboard_state_omits_empty_quotas_and_roundtrips_populated_quotas() {
+        let empty = DashboardState::default();
+        let raw_empty = serde_json::to_value(&empty).unwrap();
+        assert!(raw_empty.get("quotas").is_none());
+        assert_eq!(
+            serde_json::from_value::<DashboardState>(raw_empty).unwrap(),
+            empty
+        );
+
+        let populated = DashboardState {
+            quotas: vec![ProviderQuota {
+                agent_id: "claude-code".into(),
+                label: "Claude".into(),
+                session: Some(QuotaWindow {
+                    remaining_percent: 82.5,
+                    resets_at_ms: Some(1_700_000_000_000),
+                }),
+                weekly: Some(QuotaWindow {
+                    remaining_percent: 64.0,
+                    resets_at_ms: None,
+                }),
+            }],
+            ..DashboardState::default()
+        };
+        let encoded = serde_json::to_string(&populated).unwrap();
+        let decoded: DashboardState = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, populated);
     }
 
     #[test]

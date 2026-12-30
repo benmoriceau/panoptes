@@ -229,6 +229,8 @@ pub fn dashboard(sessions: Vec<SessionSnapshot>) -> DashboardState {
         ],
         links: Vec::new(),
         groups: Vec::new(),
+        quotas: Vec::new(),
+        quotas_updated_at_ms: None,
         errors: Vec::new(),
     }
 }

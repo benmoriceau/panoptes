@@ -6,8 +6,8 @@ use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
 use panoptes_dash_protocol::{
     ConversationMessage, LinkDirection, MessageRole, PROTOCOL_VERSION, ProviderManifest,
-    ResumeSessionResult, SendMessageResult, SessionConversation, SessionEndpoint, SessionLink,
-    SessionSnapshot, SessionStatus, StartSessionParams, StartSessionResult,
+    ProviderQuota, ResumeSessionResult, SendMessageResult, SessionConversation, SessionEndpoint,
+    SessionLink, SessionSnapshot, SessionStatus, StartSessionParams, StartSessionResult,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -205,6 +205,8 @@ pub(crate) struct FakeAdapter {
     supports_set_title: bool,
     pub(crate) sessions: Mutex<Vec<SessionSnapshot>>,
     pub(crate) links: Mutex<Vec<SessionLink>>,
+    pub(crate) quotas: Mutex<Vec<ProviderQuota>>,
+    pub(crate) quota_error: Mutex<Option<String>>,
     pub(crate) conversations: Mutex<HashMap<String, SessionConversation>>,
     pub(crate) poll_error: Mutex<Option<String>>,
     pub(crate) links_error: Mutex<Option<String>>,
@@ -242,6 +244,8 @@ impl FakeAdapter {
             supports_set_title: false,
             sessions: Mutex::new(Vec::new()),
             links: Mutex::new(Vec::new()),
+            quotas: Mutex::new(Vec::new()),
+            quota_error: Mutex::new(None),
             conversations: Mutex::new(HashMap::new()),
             poll_error: Mutex::new(None),
             links_error: Mutex::new(None),
@@ -309,6 +313,11 @@ impl FakeAdapter {
 
     pub(crate) fn with_models(self, models: Vec<panoptes_dash_protocol::ModelOption>) -> Self {
         *lock(&self.models) = models;
+        self
+    }
+
+    pub(crate) fn with_quotas(self, quotas: Vec<ProviderQuota>) -> Self {
+        *lock(&self.quotas) = quotas;
         self
     }
 
@@ -419,6 +428,13 @@ impl AgentAdapter for FakeAdapter {
             return Err(AdapterError::other(err));
         }
         Ok(lock(&self.links).clone())
+    }
+
+    async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
+        if let Some(err) = lock(&self.quota_error).clone() {
+            return Err(AdapterError::other(err));
+        }
+        Ok(lock(&self.quotas).clone())
     }
 
     async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {

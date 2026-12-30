@@ -7,9 +7,9 @@ use crate::error::{
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
 use panoptes_dash_protocol::{
-    ModelOption, ProviderManifest, RestartSessionResult, ResumeSessionResult, SendMessageResult,
-    SessionConversation, SessionLink, SessionSnapshot, SetModelResult, SetTitleResult,
-    StartSessionParams, StartSessionResult,
+    ModelOption, ProviderManifest, ProviderQuota, RestartSessionResult, ResumeSessionResult,
+    SendMessageResult, SessionConversation, SessionLink, SessionSnapshot, SetModelResult,
+    SetTitleResult, StartSessionParams, StartSessionResult,
 };
 
 pub use crate::error::{AdapterError, AdapterResult};
@@ -57,6 +57,12 @@ pub trait AgentAdapter: Send + Sync {
         _ctx: &PollContext,
         _sessions: &[SessionSnapshot],
     ) -> AdapterResult<Vec<SessionLink>> {
+        Ok(Vec::new())
+    }
+
+    /// Collects remaining account quotas (session and weekly) for this provider, if its local
+    /// CLI/tooling is available. Returns an empty list when quotas are unavailable.
+    async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
         Ok(Vec::new())
     }
 
@@ -278,6 +284,11 @@ mod tests {
             .await
             .unwrap();
         assert!(links.is_empty());
+    }
+
+    #[tokio::test]
+    async fn default_poll_quota_is_empty() {
+        assert!(minimal().poll_quota().await.unwrap().is_empty());
     }
 
     #[tokio::test]
