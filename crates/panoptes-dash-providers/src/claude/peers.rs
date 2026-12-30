@@ -85,9 +85,7 @@ impl PeerActivity {
         if result.is_error {
             return;
         }
-        if let Some(text) = text_of(result.content)
-            && text.trim_start().starts_with("Error:")
-        {
+        if text_of(result.content).is_some_and(|text| reports_failure(&text)) {
             return;
         }
         self.confirmed_ids.insert(id.to_string());
@@ -113,6 +111,12 @@ impl PeerActivity {
             ts_ms,
         });
     }
+}
+
+/// Whether `output`, the result of a `panoptes send` call, is the error `panoptes` prints when it
+/// fails. A call whose exit status is lost, as in `panoptes send … || true`, shows nothing else.
+fn reports_failure(output: &str) -> bool {
+    output.trim_start().starts_with("Error:")
 }
 
 /// Everything known about one Claude Code session for panoptes link detection.

@@ -143,7 +143,7 @@ const TERMINAL_APP_COLOCATE_SCRIPT: &str = r#"on run argv
       end tell
     end tell
   on error errMsg number errNum
-    return "accessibility_error:" & errNum & ":" & errMsg
+    return "keystroke_error:" & errNum & ":" & errMsg
   end try
   tell application "Terminal"
     set targetWin to window id foundId
@@ -163,6 +163,14 @@ const TERMINAL_APP_COLOCATE_SCRIPT: &str = r#"on run argv
     return "ok"
   end tell
 end run"#;
+
+/// How the reply of [`TERMINAL_APP_COLOCATE_SCRIPT`] starts when pressing Cmd+T failed. The
+/// AppleScript error number, a colon and the error message follow.
+const KEYSTROKE_ERROR: &str = "keystroke_error:";
+
+/// AppleScript error number for a script that may not control an app, here System Events
+/// (`errAEEventNotPermitted`).
+const AUTOMATION_DENIED: i32 = -1743;
 
 /// Launches `cmd` in a new terminal tab, pane or window for the current process's host.
 ///
@@ -194,9 +202,7 @@ pub fn launch_in_terminal_with(
         match anchor_place(env, anchor_pid).and_then(|place| place.open(env, cwd, cmd)) {
             Ok(launched) => return Ok(launched),
             Err(err) => {
-                if is_terminal_app_accessibility_error(&err) {
-                    colocate_note = Some("grant Accessibility to Terminal.app for tabs");
-                }
+                colocate_note = missing_permission(&err);
                 tracing::warn!(
                     anchor_pid,
                     error = %err,
@@ -337,11 +343,18 @@ fn host_place(env: &TerminalEnv<'_>, host_pid: u32) -> Result<LaunchPlace, Start
     }
 }
 
-fn is_terminal_app_accessibility_error(err: &TerminalError) -> bool {
-    matches!(
-        err,
-        TerminalError::TargetNotFound(msg) if msg.contains("accessibility_error")
-    )
+/// What the user can allow so that the next launch opens beside its anchor, if a missing macOS
+/// permission is why this one did not.
+fn missing_permission(err: &TerminalError) -> Option<&'static str> {
+    match err {
+        TerminalError::TabKeystroke {
+            number: AUTOMATION_DENIED,
+            ..
+        } => Some("allow Terminal.app to control System Events (Automation) for tabs"),
+        // Refusals to send keystrokes have several numbers, which depend on the macOS version.
+        TerminalError::TabKeystroke { .. } => Some("grant Accessibility to Terminal.app for tabs"),
+        _ => None,
+    }
 }
 
 /// The terminal window or tmux session `anchor_pid` runs in, to launch beside it.
@@ -521,10 +534,21 @@ fn launch_terminal_app_colocated(
     if reply == "ok" {
         Ok("Terminal.app tab".into())
     } else {
-        Err(TerminalError::TargetNotFound(format!(
-            "cannot co-locate in Terminal.app window for {tty} ({reply})"
-        )))
+        Err(keystroke_error(&reply).unwrap_or_else(|| {
+            TerminalError::TargetNotFound(format!(
+                "cannot co-locate in Terminal.app window for {tty} ({reply})"
+            ))
+        }))
     }
+}
+
+/// Reads a [`KEYSTROKE_ERROR`] reply of [`TERMINAL_APP_COLOCATE_SCRIPT`]; `None` for any other.
+fn keystroke_error(reply: &str) -> Option<TerminalError> {
+    let (number, message) = reply.strip_prefix(KEYSTROKE_ERROR)?.split_once(':')?;
+    Some(TerminalError::TabKeystroke {
+        number: number.parse().ok()?,
+        message: message.to_string(),
+    })
 }
 
 fn run_checked(
@@ -1133,13 +1157,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::accessibility(
-        "accessibility_error:1002:osascript is not allowed to send keystrokes",
+    #[case::keystrokes_denied(
+        "keystroke_error:1002:osascript is not allowed to send keystrokes",
         "Terminal.app window; grant Accessibility to Terminal.app for tabs"
     )]
-    #[case::accessibility_bare(
-        "accessibility_error",
+    #[case::assistive_access_denied_in_another_language(
+        "keystroke_error:-25211:Erreur : accès d’aide non autorisé",
         "Terminal.app window; grant Accessibility to Terminal.app for tabs"
+    )]
+    #[case::automation_denied(
+        "keystroke_error:-1743:Not authorized to send Apple events to System Events.",
+        "Terminal.app window; allow Terminal.app to control System Events (Automation) for tabs"
     )]
     #[case::tab_not_created("tab_not_created", "Terminal.app window")]
     #[case::same_tab("same_tab", "Terminal.app window")]
@@ -1187,6 +1215,31 @@ mod tests {
                 "cd '/tmp/my repo' && 'agent-cli' 'Fix the bug'",
             ]
         );
+    }
+
+    #[test]
+    fn a_keystroke_error_keeps_the_number_and_the_whole_message() {
+        assert!(TERMINAL_APP_COLOCATE_SCRIPT.contains(&format!(
+            "return \"{KEYSTROKE_ERROR}\" & errNum & \":\" & errMsg"
+        )));
+        let err = keystroke_error("keystroke_error:-1719:System Events: not allowed").unwrap();
+        assert!(matches!(
+            &err,
+            TerminalError::TabKeystroke { number: -1719, message }
+                if message == "System Events: not allowed"
+        ));
+        assert_eq!(
+            err.to_string(),
+            "could not press Cmd+T in Terminal.app: System Events: not allowed (-1719)"
+        );
+    }
+
+    #[rstest]
+    #[case::other_reply("tab_not_created")]
+    #[case::no_number("keystroke_error:denied")]
+    #[case::not_a_number("keystroke_error:x:denied")]
+    fn other_replies_are_no_keystroke_error(#[case] reply: &str) {
+        assert!(keystroke_error(reply).is_none());
     }
 
     #[test]

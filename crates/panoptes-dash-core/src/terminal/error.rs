@@ -34,6 +34,15 @@ pub enum TerminalError {
     /// The host terminal has no tab, pane or window for the session.
     #[error("{0}")]
     TargetNotFound(String),
+    /// macOS did not let `Cmd+T` be pressed in Terminal.app, the only way to open a tab in one of
+    /// its windows.
+    #[error("could not press Cmd+T in Terminal.app: {message} ({number})")]
+    TabKeystroke {
+        /// The AppleScript error number, which says why. Unlike the message it is not translated.
+        number: i32,
+        /// What macOS said, in the user's language.
+        message: String,
+    },
     /// The host terminal cannot do this, at least not on this OS.
     #[error("{0}")]
     Unsupported(String),

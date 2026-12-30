@@ -206,6 +206,36 @@ struct TableInfoRow {
     name: String,
 }
 
+/// Why `sqlite3` refused a query, as far as it changes what is tried next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SqliteRefusal {
+    /// The table lacks one of [`SUMMARY_COLUMNS`], as that of another Antigravity version can.
+    MissingColumn,
+    /// There is no `conversation_summaries` table.
+    MissingTable,
+    /// This `sqlite3` is too old for `-json`.
+    UnknownOption,
+    /// Anything else, e.g. a locked or damaged database.
+    Other,
+}
+
+impl SqliteRefusal {
+    /// Reads the reason from what `sqlite3` printed, which is not translated. Nothing else tells:
+    /// it exits with status 1 for each of the reasons named here.
+    fn from_stderr(stderr: &str) -> Self {
+        let stderr = stderr.to_ascii_lowercase();
+        if stderr.contains("no such column") {
+            Self::MissingColumn
+        } else if stderr.contains("no such table") {
+            Self::MissingTable
+        } else if stderr.contains("unknown option") {
+            Self::UnknownOption
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// Queries `conversation_summaries` from `db_path` via `runner`, waiting up to `busy_timeout`
 /// for another process to release it. Returns `None` if querying fails: polls then fall back to
 /// filesystem discovery, and nothing is typed into a session that cannot be checked.
@@ -223,22 +253,23 @@ pub(super) fn read_summary_db(
         Ok(out) if out.success => parse_summary_rows(&out.stdout_text(), db_path),
         Ok(out) => {
             let stderr = out.stderr_text();
-            let lower = stderr.to_ascii_lowercase();
-            if lower.contains("no such column") {
-                return read_summary_db_dynamic_columns(runner, &db_str, db_path, busy_timeout);
+            match SqliteRefusal::from_stderr(&stderr) {
+                SqliteRefusal::MissingColumn => {
+                    read_summary_db_dynamic_columns(runner, &db_str, db_path, busy_timeout)
+                }
+                SqliteRefusal::MissingTable => Some(HashMap::new()),
+                SqliteRefusal::UnknownOption => {
+                    read_summary_db_python(runner, &db_str, db_path, busy_timeout)
+                }
+                SqliteRefusal::Other => {
+                    tracing::warn!(
+                        path = %db_path.display(),
+                        %stderr,
+                        "sqlite3 query of conversation_summaries failed; trying python3 fallback"
+                    );
+                    read_summary_db_python(runner, &db_str, db_path, busy_timeout)
+                }
             }
-            if lower.contains("no such table") {
-                return Some(HashMap::new());
-            }
-            if lower.contains("unknown option") {
-                return read_summary_db_python(runner, &db_str, db_path, busy_timeout);
-            }
-            tracing::warn!(
-                path = %db_path.display(),
-                %stderr,
-                "sqlite3 query of conversation_summaries failed; trying python3 fallback"
-            );
-            read_summary_db_python(runner, &db_str, db_path, busy_timeout)
         }
         Err(RunError::Spawn { .. }) => {
             tracing::debug!(
@@ -535,6 +566,69 @@ mod tests {
         assert!(rows["c1"].not_fully_idle);
         assert!(rows["c1"].has_waiting_steps);
         assert!(!rows["c1"].killed);
+    }
+
+    /// The messages are those of `sqlite3` 3.51.
+    #[rstest]
+    #[case::missing_column(
+        "Error: in prepare, no such column: killed\n  select killed from t\n         ^--- error here",
+        SqliteRefusal::MissingColumn
+    )]
+    #[case::missing_table(
+        "Error: in prepare, no such table: conversation_summaries",
+        SqliteRefusal::MissingTable
+    )]
+    #[case::no_json_option(
+        "sqlite3: Error: unknown option: -json\nUse -help for a list of options.",
+        SqliteRefusal::UnknownOption
+    )]
+    #[case::locked("Error: in prepare, database is locked (5)", SqliteRefusal::Other)]
+    #[case::silent("", SqliteRefusal::Other)]
+    fn sqlite_refusals_are_told_apart(#[case] stderr: &str, #[case] expected: SqliteRefusal) {
+        assert_eq!(SqliteRefusal::from_stderr(stderr), expected);
+    }
+
+    #[test]
+    fn a_table_without_every_column_is_read_with_those_it_has() {
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("conversation_summaries.db");
+        fs::write(&db, b"stub").unwrap();
+        let runner = FakeRunner::new()
+            .on_program(
+                "sqlite3",
+                CommandOutput::failed("Error: in prepare, no such column: killed"),
+            )
+            .on(
+                |spec| spec.args.iter().any(|arg| arg == TABLE_INFO_SQL),
+                CommandOutput::ok(r#"[{"name":"conversation_id"},{"name":"title"}]"#),
+            )
+            .on(
+                |spec| {
+                    let sql = summary_sql(|col| ["conversation_id", "title"].contains(&col));
+                    spec.args.last() == Some(&sql)
+                },
+                CommandOutput::ok(r#"[{"conversation_id":"c1","title":"T1"}]"#),
+            );
+
+        let rows = read_summary_db(&runner, &db, POLL_BUSY_TIMEOUT).unwrap();
+
+        assert_eq!(rows["c1"].title, "T1");
+    }
+
+    #[test]
+    fn a_database_without_the_table_has_no_rows() {
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("conversation_summaries.db");
+        fs::write(&db, b"stub").unwrap();
+        let runner = FakeRunner::new().on_program(
+            "sqlite3",
+            CommandOutput::failed("Error: in prepare, no such table: conversation_summaries"),
+        );
+
+        let rows = read_summary_db(&runner, &db, POLL_BUSY_TIMEOUT).unwrap();
+
+        assert!(rows.is_empty());
+        assert_eq!(runner.calls().len(), 1, "nothing else is tried");
     }
 
     #[test]
