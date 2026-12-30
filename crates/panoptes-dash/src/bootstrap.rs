@@ -197,7 +197,7 @@ mod tests {
     };
     use rstest::rstest;
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tempfile::TempDir;
 
     fn remove_notification(session_id: &str) -> PluginNotification {
@@ -450,10 +450,13 @@ done
     #[derive(Default)]
     struct QuotaCounter {
         polls: AtomicUsize,
+        /// Makes [`AgentAdapter::manifest`] panic, which the engine calls on its own task.
+        broken: AtomicBool,
     }
 
     impl AgentAdapter for QuotaCounter {
         fn manifest(&self) -> ProviderManifest {
+            assert!(!self.broken.load(Ordering::SeqCst), "broken manifest");
             ProviderManifest {
                 agent_id: "quota-counter".into(),
                 display_name: "Quota Counter".into(),
@@ -524,6 +527,28 @@ done
 
         assert_eq!(provider.polls.load(Ordering::SeqCst), 0);
         assert_eq!(state.quotas, Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_panic_of_the_engine_closes_its_state_and_is_reported() {
+        let global = Cli::try_parse_from(["panoptes"]).unwrap().global;
+        let provider = Arc::new(QuotaCounter::default());
+        let mut registry = AdapterRegistry::new();
+        registry.register(provider.clone());
+        let engine = configure_engine(registry, &global);
+        let mut state_rx = engine.state_receiver();
+        provider.broken.store(true, Ordering::SeqCst);
+
+        let task = EngineTask::spawn(engine);
+
+        // The closed channel is what ends the dashboard, instead of leaving it on old data.
+        let closed = async { while state_rx.changed().await.is_ok() {} };
+        tokio::time::timeout(std::time::Duration::from_secs(20), closed)
+            .await
+            .expect("the state channel stays open");
+        let err = format!("{:?}", task.stop().await.unwrap_err());
+        assert!(err.contains("dashboard engine task failed"), "{err}");
+        assert!(err.contains("broken manifest"), "{err}");
     }
 
     #[tokio::test]

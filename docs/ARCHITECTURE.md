@@ -327,6 +327,12 @@ The terminal is given back first; what still runs then falls into three groups:
 
 After `SIGHUP` the terminal is usually gone. Restoring it and reporting errors then fail silently, and the log file is the only trace. One-shot subcommands keep the default effect of these signals: they set nothing up in the terminal, and a half-finished command is what an interruption asks for.
 
+**Panics** (`tui/terminal.rs`): Tokio catches a panic in a background task, so the dashboard outlives it. The panic hook therefore looks at the thread:
+
+- the thread that draws: the dashboard is over. The terminal is restored, then the usual message is printed;
+- any other thread, while the dashboard is shown: the panic is only logged, and the screen stays as it is. A provider whose poll panicked also shows up as a poll error in the dashboard;
+- the engine task is a background task too, but without it the dashboard would stay on old data. Its state channel closes with it, which ends the event loop: the dashboard exits with status `1` and prints the panic message.
+
 ---
 
 ## 4. Process Modes (`panoptes` Entry Points)
@@ -535,3 +541,4 @@ For the complete end-to-end playbook (discovery, protocol mapping, templates, te
 - **Destination**: `--log-file <path>` when passed; otherwise the interactive dashboard appends to `panoptes.log` in the per-user state directory (because the TUI owns the terminal), while `list`, `show`, `send`, `start`, and `resume` log to `stderr`.
 - **Filter level**: `PANOPTES_LOG`, falling back to `RUST_LOG` (`tracing-subscriber` `EnvFilter` directive syntax, e.g. `debug` or `panoptes_dash_core=debug,info`). Defaults to `info` for log files and `warn` for `stderr`.
 - **Properties**: log files are created with mode `0600` on Unix, appended to without rotation, and contain no ANSI color codes. Invalid filters fall back to the default level and unwritable log paths disable logging cleanly — both surface as startup warnings rather than aborting execution. Message contents sent to sessions are never logged.
+- **Panics**: while the dashboard is shown, a panic in a background task is logged as an `ERROR` with its message, location and thread, plus a backtrace if `RUST_BACKTRACE` asks for one. Such a message is written by the code that failed and may quote the data it was processing.
