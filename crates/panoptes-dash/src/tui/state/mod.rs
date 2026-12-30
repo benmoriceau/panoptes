@@ -21,8 +21,8 @@ pub use filter::{SortMode, StatusFilter};
 pub use help::{HelpPage, HelpState};
 pub use modal::{
     AssignTabGroupState, AssignTarget, ConfirmDeleteTabGroupState, ConfirmHideState, Modal,
-    ModelApplyMode, NewSessionField, NewSessionState, NewTabGroupField, NewTabGroupState,
-    RestartField, RestartSessionState, SelectModelField, SelectModelState,
+    ModelApplyMode, ModelList, NewSessionField, NewSessionState, NewTabGroupField,
+    NewTabGroupState, RestartField, RestartSessionState, SelectModelField, SelectModelState,
 };
 pub use notice::{NOTICE_FAILURE_MS, NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, Notice};
 #[cfg(test)]

@@ -594,15 +594,19 @@ impl AntigravityState {
     }
 
     /// Lists available models by running `agy models` through [`CommandRunner`].
-    pub fn list_models(&self) -> Vec<ModelOption> {
+    ///
+    /// # Errors
+    /// The command cannot run, or fails.
+    pub fn list_models(&self) -> AdapterResult<Vec<ModelOption>> {
         let spec = CommandSpec::new("agy").args(["models"]);
-        let Ok(output) = self.env.runner.run(&spec) else {
-            return Vec::new();
-        };
+        let output = self.env.runner.run(&spec).map_err(AdapterError::other)?;
         if !output.success {
-            return Vec::new();
+            let reason = output.stderr_text();
+            return Err(AdapterError::other(format!(
+                "`agy models` failed: {reason}"
+            )));
         }
-        parse_agy_models_output(&output.stdout_text())
+        Ok(parse_agy_models_output(&output.stdout_text()))
     }
 
     /// Switches the model of a live Antigravity CLI session by typing `/model <model>` into

@@ -3,7 +3,7 @@
 use crate::text::truncate_end;
 use crate::tui::keymap::{Placement, RESTART_SESSION, hints};
 use crate::tui::layout::centered::centered_fixed;
-use crate::tui::state::{RestartField, RestartSessionState};
+use crate::tui::state::{ModelList, RestartField, RestartSessionState};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
 use crate::tui::widgets::popup::Popup;
@@ -92,13 +92,15 @@ impl RestartSessionModal<'_> {
         ]));
 
         match &s.models {
-            None => {
+            ModelList::Loading => {
                 lines.push(Line::from(Span::styled(
                     truncate_end("  Loading available models…", width),
                     t.muted(),
                 )));
             }
-            Some(models) => {
+            models => {
+                let failed = *models == ModelList::Failed;
+                let models = models.options();
                 let total = models.len() + 1;
                 let window_start = s
                     .selected_model
@@ -124,6 +126,12 @@ impl RestartSessionModal<'_> {
                     lines.push(Line::from(Span::styled(
                         truncate_end(&format!("  {marker}{text}"), width),
                         style,
+                    )));
+                }
+                if failed {
+                    lines.push(Line::from(Span::styled(
+                        truncate_end("  (cannot load the models — type a model id above)", width),
+                        t.fg(t.danger),
                     )));
                 }
             }
@@ -196,7 +204,15 @@ mod tests {
     fn offers_the_models_and_the_whole_tab() {
         let mut state = dialog();
         state.toggle_scope();
-        state.models = Some(models(4));
+        state.models = ModelList::Loaded(models(4));
+        insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn a_restart_without_the_models_keeps_the_current_one() {
+        let mut state = dialog();
+        state.models = ModelList::Failed;
+        assert_eq!(state.chosen_model(), None);
         insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
     }
 
@@ -204,7 +220,7 @@ mod tests {
     fn a_long_list_scrolls_to_the_highlighted_model() {
         let mut state = dialog();
         state.focus = RestartField::Model;
-        state.models = Some(models(9));
+        state.models = ModelList::Loaded(models(9));
         state.selected_model = 7;
         insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
     }
@@ -214,7 +230,7 @@ mod tests {
         let mut state = dialog();
         state.tab_targets.clear();
         state.focus = RestartField::Model;
-        state.models = Some(models(2));
+        state.models = ModelList::Loaded(models(2));
         state.custom_model.insert_str("-opus");
         state.error = Some("model name must not start with '-'".into());
         insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
@@ -224,7 +240,7 @@ mod tests {
     fn long_lines_are_cut_on_a_narrow_terminal() {
         let mut state = dialog();
         state.toggle_scope();
-        state.models = Some(models(2));
+        state.models = ModelList::Loaded(models(2));
         insta::assert_snapshot!(dialog_text(&draw(&state, 34, SIZE.1)));
     }
 

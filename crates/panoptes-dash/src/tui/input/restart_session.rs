@@ -88,6 +88,7 @@ impl RestartSessionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::state::ModelList;
     use crate::tui::test_support::{ctrl, key, key_with, models, target};
     use rstest::rstest;
 
@@ -95,7 +96,7 @@ mod tests {
     fn dialog() -> RestartSessionState {
         let in_tab = ["sess-1", "sess-2"].map(target).to_vec();
         let mut dialog = RestartSessionState::new(target("sess-1"), "in 'All'".into(), in_tab);
-        dialog.models = Some(models(2));
+        dialog.models = ModelList::Loaded(models(2));
         dialog
     }
 
@@ -185,10 +186,12 @@ mod tests {
         assert_eq!(dialog.chosen_model().as_deref(), Some("demo-model-1"));
     }
 
-    #[test]
-    fn arrows_keep_the_only_row_while_models_load() {
+    #[rstest]
+    #[case::loading(ModelList::Loading)]
+    #[case::failed(ModelList::Failed)]
+    fn arrows_keep_the_only_row_without_models(#[case] models: ModelList) {
         let mut dialog = dialog();
-        dialog.models = None;
+        dialog.models = models;
         press(&mut dialog, &[KeyCode::Down, KeyCode::Up]);
         assert_eq!(dialog.selected_model, 0);
         assert_eq!(dialog.chosen_model(), None);

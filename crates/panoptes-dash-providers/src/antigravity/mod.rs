@@ -215,7 +215,7 @@ impl AgentAdapter for AntigravityAdapter {
     async fn list_models(&self) -> AdapterResult<Vec<ModelOption>> {
         let state = Arc::clone(&self.state);
         run_blocking(AGENT_DISPLAY_NAME, "list models", move || {
-            Ok(state.list_models())
+            state.list_models()
         })
         .await
     }

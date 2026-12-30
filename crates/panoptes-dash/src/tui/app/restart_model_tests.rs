@@ -5,7 +5,7 @@
 use super::App;
 use crate::tab_groups::TabGroupStore;
 use crate::tui::action::{AppEvent, Effect};
-use crate::tui::state::{Modal, Notice, RestartSessionState, SelectModelState};
+use crate::tui::state::{Modal, ModelList, Notice, RestartSessionState, SelectModelState};
 use crate::tui::test_support::{
     AGENT_ID, FIXED_NOW_MS, SessionBuilder, app, app_with, dashboard, key, models, press,
     type_text, usage,
@@ -143,22 +143,41 @@ fn the_model_dialog_highlights_the_first_model_when_the_current_one_is_not_liste
 #[test]
 fn models_of_another_provider_are_ignored() {
     let app = with_models('M', "agent-beta", Ok(models(3)));
-    assert_eq!(model_dialog(&app).models, None);
+    assert_eq!(model_dialog(&app).models, ModelList::Loading);
     let app = with_models('R', "agent-beta", Ok(models(3)));
-    assert_eq!(restart_dialog(&app).models, None);
+    assert_eq!(restart_dialog(&app).models, ModelList::Loading);
 }
 
-/// The dialogs stop saying that the models are loading, and a model can still be typed.
-#[test]
-fn a_catalog_that_cannot_be_loaded_is_empty() {
-    let failure = || Err("plugin exited".to_string());
-    let mut app = with_models('M', AGENT_ID, failure());
-    assert_eq!(model_dialog(&app).models, Some(Vec::new()));
+/// A failure must not look like a provider without models, and a model can still be typed.
+#[rstest]
+#[case::restart('R')]
+#[case::model('M')]
+fn a_catalog_that_cannot_be_loaded_says_why(#[case] open: char) {
+    let mut app = with_models(open, AGENT_ID, Err("plugin exited".into()));
+    let models = match &app.modal {
+        Modal::RestartSession(dialog) => &dialog.models,
+        Modal::SelectModel(dialog) => &dialog.models,
+        other => panic!("expected a dialog, got {other:?}"),
+    };
+    assert_eq!(*models, ModelList::Failed);
+    let error = "Cannot load the models: plugin exited";
+    assert_eq!(notice(&app), (error, true));
+
+    if open == 'R' {
+        press(&mut app, key(KeyCode::Tab));
+    }
     type_text(&mut app, "opus");
     assert_eq!(press(&mut app, key(KeyCode::Enter)).len(), 1);
+}
 
-    let app = with_models('R', AGENT_ID, failure());
-    assert_eq!(restart_dialog(&app).models, Some(Vec::new()));
+#[test]
+fn a_failure_after_the_dialog_is_closed_is_not_shown() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('M')));
+    press(&mut app, key(KeyCode::Esc));
+    let (agent_id, result) = (AGENT_ID.into(), Err("plugin exited".into()));
+    handle(&mut app, AppEvent::ModelsLoaded { agent_id, result });
+    assert!(app.notice.is_none());
 }
 
 #[rstest]

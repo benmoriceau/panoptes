@@ -329,6 +329,28 @@ impl ModelApplyMode {
     }
 }
 
+/// The models a dialog offers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ModelList {
+    /// The provider has not answered yet.
+    #[default]
+    Loading,
+    /// What the provider offers, which can be nothing.
+    Loaded(Vec<ModelOption>),
+    /// The provider could not say. The notice tells why.
+    Failed,
+}
+
+impl ModelList {
+    /// The models that can be picked: none unless they are loaded.
+    pub fn options(&self) -> &[ModelOption] {
+        match self {
+            Self::Loaded(models) => models,
+            Self::Loading | Self::Failed => &[],
+        }
+    }
+}
+
 /// Focused field in [`RestartSessionState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RestartField {
@@ -366,8 +388,8 @@ pub struct RestartSessionState {
     pub scope: BulkScope,
     /// Currently focused field.
     pub focus: RestartField,
-    /// Models returned by the provider (`None` while loading).
-    pub models: Option<Vec<ModelOption>>,
+    /// Models returned by the provider.
+    pub models: ModelList,
     /// Highlighted row in the model list (`0` = keep default / custom input, `1..=n` = `models`).
     pub selected_model: usize,
     /// Optional custom model name typed by the user.
@@ -387,7 +409,7 @@ impl RestartSessionState {
             tab_targets,
             scope: BulkScope::Selected,
             focus: RestartField::Scope,
-            models: None,
+            models: ModelList::default(),
             selected_model: 0,
             custom_model: TextArea::single_line(MAX_MODEL_NAME_LEN),
             error: None,
@@ -427,7 +449,7 @@ impl RestartSessionState {
 
     /// Number of rows in the model list: row 0 is "(keep current / custom)", followed by models.
     pub fn model_row_count(&self) -> usize {
-        self.models.as_ref().map_or(0, Vec::len) + 1
+        self.models.options().len() + 1
     }
 
     /// Returns the chosen model override, if any.
@@ -438,7 +460,7 @@ impl RestartSessionState {
         }
         self.selected_model
             .checked_sub(1)
-            .and_then(|idx| self.models.as_ref()?.get(idx))
+            .and_then(|idx| self.models.options().get(idx))
             .map(|m| m.id.clone())
     }
 }
@@ -498,8 +520,8 @@ pub struct SelectModelState {
     pub mode: ModelApplyMode,
     /// Currently focused field.
     pub focus: SelectModelField,
-    /// Models returned by the provider (`None` while loading).
-    pub models: Option<Vec<ModelOption>>,
+    /// Models returned by the provider.
+    pub models: ModelList,
     /// Highlighted index in `models`.
     pub selected_model: usize,
     /// Optional custom model name typed by the user (overrides list selection when non-empty).
@@ -529,7 +551,7 @@ impl SelectModelState {
             scope: BulkScope::Selected,
             mode: default_mode,
             focus: SelectModelField::Model,
-            models: None,
+            models: ModelList::default(),
             selected_model: 0,
             custom_model: TextArea::single_line(MAX_MODEL_NAME_LEN),
             error: None,
@@ -586,8 +608,8 @@ impl SelectModelState {
             return Some(typed.to_string());
         }
         self.models
-            .as_ref()
-            .and_then(|list| list.get(self.selected_model))
+            .options()
+            .get(self.selected_model)
             .map(|m| m.id.clone())
     }
 }

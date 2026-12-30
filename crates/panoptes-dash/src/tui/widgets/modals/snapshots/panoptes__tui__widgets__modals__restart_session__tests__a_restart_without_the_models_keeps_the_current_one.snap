@@ -1,0 +1,22 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/restart_session.rs
+expression: "dialog_text(&draw(&state, SIZE.0, SIZE.1))"
+---
+╔ Restart Session ═══════════════════════════════════════════════════════╗
+║▶ Scope: Selected session (sess-1)  [←/→/Space]                         ║
+║                                                                        ║
+║  Model: (optional — type model id or pick below)                       ║
+║  ▸ (keep current / default model)                                      ║
+║  (cannot load the models — type a model id above)                      ║
+║                                                                        ║
+║Stops live CLI process (SIGTERM) and resumes with the latest binary.    ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+║                                                                        ║
+╚════════════════════════════════════════════════════════════════════════╝

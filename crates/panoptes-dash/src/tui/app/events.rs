@@ -4,7 +4,8 @@
 use super::App;
 use crate::tui::action::Effect;
 use crate::tui::state::{
-    ComposerState, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, failures, find_session,
+    ComposerState, LoadAnswer, LoadTicket, Modal, ModelList, NOTICE_LONG_MS, NOTICE_MS, failures,
+    find_session,
 };
 use panoptes_dash_core::conversation::Conversation;
 use panoptes_dash_protocol::{
@@ -123,26 +124,32 @@ impl App {
         agent_id: &str,
         result: Result<Vec<ModelOption>, String>,
     ) {
-        let models = result.unwrap_or_default();
+        let (models, error) = match result {
+            Ok(models) => (ModelList::Loaded(models), None),
+            Err(err) => (ModelList::Failed, Some(err)),
+        };
         match &mut self.modal {
             Modal::RestartSession(dialog) if dialog.agent_id == agent_id => {
-                dialog.models = Some(models);
+                dialog.models = models;
                 let max_row = dialog.model_row_count().saturating_sub(1);
                 dialog.selected_model = dialog.selected_model.min(max_row);
             }
             Modal::SelectModel(dialog) if dialog.agent_id == agent_id => {
-                if let Some(current) = dialog.current_model.as_deref()
-                    && let Some(idx) = models
-                        .iter()
-                        .position(|m| m.id.eq_ignore_ascii_case(current))
-                {
-                    dialog.selected_model = idx;
-                } else {
-                    dialog.selected_model = 0;
-                }
-                dialog.models = Some(models);
+                dialog.selected_model = dialog
+                    .current_model
+                    .as_deref()
+                    .and_then(|current| {
+                        let is_current = |m: &ModelOption| m.id.eq_ignore_ascii_case(current);
+                        models.options().iter().position(is_current)
+                    })
+                    .unwrap_or(0);
+                dialog.models = models;
             }
-            _ => {}
+            // The dialog that asked for them is closed.
+            _ => return,
+        }
+        if let Some(err) = error {
+            self.fail(format!("Cannot load the models: {err}"));
         }
     }
 

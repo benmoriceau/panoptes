@@ -61,7 +61,7 @@ impl SelectModelState {
                 self.error = None;
             }
             ModelActionCommand::SelectNext => {
-                let len = self.models.as_ref().map_or(0, Vec::len);
+                let len = self.models.options().len();
                 if len > 0 {
                     self.focus = SelectModelField::Model;
                     self.selected_model = (self.selected_model + 1) % len;
@@ -70,7 +70,7 @@ impl SelectModelState {
                 }
             }
             ModelActionCommand::SelectPrev => {
-                let len = self.models.as_ref().map_or(0, Vec::len);
+                let len = self.models.options().len();
                 if len > 0 {
                     self.focus = SelectModelField::Model;
                     self.selected_model = self.selected_model.checked_sub(1).unwrap_or(len - 1);
@@ -105,6 +105,7 @@ impl SelectModelState {
 mod tests {
     use super::*;
     use crate::tui::state::ModelApplyMode;
+    use crate::tui::state::ModelList;
     use crate::tui::test_support::{ctrl, key, key_with, models, target};
     use rstest::rstest;
 
@@ -120,7 +121,7 @@ mod tests {
             in_tab,
             ModelApplyMode::Live,
         );
-        dialog.models = Some(models(3));
+        dialog.models = ModelList::Loaded(models(3));
         dialog
     }
 
@@ -226,11 +227,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::loading(None)]
-    #[case::empty(Some(Vec::new()))]
-    fn arrows_do_nothing_without_models(
-        #[case] models: Option<Vec<panoptes_dash_protocol::ModelOption>>,
-    ) {
+    #[case::loading(ModelList::Loading)]
+    #[case::failed(ModelList::Failed)]
+    #[case::empty(ModelList::Loaded(Vec::new()))]
+    fn arrows_do_nothing_without_models(#[case] models: ModelList) {
         let mut dialog = focused(SelectModelField::Scope);
         dialog.models = models;
         let before = dialog.clone();

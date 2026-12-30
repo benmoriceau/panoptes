@@ -3,7 +3,7 @@
 use crate::text::truncate_end;
 use crate::tui::keymap::{Placement, SELECT_MODEL, hints};
 use crate::tui::layout::centered::centered_fixed;
-use crate::tui::state::{ModelApplyMode, SelectModelField, SelectModelState};
+use crate::tui::state::{ModelApplyMode, ModelList, SelectModelField, SelectModelState};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
 use crate::tui::widgets::popup::Popup;
@@ -68,19 +68,25 @@ impl SelectModelModal<'_> {
         ]));
 
         match &s.models {
-            None => {
+            ModelList::Loading => {
                 lines.push(Line::from(Span::styled(
                     truncate_end("  Loading available models…", width),
                     t.muted(),
                 )));
             }
-            Some(models) if models.is_empty() => {
+            ModelList::Failed => {
+                lines.push(Line::from(Span::styled(
+                    truncate_end("  (cannot load the models — type a model id above)", width),
+                    t.fg(t.danger),
+                )));
+            }
+            ModelList::Loaded(models) if models.is_empty() => {
                 lines.push(Line::from(Span::styled(
                     truncate_end("  (no model catalog — type a model id above)", width),
                     t.muted(),
                 )));
             }
-            Some(models) => {
+            ModelList::Loaded(models) => {
                 let window_start = s
                     .selected_model
                     .saturating_sub(MAX_VISIBLE_MODELS.saturating_sub(1));
@@ -235,7 +241,7 @@ mod tests {
         let mut state = dialog();
         state.focus = SelectModelField::Scope;
         state.toggle_scope();
-        state.models = Some(models(4));
+        state.models = ModelList::Loaded(models(4));
         state.selected_model = 1;
         insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
     }
@@ -246,8 +252,15 @@ mod tests {
         state.focus = SelectModelField::Mode;
         state.toggle_scope();
         state.mode = ModelApplyMode::Restart;
-        state.models = Some(models(9));
+        state.models = ModelList::Loaded(models(9));
         state.selected_model = 8;
+        insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
+    }
+
+    #[test]
+    fn says_that_the_models_cannot_be_loaded() {
+        let mut state = dialog();
+        state.models = ModelList::Failed;
         insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
     }
 
@@ -256,7 +269,7 @@ mod tests {
         let mut state = dialog();
         state.current_model = None;
         state.tab_live_targets.clear();
-        state.models = Some(Vec::new());
+        state.models = ModelList::Loaded(Vec::new());
         state.custom_model.insert_str("-opus");
         state.error = Some("model name must not start with '-'".into());
         insta::assert_snapshot!(dialog_text(&draw(&state, SIZE.0, SIZE.1)));
@@ -266,7 +279,7 @@ mod tests {
     fn long_lines_are_cut_on_a_narrow_terminal() {
         let mut state = dialog();
         state.toggle_scope();
-        state.models = Some(models(2));
+        state.models = ModelList::Loaded(models(2));
         insta::assert_snapshot!(dialog_text(&draw(&state, 34, SIZE.1)));
     }
 

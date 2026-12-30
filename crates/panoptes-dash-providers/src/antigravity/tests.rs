@@ -2256,6 +2256,22 @@ async fn list_models_parses_agy_models_output() {
     assert_eq!(models[1].id, "claude-opus-5-5-medium");
 }
 
+/// A failure must not look like an agent that offers no model.
+#[tokio::test]
+async fn list_models_reports_why_agy_models_failed() {
+    let home = AntigravityHome::new();
+    let failed =
+        FakeRunner::new().on_prefix(&["agy", "models"], CommandOutput::failed("not signed in\n"));
+    let (adapter, _) = home.launching_adapter_with(failed);
+    let err = adapter.list_models().await.unwrap_err();
+    assert_eq!(err.to_string(), "`agy models` failed: not signed in");
+
+    let missing = FakeRunner::new().on_program_err("agy", FakeRunner::not_installed);
+    let (adapter, _) = home.launching_adapter_with(missing);
+    let err = adapter.list_models().await.unwrap_err();
+    assert!(err.to_string().starts_with("failed to launch"), "{err}");
+}
+
 #[test]
 fn resolves_waiting_steps_plan_approval_and_modern_working_statuses() {
     // DB has_waiting_steps with a pending tool call -> WaitingForInput("confirm <tool>").
