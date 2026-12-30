@@ -1,12 +1,15 @@
 //! Running external commands with a hard timeout and a limit on their output, behind a trait
 //! tests can fake, and stopping them all when the process exits ([`cancel_commands`]).
+//!
+//! A command that is stopped goes with every process it started: each one runs in a process group
+//! of its own, which is killed as a whole.
 
 use crate::display_text::clean_text;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -191,48 +194,152 @@ pub trait CommandRunner: Send + Sync {
     }
 }
 
-/// Set by [`cancel_commands`], never cleared.
-static CANCELLED: AtomicBool = AtomicBool::new(false);
-
-/// Kills every command that a [`SystemRunner`] of this process is running, and makes every later
-/// one fail without starting, with [`RunError::Cancelled`].
+/// Kills every command that a [`SystemRunner`] of this process is running, along with the
+/// processes those started, and makes every later one fail without starting, with
+/// [`RunError::Cancelled`].
 ///
 /// This cannot be undone: it is for a process about to exit, which must neither wait for a slow
 /// command nor leave it behind. First let whatever must not be cut short finish (a message
 /// being typed, a session being stopped to be relaunched), since its commands stop too.
 ///
-/// Returns at once. Each command is killed and reaped by the thread running it, within a few
-/// milliseconds.
+/// Returns at once, with the commands killed: the process may exit right away. If it does not,
+/// each one is reaped by the thread running it, within a few milliseconds.
 pub fn cancel_commands() {
-    CANCELLED.store(true, Ordering::Relaxed);
+    COMMANDS.cancel();
 }
+
+/// The commands of this process.
+static COMMANDS: Commands = Commands::new();
+
+/// The commands being run, so that all of them can be stopped at once.
+///
+/// Each command leads a process group of its own, whose id is its PID. Killing the group also
+/// reaches the processes that the command started. It keeps `Ctrl+C` in the terminal from
+/// reaching the command too, so the process has to stop its commands itself when it is
+/// interrupted.
+#[derive(Debug)]
+struct Commands {
+    /// Set by [`Self::cancel`], never cleared.
+    cancelled: AtomicBool,
+    /// PIDs of the commands started and not reaped yet. Until then the system gives their
+    /// number to no other process, so signalling it cannot hit a stranger.
+    unreaped: Mutex<Vec<u32>>,
+}
+
+impl Commands {
+    const fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            unreaped: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn cancel(&self) {
+        // Before looking at the list: a command added to it later finds the flag set.
+        self.cancelled.store(true, Ordering::SeqCst);
+        for &pid in self.unreaped().iter() {
+            kill_group(pid);
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Starts `command` as the leader of a new process group.
+    fn start(&'static self, command: &mut Command) -> io::Result<Started> {
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(command, 0);
+        let child = command.spawn()?;
+        self.unreaped().push(child.id());
+        Ok(Started {
+            child,
+            commands: self,
+        })
+    }
+
+    fn unreaped(&self) -> MutexGuard<'_, Vec<u32>> {
+        self.unreaped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A command that was started by [`Commands::start`].
+#[derive(Debug)]
+struct Started {
+    child: Child,
+    commands: &'static Commands,
+}
+
+impl Started {
+    /// Reaps the command if it has exited. What it left running is not touched.
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        // The list is locked across both steps, so nobody signals a PID that was just freed.
+        let mut unreaped = self.commands.unreaped();
+        let status = self.child.try_wait()?;
+        if status.is_some() {
+            unreaped.retain(|&pid| pid != self.child.id());
+        }
+        Ok(status)
+    }
+
+    /// Kills the command and the processes it started, unless it has been reaped already.
+    fn kill_and_reap(&mut self) {
+        let pid = self.child.id();
+        {
+            let mut unreaped = self.commands.unreaped();
+            let Some(at) = unreaped.iter().position(|&other| other == pid) else {
+                return;
+            };
+            kill_group(pid);
+            unreaped.swap_remove(at);
+        }
+        // Without process groups, this is what kills the command. Both calls fail only if it
+        // is gone, which is the outcome we want anyway; the caller reports what got us here.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Kills every process in the group led by the unreaped command `pid`.
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    if let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        // Fails only if every process in the group has exited.
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+}
+
+/// There are no process groups: [`Started::kill_and_reap`] kills the command alone.
+#[cfg(not(unix))]
+fn kill_group(_pid: u32) {}
 
 /// The production [`CommandRunner`]: spawns real processes, and kills them on timeout, when they
 /// print more than [`MAX_OUTPUT_BYTES`], or on [`cancel_commands`].
+///
+/// A command is killed together with the processes it started. Once it has exited by itself, it
+/// is finished: what it leaves running in the background (say, a terminal it launched) is
+/// neither waited for nor killed.
 #[derive(Debug, Clone, Copy)]
 pub struct SystemRunner {
     poll_interval: Duration,
     max_output_bytes: usize,
-    cancelled: &'static AtomicBool,
+    commands: &'static Commands,
 }
 
 impl SystemRunner {
     /// A runner that checks for exit every 10 ms.
     pub const fn new() -> Self {
-        Self::cancelled_by(&CANCELLED)
+        Self::of(&COMMANDS)
     }
 
-    /// A runner stopped by `cancelled`, so that a test does not stop the commands of others.
-    const fn cancelled_by(cancelled: &'static AtomicBool) -> Self {
+    /// A runner whose commands are among `commands`, so that a test can cancel its own only.
+    const fn of(commands: &'static Commands) -> Self {
         Self {
             poll_interval: Duration::from_millis(10),
             max_output_bytes: MAX_OUTPUT_BYTES,
-            cancelled,
+            commands,
         }
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
     }
 }
 
@@ -252,15 +359,29 @@ impl Default for SystemRunner {
 
 impl CommandRunner for SystemRunner {
     fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError> {
+        let pipes = Arc::new(PipeState::default());
+        let result = self.run_with(spec, &pipes);
+        pipes.closing.store(true, Ordering::Relaxed);
+        result
+    }
+}
+
+impl SystemRunner {
+    fn run_with(
+        &self,
+        spec: &CommandSpec,
+        pipes: &Arc<PipeState>,
+    ) -> Result<CommandOutput, RunError> {
         let program = spec.program.clone();
-        if self.is_cancelled() {
+        if self.commands.is_cancelled() {
             return Err(RunError::Cancelled { program });
         }
         let io_err = |source| RunError::Io {
             program: program.clone(),
             source,
         };
-        let mut child = Command::new(&spec.program)
+        let mut command = Command::new(&spec.program);
+        command
             .args(&spec.args)
             .stdin(if spec.stdin.is_some() {
                 Stdio::piped()
@@ -268,8 +389,10 @@ impl CommandRunner for SystemRunner {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        let mut started = self
+            .commands
+            .start(&mut command)
             .map_err(|source| RunError::Spawn {
                 program: program.clone(),
                 source,
@@ -277,75 +400,62 @@ impl CommandRunner for SystemRunner {
 
         // Write stdin and drain both pipes on helper threads, so neither side can block the
         // timeout loop below on a full pipe.
-        let stdin_done = match (spec.stdin.clone(), child.stdin.take()) {
-            (Some(bytes), Some(mut pipe)) => Some(spawn_io(move || pipe.write_all(&bytes))),
+        let stdin_done = match (spec.stdin.clone(), started.child.stdin.take()) {
+            (Some(bytes), Some(pipe)) => {
+                let pipes = Arc::clone(pipes);
+                Some(spawn_io(move || write_all(pipe, &bytes, &pipes)))
+            }
             _ => None,
         };
         let limit = self.max_output_bytes;
-        let over_limit = Arc::new(AtomicBool::new(false));
         let too_large = || RunError::OutputTooLarge {
             program: program.clone(),
             limit,
         };
-        let stdout = child.stdout.take().map(|pipe| {
-            let over_limit = Arc::clone(&over_limit);
-            spawn_io(move || read_all(pipe, limit, &over_limit))
+        let stdout = started.child.stdout.take().map(|pipe| {
+            let pipes = Arc::clone(pipes);
+            spawn_io(move || read_all(pipe, limit, &pipes))
         });
-        let stderr = child.stderr.take().map(|pipe| {
-            let over_limit = Arc::clone(&over_limit);
-            spawn_io(move || read_all(pipe, limit, &over_limit))
+        let stderr = started.child.stderr.take().map(|pipe| {
+            let pipes = Arc::clone(pipes);
+            spawn_io(move || read_all(pipe, limit, &pipes))
         });
-
-        let deadline = Instant::now() + spec.timeout;
-        let status = match self.wait_until(&mut child, deadline, &over_limit) {
-            Ok(Waited::Exited(status)) => status,
-            Ok(Waited::OverLimit) => {
-                kill_and_reap(&mut child);
-                return Err(too_large());
-            }
-            Ok(Waited::TimedOut) => {
-                kill_and_reap(&mut child);
-                return Err(RunError::TimedOut {
-                    program,
-                    timeout: spec.timeout,
-                });
-            }
-            Ok(Waited::Cancelled) => {
-                kill_and_reap(&mut child);
-                return Err(RunError::Cancelled { program });
-            }
-            Err(source) => {
-                kill_and_reap(&mut child);
-                return Err(io_err(source));
-            }
-        };
 
         let timed_out = || RunError::TimedOut {
             program: program.clone(),
             timeout: spec.timeout,
         };
+        let deadline = Instant::now() + spec.timeout;
+        let stopped = match self.wait_until(&mut started, deadline, &pipes.over_limit) {
+            Ok(Waited::Exited(status)) => Ok(status),
+            Ok(Waited::OverLimit) => Err(too_large()),
+            Ok(Waited::TimedOut) => Err(timed_out()),
+            Ok(Waited::Cancelled) => Err(RunError::Cancelled {
+                program: program.clone(),
+            }),
+            Err(source) => Err(io_err(source)),
+        };
+        let status = stopped.inspect_err(|_| started.kill_and_reap())?;
+
+        let settle_by = Instant::now() + SETTLE_TIME;
         if let Some(done) = stdin_done {
-            let written = collect(&done, deadline).ok_or_else(timed_out)?;
+            let written = collect(&done, pipes, settle_by).ok_or_else(timed_out)?;
             // A command that exits without reading all its stdin reports that via its status;
             // a write error only matters when the command claims success.
             if status.success() {
                 written.map_err(io_err)?;
             }
         }
-        let stdout = match stdout {
-            Some(rx) => collect(&rx, deadline)
+        let output = |done: Option<Receiver<io::Result<Vec<u8>>>>| match done {
+            Some(done) => collect(&done, pipes, settle_by)
                 .ok_or_else(timed_out)?
-                .map_err(io_err)?,
-            None => Vec::new(),
+                .map_err(io_err),
+            None => Ok(Vec::new()),
         };
-        let stderr = match stderr {
-            Some(rx) => collect(&rx, deadline)
-                .ok_or_else(timed_out)?
-                .map_err(io_err)?,
-            None => Vec::new(),
-        };
+        let stdout = output(stdout)?;
+        let stderr = output(stderr)?;
         // The command may have exited before the readers got to the end of its output.
-        if over_limit.load(Ordering::Relaxed) {
+        if pipes.over_limit.load(Ordering::Relaxed) {
             return Err(too_large());
         }
         Ok(CommandOutput {
@@ -354,22 +464,25 @@ impl CommandRunner for SystemRunner {
             stderr,
         })
     }
-}
 
-impl SystemRunner {
-    /// Polls `child` until it exits, has printed too much (`over_limit`), `deadline` passes or the
-    /// runner is cancelled.
+    /// Polls `started` until it exits, has printed too much (`over_limit`), `deadline` passes or
+    /// the commands are cancelled.
     fn wait_until(
         &self,
-        child: &mut Child,
+        started: &mut Started,
         deadline: Instant,
         over_limit: &AtomicBool,
     ) -> io::Result<Waited> {
         loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(Waited::Exited(status));
+            if let Some(status) = started.try_wait()? {
+                // Cancelling kills the command from another thread, which looks like a failure.
+                return Ok(if self.commands.is_cancelled() && !status.success() {
+                    Waited::Cancelled
+                } else {
+                    Waited::Exited(status)
+                });
             }
-            if self.is_cancelled() {
+            if self.commands.is_cancelled() {
                 return Ok(Waited::Cancelled);
             }
             if over_limit.load(Ordering::Relaxed) {
@@ -384,17 +497,127 @@ impl SystemRunner {
     }
 }
 
-/// Reads `pipe` to its end. Past `limit` bytes it sets `over_limit` and stops, which closes the
-/// pipe and gives up on what was read.
-fn read_all(pipe: impl Read, limit: usize, over_limit: &AtomicBool) -> io::Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    pipe.take(limit as u64 + 1).read_to_end(&mut buf)?;
-    if buf.len() > limit {
-        over_limit.store(true, Ordering::Relaxed);
-        return Ok(Vec::new());
-    }
-    Ok(buf)
+/// How long the pipes of a command that has exited may take to reach their end.
+///
+/// They normally do at once. A process that the command left in the background can hold them
+/// open for as long as it lives; by then, all that the command itself wrote has been read.
+const SETTLE_TIME: Duration = Duration::from_millis(250);
+
+/// How often a helper thread waiting on a pipe checks whether it still has to.
+const CLOSING_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The most bytes that a pipe ready for writing is sure to take without blocking: the smallest
+/// `PIPE_BUF` that POSIX allows, which is that of macOS.
+const PIPE_PIECE: usize = 512;
+
+/// What the helper threads serving the pipes of a command share with the thread running it.
+#[derive(Debug, Default)]
+struct PipeState {
+    /// The command is over: stop as soon as the pipe is not ready, instead of waiting for its
+    /// end, which may never come.
+    closing: AtomicBool,
+    /// The command printed more than is accepted.
+    over_limit: AtomicBool,
 }
+
+/// Reads `pipe` to its end, or, once the pipes are closing, until nothing is waiting in it. Past
+/// `limit` bytes it sets `over_limit` and stops, which closes the pipe and gives up on what was
+/// read.
+fn read_all(mut pipe: impl Read + Pipe, limit: usize, state: &PipeState) -> io::Result<Vec<u8>> {
+    let mut output = Vec::new();
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        // Read before looking at the pipe: what the command wrote before it was over counts.
+        let closing = state.closing.load(Ordering::Relaxed);
+        let patience = if closing {
+            Duration::ZERO
+        } else {
+            CLOSING_CHECK_INTERVAL
+        };
+        if !pipe.is_readable_within(patience)? {
+            if closing {
+                return Ok(output);
+            }
+            continue;
+        }
+        match pipe.read(&mut chunk) {
+            Ok(0) => return Ok(output),
+            Ok(len) => output.extend_from_slice(&chunk[..len]),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+        if output.len() > limit {
+            state.over_limit.store(true, Ordering::Relaxed);
+            return Ok(Vec::new());
+        }
+    }
+}
+
+/// Writes all of `bytes` to `pipe`, then closes it. Fails if the pipes are closing while nobody
+/// reads the rest.
+fn write_all(mut pipe: impl Write + Pipe, bytes: &[u8], state: &PipeState) -> io::Result<()> {
+    for piece in bytes.chunks(PIPE_PIECE) {
+        while !pipe.is_writable_within(CLOSING_CHECK_INTERVAL)? {
+            if state.closing.load(Ordering::Relaxed) {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "the command did not read all of its input",
+                ));
+            }
+        }
+        pipe.write_all(piece)?;
+    }
+    Ok(())
+}
+
+/// Our end of a pipe, which can be waited on for a limited time.
+#[cfg(unix)]
+trait Pipe: std::os::fd::AsFd + Sized {
+    /// Whether a read would return within `timeout`: there is data, or the end of the pipe.
+    fn is_readable_within(&self, timeout: Duration) -> io::Result<bool> {
+        is_ready_within(self, rustix::event::PollFlags::IN, timeout)
+    }
+
+    /// Whether a write of up to [`PIPE_PIECE`] bytes would return within `timeout`.
+    fn is_writable_within(&self, timeout: Duration) -> io::Result<bool> {
+        is_ready_within(self, rustix::event::PollFlags::OUT, timeout)
+    }
+}
+
+#[cfg(unix)]
+impl<T: std::os::fd::AsFd> Pipe for T {}
+
+#[cfg(unix)]
+fn is_ready_within(
+    pipe: &impl std::os::fd::AsFd,
+    events: rustix::event::PollFlags,
+    timeout: Duration,
+) -> io::Result<bool> {
+    use rustix::event::{PollFd, Timespec, poll};
+    let timeout = Timespec::try_from(timeout).map_err(io::Error::other)?;
+    loop {
+        match poll(&mut [PollFd::new(pipe, events)], Some(&timeout)) {
+            Ok(ready) => return Ok(ready > 0),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+/// Without `poll`, a helper thread stays blocked on its pipe until the pipe's end.
+#[cfg(not(unix))]
+trait Pipe {
+    fn is_readable_within(&self, _timeout: Duration) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    fn is_writable_within(&self, _timeout: Duration) -> io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[cfg(not(unix))]
+impl<T> Pipe for T {}
 
 /// Runs `job` on a detached thread and returns a channel carrying its result.
 fn spawn_io<T: Send + 'static>(
@@ -408,25 +631,33 @@ fn spawn_io<T: Send + 'static>(
     rx
 }
 
-/// Waits for a helper thread's result until `deadline`. `None` means it did not finish in time
-/// (e.g. a grandchild process still holds the pipe open).
-fn collect<T>(rx: &Receiver<io::Result<T>>, deadline: Instant) -> Option<io::Result<T>> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    rx.recv_timeout(remaining.max(Duration::from_millis(50)))
-        .ok()
-}
+/// The result of a helper thread of a command that has exited. When its pipe has not reached its
+/// end at `settle_by`, the thread is told to stop there.
+///
+/// `None` means that it did not even do that, which can only happen without `poll`.
+fn collect<T>(
+    done: &Receiver<io::Result<T>>,
+    pipes: &PipeState,
+    settle_by: Instant,
+) -> Option<io::Result<T>> {
+    /// Far more than a helper thread needs to notice, even on a loaded machine.
+    const NOTICE_TIME: Duration = Duration::from_secs(5);
 
-fn kill_and_reap(child: &mut Child) {
-    // Both calls fail only if the child already exited and was reaped, which is the outcome
-    // we want anyway; the caller reports what got us here.
-    let _ = child.kill();
-    let _ = child.wait();
+    done.recv_timeout(settle_by.saturating_duration_since(Instant::now()))
+        .or_else(|_| {
+            pipes.closing.store(true, Ordering::Relaxed);
+            done.recv_timeout(NOTICE_TIME)
+        })
+        .ok()
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::provider_support::process::is_process_alive;
+    use rstest::rstest;
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::path::Path;
 
     fn sh(script: &str) -> CommandSpec {
         CommandSpec::new("sh").arg("-c").arg(script)
@@ -536,9 +767,26 @@ mod tests {
         assert!(!crate::provider_support::process::is_process_alive(pid));
     }
 
+    /// Waits for `condition` to hold, for at most 20 s.
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !condition() {
+            assert!(Instant::now() < deadline, "timed out waiting: {what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn read_pid(file: &Path) -> u32 {
+        std::fs::read_to_string(file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
     #[test]
     fn cancelling_kills_and_reaps_the_running_command() {
-        static CANCELLED: AtomicBool = AtomicBool::new(false);
+        static MINE: Commands = Commands::new();
         let dir = tempfile::TempDir::new().unwrap();
         let pid_file = dir.path().join("pid");
         let spec = sh("echo $$ > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec sleep 60")
@@ -546,21 +794,13 @@ mod tests {
             .arg(pid_file.to_str().unwrap())
             .timeout(Duration::from_secs(60));
 
-        let command = thread::spawn(move || SystemRunner::cancelled_by(&CANCELLED).run(&spec));
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !pid_file.exists() {
-            assert!(Instant::now() < deadline, "the command never started");
-            thread::sleep(Duration::from_millis(10));
-        }
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let command = thread::spawn(move || SystemRunner::of(&MINE).run(&spec));
+        wait_until("the command starts", || pid_file.exists());
+        let pid = read_pid(&pid_file);
         assert!(is_process_alive(pid));
 
         let cancelled_at = Instant::now();
-        CANCELLED.store(true, Ordering::Relaxed);
+        MINE.cancel();
         let err = command.join().unwrap().unwrap_err();
 
         assert!(
@@ -570,18 +810,143 @@ mod tests {
         assert!(cancelled_at.elapsed() < Duration::from_secs(20));
         // A zombie would still count as alive.
         assert!(!is_process_alive(pid));
+        assert!(MINE.unreaped().is_empty());
+    }
+
+    /// Ways to stop a command before it is done.
+    #[derive(Debug, Clone, Copy)]
+    enum Stop {
+        Timeout,
+        TooMuchOutput,
+        Cancel,
+    }
+
+    /// The helper would otherwise keep running, and keep the pipes of the command open.
+    #[rstest]
+    fn stopping_a_command_kills_the_processes_it_started(
+        #[values(Stop::Timeout, Stop::TooMuchOutput, Stop::Cancel)] stop: Stop,
+    ) {
+        static MINE: Commands = Commands::new();
+        let dir = tempfile::TempDir::new().unwrap();
+        let pid_file = dir.path().join("pid");
+        let flood = match stop {
+            Stop::TooMuchOutput => "printf %2000s; ",
+            _ => "",
+        };
+        let script = format!(
+            "sleep 60 & echo $! > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; {flood}wait; echo survived"
+        );
+        let timeout = match stop {
+            Stop::Timeout => Duration::from_secs(3),
+            _ => Duration::from_secs(60),
+        };
+        let spec = sh(&script)
+            .arg("sh")
+            .arg(pid_file.to_str().unwrap())
+            .timeout(timeout);
+        // Only the case that cancels may do so for the others, which run at the same time.
+        let runner = match stop {
+            Stop::Cancel => SystemRunner::of(&MINE),
+            _ => runner_with_limit(1000),
+        };
+
+        let command = thread::spawn(move || runner.run(&spec));
+        wait_until("the helper starts", || pid_file.exists());
+        if matches!(stop, Stop::Cancel) {
+            MINE.cancel();
+        }
+        let err = command.join().unwrap().unwrap_err();
+
+        match stop {
+            Stop::Timeout => assert!(matches!(err, RunError::TimedOut { .. }), "{err}"),
+            Stop::TooMuchOutput => assert!(matches!(err, RunError::OutputTooLarge { .. }), "{err}"),
+            Stop::Cancel => assert!(matches!(err, RunError::Cancelled { .. }), "{err}"),
+        }
+        // Its new parent reaps it, a moment after it dies.
+        let helper = read_pid(&pid_file);
+        wait_until("the helper is gone", || !is_process_alive(helper));
+    }
+
+    /// As a command does that launches a terminal which stays open. The process it leaves holds
+    /// the pipes, so their end never comes.
+    #[test]
+    fn a_command_that_succeeds_may_leave_a_process_running() {
+        let started_at = Instant::now();
+        let out = SystemRunner::new()
+            .run(&sh("sleep 60 & echo $!").timeout(Duration::from_secs(30)))
+            .unwrap();
+        assert!(started_at.elapsed() < Duration::from_secs(20));
+        assert!(out.success);
+
+        let left: u32 = out.stdout_text().trim().parse().unwrap();
+        assert!(is_process_alive(left));
+        kill_process(
+            Pid::from_raw(i32::try_from(left).unwrap()).unwrap(),
+            Signal::KILL,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_command_leads_its_own_process_group() {
+        let out = SystemRunner::new()
+            .run(&sh("echo $$; ps -o pgid= -p $$"))
+            .unwrap();
+        let text = out.stdout_text();
+        let ids: Vec<_> = text.split_whitespace().collect();
+        assert!(matches!(ids[..], [pid, group] if pid == group), "{text}");
+    }
+
+    /// Runs `job` with a pipe state on another thread, checks that it waits, then closes the pipes
+    /// and returns its result.
+    fn finish_by_closing<T: Send + 'static>(
+        job: impl FnOnce(&PipeState) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let state = Arc::new(PipeState::default());
+        let shared = Arc::clone(&state);
+        let done = spawn_io(move || job(&shared));
+        assert!(done.recv_timeout(CLOSING_CHECK_INTERVAL * 4).is_err());
+        state.closing.store(true, Ordering::Relaxed);
+        done.recv_timeout(Duration::from_secs(20))
+            .expect("the thread ends although the other end of the pipe stays open")
+    }
+
+    #[test]
+    fn a_reader_ends_with_what_was_written_when_the_pipe_never_does() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(b"written").unwrap();
+        let output = finish_by_closing(move |state| read_all(reader, 1000, state)).unwrap();
+        assert_eq!(output, b"written");
+        drop(writer);
+    }
+
+    #[test]
+    fn a_writer_ends_when_nobody_reads_the_pipe() {
+        let (reader, writer) = io::pipe().unwrap();
+        let more_than_a_pipe_holds = vec![b'x'; 4 * 1024 * 1024];
+        let err = finish_by_closing(move |state| write_all(writer, &more_than_a_pipe_holds, state))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        drop(reader);
+    }
+
+    #[test]
+    fn passes_more_through_the_pipes_than_they_hold() {
+        let bytes: Vec<u8> = (0..1_000_000u32).map(|i| i.to_le_bytes()[0]).collect();
+        let spec = CommandSpec::new("cat").stdin(bytes.clone());
+        let out = SystemRunner::new().run(&spec).unwrap();
+        assert!(out.stdout == bytes);
     }
 
     #[test]
     fn a_cancelled_runner_starts_nothing() {
-        static CANCELLED: AtomicBool = AtomicBool::new(true);
+        static MINE: Commands = Commands::new();
+        MINE.cancel();
         let dir = tempfile::TempDir::new().unwrap();
         let marker = dir.path().join("started");
         let spec = CommandSpec::new("touch").arg(marker.to_str().unwrap());
 
-        let err = SystemRunner::cancelled_by(&CANCELLED)
-            .run(&spec)
-            .unwrap_err();
+        let err = SystemRunner::of(&MINE).run(&spec).unwrap_err();
 
         assert!(matches!(err, RunError::Cancelled { .. }), "{err}");
         assert!(!marker.exists());

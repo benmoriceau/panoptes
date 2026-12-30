@@ -3,12 +3,15 @@
 //! The first one asks for the same orderly exit as `q`. `Ctrl+C` in the dashboard is not among
 //! them: it reaches the process as a key while the terminal is in raw mode.
 //!
-//! One-shot subcommands do not listen, so a signal ends them at once, as it does any command: they
-//! change nothing in the terminal, and their plugins exit when their stdin closes.
+//! One-shot subcommands are ended by a signal at once, as any command is: they change nothing in
+//! the terminal, and their plugins exit when their stdin closes. All they do first is kill the
+//! external commands they are running ([`end_with_commands`]).
 
 use futures_util::stream::{self, BoxStream};
 use futures_util::{Stream, StreamExt};
+use panoptes_dash_core::terminal::cancel_commands;
 use std::future::{Future, pending};
+use std::process;
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -29,14 +32,50 @@ pub enum ExitSignal {
 }
 
 impl ExitSignal {
-    /// The exit status of a process ended by this signal: by convention, 128 plus its number.
-    pub const fn exit_status(self) -> u8 {
-        128 + match self {
+    const fn number(self) -> u8 {
+        match self {
             Self::Hangup => 1,
             Self::Interrupt => 2,
             Self::Terminate => 15,
         }
     }
+
+    /// The exit status of a process ended by this signal: by convention, 128 plus its number.
+    pub const fn exit_status(self) -> u8 {
+        128 + self.number()
+    }
+}
+
+/// From now on, `SIGINT` and `SIGTERM` end the process together with the external commands it is
+/// running. For one-shot subcommands.
+///
+/// Those commands run in process groups of their own, so `Ctrl+C` in the terminal does not reach
+/// them. A message waiting for a macOS permission prompt, for example, would still be typed once
+/// the user answers it.
+///
+/// `SIGHUP` keeps its default effect, because listening for it would undo `nohup`.
+pub fn end_with_commands() {
+    let mut signals = subscribe(&[ExitSignal::Interrupt, ExitSignal::Terminate]);
+    tokio::spawn(async move {
+        if let Some(signal) = signals.next().await {
+            cancel_commands();
+            die_of(signal);
+        }
+    });
+}
+
+/// Ends the process by the default effect of `signal`, not by exiting with its status: a shell
+/// only stops the loop around an interrupted command if the signal is what ended it.
+#[cfg(unix)]
+fn die_of(signal: ExitSignal) -> ! {
+    // Returns only for a signal that does not end a process by default.
+    let _ = signal_hook::low_level::emulate_default_handler(signal.number().into());
+    process::exit(signal.exit_status().into())
+}
+
+#[cfg(not(unix))]
+fn die_of(signal: ExitSignal) -> ! {
+    process::exit(signal.exit_status().into())
 }
 
 /// Listens for [`ExitSignal`]s on behalf of the dashboard, from [`Self::listen`] until the process
@@ -54,7 +93,11 @@ impl ExitSignals {
     pub fn listen(force_exit: impl FnOnce(ExitSignal) + Send + 'static) -> Self {
         let (requested_tx, requested) = watch::channel(None);
         let (closed, closed_rx) = watch::channel(false);
-        let signals = subscribe();
+        let signals = subscribe(&[
+            ExitSignal::Hangup,
+            ExitSignal::Interrupt,
+            ExitSignal::Terminate,
+        ]);
         tokio::spawn(async move {
             force_exit(until_forced(signals, requested_tx, closed_rx).await);
         });
@@ -133,19 +176,13 @@ async fn until_stuck(
     signal
 }
 
-/// Every exit signal sent to the process from now on.
+/// Every signal among `exit_signals` sent to the process from now on.
 #[cfg(unix)]
-fn subscribe() -> BoxStream<'static, ExitSignal> {
+fn subscribe(exit_signals: &[ExitSignal]) -> BoxStream<'static, ExitSignal> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let kinds = [
-        (SignalKind::hangup(), ExitSignal::Hangup),
-        (SignalKind::interrupt(), ExitSignal::Interrupt),
-        (SignalKind::terminate(), ExitSignal::Terminate),
-    ];
-    let streams = kinds
-        .into_iter()
-        .filter_map(|(kind, exit_signal)| match signal(kind) {
+    let streams = exit_signals.iter().filter_map(|&exit_signal| {
+        match signal(SignalKind::from_raw(exit_signal.number().into())) {
             Ok(mut received) => {
                 Some(stream::poll_fn(move |cx| received.poll_recv(cx)).map(move |()| exit_signal))
             }
@@ -154,13 +191,14 @@ fn subscribe() -> BoxStream<'static, ExitSignal> {
                 tracing::warn!(signal = ?exit_signal, %err, "cannot listen for a signal");
                 None
             }
-        });
+        }
+    });
     stream::select_all(streams).boxed()
 }
 
 /// There are no such signals; `Ctrl+C` is a key.
 #[cfg(not(unix))]
-fn subscribe() -> BoxStream<'static, ExitSignal> {
+fn subscribe(_exit_signals: &[ExitSignal]) -> BoxStream<'static, ExitSignal> {
     stream::pending().boxed()
 }
 

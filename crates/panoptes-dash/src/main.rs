@@ -16,6 +16,7 @@ mod tui;
 use bootstrap::Runtime;
 use bootstrap::async_runtime::AsyncRuntime;
 use bootstrap::logging::{self, LogSink};
+use bootstrap::signals;
 use clap::Parser;
 use cli::{Cli, Command};
 use panoptes_dash_core::plugin_host::OnExit;
@@ -55,10 +56,11 @@ async fn run() -> anyhow::Result<ExitCode> {
         return commands::summary::run(args).map(|()| ExitCode::SUCCESS);
     }
 
-    // A command needs one answer from each plugin, and ends before a restart would help.
     let on_plugin_exit = if dashboard {
         OnExit::Restart
     } else {
+        signals::end_with_commands();
+        // A command needs one answer from each plugin, and ends before a restart would help.
         OnExit::StayStopped
     };
     let mut runtime = Runtime::start(&global, on_plugin_exit).await;

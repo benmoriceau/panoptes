@@ -8,7 +8,12 @@ mod common;
 
 use common::sim_claude::{SimClaudeOpts, SimRig};
 use common::sim_plugin::{self, SIM_PLUGIN_AGENT, SIM_PLUGIN_CLOSED, SIM_PLUGIN_LIVE};
+use rstest::rstest;
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::Value;
+use std::fs;
+use std::os::unix::process::ExitStatusExt;
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -484,4 +489,53 @@ fn cli_cross_session_panoptes_protocol_links_and_transcript() {
         .code(1);
     let after_refusal = list_sessions(&rig, &["--plugin", plugin_str]);
     assert_eq!(after_refusal["links"][0]["message_count"], 2);
+}
+
+/// `Ctrl+C` in a terminal reaches the process group of `panoptes`, but not its external commands,
+/// which have groups of their own.
+#[rstest]
+#[case::ctrl_c(Signal::INT)]
+#[case::kill(Signal::TERM)]
+fn an_interrupted_subcommand_takes_its_external_commands_along(#[case] signal: Signal) {
+    let rig = SimRig::new();
+    let pid_file = rig.terminal().state_dir().join("slow-tmux.pids");
+    // Hangs like a command waiting for a permission prompt, with a helper of its own.
+    common::write_executable(
+        &rig.terminal().bin_dir().join("tmux"),
+        &format!(
+            "#!/bin/sh\n\
+             sleep 60 &\n\
+             printf '%s\\n' \"$$\" \"$!\" > {pids}.tmp && mv {pids}.tmp {pids}\n\
+             wait\n",
+            pids = common::sh_quote(pid_file.to_str().expect("fixture paths are UTF-8")),
+        ),
+    );
+    let mut panoptes = rig
+        .panoptes_std_cmd()
+        .args(["start", "claude-code", "--prompt", "hi"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let commands = poll_until("the slow command to start", Duration::from_secs(20), || {
+        fs::read_to_string(&pid_file).ok()
+    });
+
+    kill_process(Pid::from_child(&panoptes), signal).unwrap();
+    let status = poll_until("panoptes to end", Duration::from_secs(5), || {
+        panoptes.try_wait().unwrap()
+    });
+
+    // A shell stops the loop around an interrupted command only if the signal ended it.
+    assert_eq!(status.signal(), Some(signal.as_raw()), "{status}");
+    for pid in commands.lines() {
+        let pid = Pid::from_raw(pid.parse().unwrap()).unwrap();
+        // Its new parent reaps it, a moment after it dies.
+        poll_until(
+            "the slow command to be gone",
+            Duration::from_secs(5),
+            || test_kill_process(pid).is_err().then_some(()),
+        );
+    }
 }

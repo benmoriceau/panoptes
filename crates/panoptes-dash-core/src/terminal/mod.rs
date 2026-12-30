@@ -5,7 +5,8 @@
 //! - [`runner`]: every external command (`ps`, `tmux`, `osascript`, `wezterm`, `kitty`, …) goes
 //!   through a [`CommandRunner`]. The production [`SystemRunner`] kills commands that overrun
 //!   their timeout or print too much, and all of them once the process exits
-//!   ([`cancel_commands`]); tests substitute a fake that records the exact argv and stdin.
+//!   ([`cancel_commands`]), each with the processes it started; tests substitute a fake that
+//!   records the exact argv and stdin.
 //! - [`process`]: walks the `ps` parent chain from a session's PID.
 //! - [`host`]: decides from that chain which terminal hosts the session, and whether it runs
 //!   inside `tmux`.
