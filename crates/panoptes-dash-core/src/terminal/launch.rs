@@ -461,7 +461,8 @@ fn launch_kitty(
     cmd: &LaunchCommand,
 ) -> Result<String, TerminalError> {
     let mut spec = CommandSpec::new("kitty").args(["@", "launch", "--type=tab"]);
-    let matcher = window_id.map(|id| format!("id:{id}"));
+    // `launch` matches a tab, where `id:` tries the ids of tabs before those of windows.
+    let matcher = window_id.map(|id| format!("window_id:{id}"));
     if let Some(m) = matcher.as_deref() {
         spec = spec.args(["--match", m]);
     }
@@ -1029,7 +1030,7 @@ mod tests {
                 "launch",
                 "--type=tab",
                 "--match",
-                "id:77",
+                "window_id:77",
                 "--cwd",
                 "/tmp/my repo",
                 "--",
