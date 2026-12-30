@@ -311,15 +311,28 @@ fn read_summary_db_dynamic_columns(
     }
 }
 
+/// Runs [`PYTHON_SQLITE_READER`] on `db_path`.
+///
+/// `-I` (isolated mode) matters: without it, `python3 -c` imports from the current directory
+/// first, and would run a `json.py` found in the repository `panoptes` was started from.
+fn python_reader_spec(db_path: &str) -> CommandSpec {
+    CommandSpec::new("python3")
+        .args([
+            "-I",
+            "-c",
+            PYTHON_SQLITE_READER,
+            db_path,
+            &python_column_spec(),
+        ])
+        .timeout(CMD_TIMEOUT)
+}
+
 fn read_summary_db_python(
     runner: &dyn CommandRunner,
     db_str: &str,
     db_path: &Path,
 ) -> Option<HashMap<String, DbSummaryRow>> {
-    let spec = CommandSpec::new("python3")
-        .args(["-c", PYTHON_SQLITE_READER, db_str, &python_column_spec()])
-        .timeout(CMD_TIMEOUT);
-    match runner.run(&spec) {
+    match runner.run(&python_reader_spec(db_str)) {
         Ok(out) if out.success => parse_summary_rows(&out.stdout_text(), db_path),
         Ok(out) => {
             tracing::debug!(
@@ -454,8 +467,10 @@ fn normalize_windows_drive_path(path: &str) -> String {
 mod tests {
     use super::*;
     use panoptes_dash_core::terminal::CommandOutput;
-    use panoptes_dash_core::terminal::testing::FakeRunner;
+    use panoptes_dash_core::terminal::testing::{Call, FakeRunner};
     use rstest::rstest;
+    use std::io;
+    use std::process::{Command, Output};
     use tempfile::TempDir;
 
     #[rstest]
@@ -499,6 +514,88 @@ mod tests {
         assert!(rows["c1"].not_fully_idle);
         assert!(rows["c1"].has_waiting_steps);
         assert!(!rows["c1"].killed);
+    }
+
+    #[test]
+    fn the_python_fallback_runs_isolated() {
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("conversation_summaries.db");
+        fs::write(&db, b"stub").unwrap();
+        let runner = FakeRunner::new()
+            .on_program_err("sqlite3", FakeRunner::not_installed)
+            .on_program("python3", CommandOutput::ok("[]"));
+
+        read_summary_db(&runner, &db).unwrap();
+
+        let calls = runner.calls();
+        let Some(Call::Run(spec)) = calls.last() else {
+            panic!("no command ran: {calls:?}");
+        };
+        assert_eq!(
+            spec.argv(),
+            [
+                "python3",
+                "-I",
+                "-c",
+                PYTHON_SQLITE_READER,
+                db.to_str().unwrap(),
+                &python_column_spec(),
+            ]
+        );
+    }
+
+    /// Runs `python3` as `spec` says, in directory `cwd` and with the plain `C` locale. `None`
+    /// when it is not installed.
+    fn run_python(spec: &CommandSpec, cwd: &Path) -> Option<Output> {
+        match Command::new(&spec.program)
+            .args(&spec.args)
+            .current_dir(cwd)
+            .env("LC_ALL", "C")
+            .env("PYTHONPATH", cwd)
+            .output()
+        {
+            Ok(output) => Some(output),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => panic!("cannot run python3: {err}"),
+        }
+    }
+
+    /// `panoptes` can be started from any directory, such as a cloned repository.
+    #[test]
+    fn the_python_fallback_never_imports_from_the_current_directory() {
+        let tmp = TempDir::new().unwrap();
+        // Also checks that neither the path nor the rows depend on the locale.
+        let db = tmp.path().join("conversation_summariés.db");
+        let create = CommandSpec::new("python3").args([
+            "-I",
+            "-c",
+            "import sqlite3, sys\n\
+             conn = sqlite3.connect(sys.argv[1])\n\
+             conn.execute('CREATE TABLE conversation_summaries (conversation_id, title)')\n\
+             conn.execute('INSERT INTO conversation_summaries VALUES (?, ?)', ('c1', 'Caf\\u00e9'))\n\
+             conn.commit()",
+            db.to_str().unwrap(),
+        ]);
+        let Some(created) = run_python(&create, tmp.path()) else {
+            return;
+        };
+        assert!(created.status.success(), "{created:?}");
+
+        let hostile = TempDir::new().unwrap();
+        let executed = hostile.path().join("executed");
+        for module in ["json", "sqlite3"] {
+            fs::write(
+                hostile.path().join(format!("{module}.py")),
+                format!("open({:?}, 'w').close()\n", executed.to_str().unwrap()),
+            )
+            .unwrap();
+        }
+        let output = run_python(&python_reader_spec(db.to_str().unwrap()), hostile.path()).unwrap();
+
+        assert!(!executed.exists(), "a local module was executed");
+        assert!(output.status.success(), "{output:?}");
+        let rows = parse_summary_rows(&String::from_utf8(output.stdout).unwrap(), &db).unwrap();
+        assert_eq!(rows["c1"].title, "Café");
     }
 
     #[test]
