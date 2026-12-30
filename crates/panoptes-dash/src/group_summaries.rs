@@ -6,6 +6,7 @@
 //! restarts, can be updated concurrently by different groups' orchestrators without clobbering
 //! each other, and are never overwritten by `groups.json` saves from the TUI.
 
+use panoptes_dash_core::display_text::is_deceptive;
 use panoptes_dash_core::state_file::{StateFile, StateFileError};
 use panoptes_dash_protocol::SessionEndpoint;
 use serde::{Deserialize, Serialize};
@@ -253,11 +254,12 @@ impl GroupSummaryStore {
     }
 
     /// Normalizes a single line: control characters and whitespace runs collapse to single
-    /// spaces, and surrounding whitespace is removed.
+    /// spaces, and surrounding whitespace is removed, as are invisible characters that reorder or
+    /// disguise text.
     pub fn sanitize_line(raw: &str) -> String {
         let mut out = String::with_capacity(raw.len());
         let mut pending_space = false;
-        for ch in raw.chars() {
+        for ch in raw.chars().filter(|&ch| !is_deceptive(ch)) {
             if ch.is_control() || ch.is_whitespace() {
                 if !out.is_empty() {
                     pending_space = true;
@@ -569,7 +571,7 @@ mod tests {
     #[test]
     fn sanitize_formats_multiline_bullets() {
         let clean = GroupSummaryStore::sanitize_summary(
-            "  - worker-a1: auth   refactor\r\n\n* worker-b2: tests\nIdle: worker-c3  ",
+            "  - worker-a1: auth   ref\u{202E}actor\r\n\n\u{200B}* worker-b2: tests\nIdle: worker-c3  ",
         );
         assert_eq!(
             clean,

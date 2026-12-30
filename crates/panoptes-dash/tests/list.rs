@@ -5,7 +5,7 @@ mod common;
 use common::claude::{self, HOSTILE_TITLE};
 #[cfg(unix)]
 use common::{ALPHA, BETA, DEAD, LIVE, json_stdout, live_pid, plugin::FIXTURE_AGENT};
-use common::{Fixture, assert_no_control_chars};
+use common::{Fixture, assert_no_unsafe_chars};
 #[cfg(unix)]
 use predicates::prelude::*;
 #[cfg(unix)]
@@ -237,11 +237,11 @@ fn title_control_codes_never_reach_the_output() {
     claude::write_hostile_transcript(&fixture, &fixture.home());
 
     let table = stdout_of(fixture.cmd().arg("list"));
-    assert_no_control_chars(&table);
+    assert_no_unsafe_chars(&table);
     assert!(table.contains(&format!("|  {HOSTILE_TITLE}\n")), "{table}");
 
     let json = stdout_of(fixture.cmd().args(["list", "--json"]));
-    assert_no_control_chars(&json);
+    assert_no_unsafe_chars(&json);
     assert!(
         json.contains(&format!("\"title\": \"{HOSTILE_TITLE}\"")),
         "{json}"

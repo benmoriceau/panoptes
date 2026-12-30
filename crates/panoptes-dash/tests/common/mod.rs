@@ -22,19 +22,21 @@ pub mod sim_terminal;
 pub mod terminal;
 
 use assert_cmd::Command;
+use panoptes_dash_core::display_text::is_unsafe_char;
 use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
-/// Checks that `output` holds no control character other than newlines.
-pub fn assert_no_control_chars(output: &str) {
+/// Checks that `output` holds no control character other than newlines, and no invisible one that
+/// reorders or disguises text.
+pub fn assert_no_unsafe_chars(output: &str) {
     let found: Vec<char> = output
         .chars()
-        .filter(|c| c.is_control() && *c != '\n')
+        .filter(|&c| is_unsafe_char(c) && c != '\n')
         .collect();
     assert!(
         found.is_empty(),
-        "control characters {found:?} in {output:?}"
+        "unsafe characters {found:?} in {output:?}"
     );
 }
 

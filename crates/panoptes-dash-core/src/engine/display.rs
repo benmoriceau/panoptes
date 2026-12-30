@@ -2,10 +2,11 @@
 //!
 //! Providers and plugins report text that agents read from anywhere, so every displayed string
 //! goes through [`display_text`](crate::display_text) once, where it enters the engine.
-//! Identifiers are looked up and passed on verbatim, so one with control characters is refused
-//! ([`is_displayable`]) instead of altered: altering it could make it name something else.
+//! Identifiers are looked up and passed on verbatim, so one with control characters, or invisible
+//! ones that make it look like another, is refused ([`is_displayable`]) instead of altered:
+//! altering it could make it name something else.
 
-use crate::display_text::{clean_line_in_place, clean_text_in_place, has_control_chars};
+use crate::display_text::{clean_line_in_place, clean_text_in_place, has_unsafe_chars};
 use panoptes_dash_protocol::question::normalize_snapshot_question;
 use panoptes_dash_protocol::title::normalize_snapshot_title;
 use panoptes_dash_protocol::{
@@ -14,7 +15,7 @@ use panoptes_dash_protocol::{
 
 /// Whether `endpoint` can be shown as it is, which every published session's must be.
 pub(super) fn is_displayable(endpoint: &SessionEndpoint) -> bool {
-    !has_control_chars(&endpoint.agent_id) && !has_control_chars(&endpoint.session_id)
+    !has_unsafe_chars(&endpoint.agent_id) && !has_unsafe_chars(&endpoint.session_id)
 }
 
 /// Normalizes the title and pending question of `session` and cleans its displayed strings,
@@ -59,17 +60,17 @@ pub(super) fn clean_conversation(conversation: &mut SessionConversation) {
 
 /// Cleans quota labels, leaving out quotas whose `agent_id` cannot be shown.
 pub(super) fn clean_quotas(mut quotas: Vec<ProviderQuota>) -> Vec<ProviderQuota> {
-    quotas.retain(|quota| !has_control_chars(&quota.agent_id));
+    quotas.retain(|quota| !has_unsafe_chars(&quota.agent_id));
     for quota in &mut quotas {
         clean_line_in_place(&mut quota.label);
     }
     quotas
 }
 
-/// Cleans model names, leaving out models whose `id` has control characters: selecting one is
-/// refused anyway.
+/// Cleans model names, leaving out models whose `id` cannot be shown: selecting one is refused
+/// anyway.
 pub(super) fn clean_models(mut models: Vec<ModelOption>) -> Vec<ModelOption> {
-    models.retain(|model| !has_control_chars(&model.id));
+    models.retain(|model| !has_unsafe_chars(&model.id));
     for model in &mut models {
         clean_note(&mut model.display_name);
     }
@@ -98,8 +99,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// A note that would write the clipboard and set colors, and what is left of it.
-    const HOSTILE: &str = "typed\x1b]52;c;ZXZpbA==\x07 \x1b[1minto\u{9b}0m pane\n1";
+    /// A note that would write the clipboard, set colors and reverse its text, and what is left
+    /// of it.
+    const HOSTILE: &str = "typed\x1b]52;c;ZXZpbA==\x07 \x1b[1min\u{200B}to\u{9b}0m \u{202E}pane\n1";
     const CLEAN: &str = "typed into pane 1";
 
     fn engine_with(adapter: &Arc<FakeAdapter>) -> DashboardEngine {

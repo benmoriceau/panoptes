@@ -86,7 +86,7 @@ the top of every module, which says what that module owns.
 | Polling, merging, closing and dismissing sessions | `crates/panoptes-dash-core/src/engine/{mod,poll,store}.rs` |
 | How long closed sessions stay, and how many sessions and transcripts a plugin can push | `crates/panoptes-dash-core/src/engine/{retention,pushed_conversations}.rs` |
 | Account quota checks, and how long their figures are kept | `crates/panoptes-dash-core/src/engine/quotas.rs`; the lookups are `crates/panoptes-dash-providers/src/*/quota.rs` |
-| Stripping terminal control codes from displayed text | `crates/panoptes-dash-core/src/display_text.rs`, applied to each field in `engine/display.rs` |
+| Stripping terminal control codes and disguising invisible characters from displayed text | `crates/panoptes-dash-core/src/display_text.rs`, applied to each field in `engine/display.rs` |
 | Communication links and clusters | `crates/panoptes-dash-core/src/engine/{links,clustering}.rs` |
 | Message routing, session launch, resuming closed sessions, and their trust policy | `crates/panoptes-dash-core/src/engine/{send,start,resume,conversation}.rs` |
 | Shared provider primitives (JSONL reader, text helpers, PID liveness, blocking pool) | `crates/panoptes-dash-core/src/provider_support/*` |
@@ -209,8 +209,8 @@ deliberate. Don't weaken them without an explicit decision from the maintainer:
 - A plugin may push only about its own `agent_id` (a link needs one end in it). Its notifications
   pass `plugin_host/push_gate.rs`; handle every new kind of push there.
 - Text from transcripts, plugins and external commands never reaches the terminal with control codes
-  in it. Clean every new displayed field in `engine/display.rs`. Ids with control characters are
-  refused, never altered.
+  in it, or with invisible characters that disguise it (`display_text::is_deceptive`). Clean every
+  new displayed field in `engine/display.rs`. Ids with either are refused, never altered.
 
 Any change to `engine/send.rs`, `engine/resume.rs`, a provider's `send.rs` or `resume.rs`, or
 `terminal/` needs tests for the refusal paths, not only the happy path.

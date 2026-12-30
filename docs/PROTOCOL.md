@@ -21,7 +21,7 @@ For internal system architecture and how components communicate inside `panoptes
 
 Every type below is defined in [`crates/panoptes-dash-protocol/src/lib.rs`](../crates/panoptes-dash-protocol/src/lib.rs).
 
-Displayed strings may contain anything, but the core removes terminal escape sequences and control characters from them. Newlines and tabs are kept in `ConversationMessage::content` and become spaces in one-line fields such as `title`. Identifiers are never altered, so they must not contain control characters: a plugin whose `agent_id` does is refused at the handshake, and sessions and transcripts whose `agent_id` or `session_id` does are ignored.
+Displayed strings may contain anything, but the core removes terminal escape sequences, control characters and deceptive invisible characters from them. Those are direction marks, embeddings, overrides and isolates (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) and the zero-width U+200B, U+2060 and U+FEFF. Newlines and tabs are kept in `ConversationMessage::content` and become spaces in one-line fields such as `title`. Identifiers are never altered, so they must not contain control characters or those invisible ones: a plugin whose `agent_id` does is refused at the handshake, and sessions and transcripts whose `agent_id` or `session_id` does are ignored.
 
 ### 2.1 `ProviderManifest`
 
@@ -371,7 +371,7 @@ Behavioral rules:
 - **Closed sessions leave the dashboard**: a closed session that is missing from the plugin's latest poll is dropped `recent_hours` after it closed, and not before one hour. Sessions in the latest poll always stay.
 - **Message delivery (`agent.send_message`)**:
   - Only called for sessions reported by this plugin's own poll (never for pushed-only sessions).
-  - `message` is pre-sanitized by the core (CRLF/CR normalized to `\n`, control characters other than `\n`/`\t` stripped, trailing newlines trimmed, non-blank, max `16_000` characters).
+  - `message` is pre-sanitized by the core (CRLF/CR normalized to `\n`, control characters other than `\n`/`\t` and deceptive invisible characters stripped, trailing newlines trimmed, non-blank, max `16_000` characters).
   - Returning `{"ok": false, "delivery": "..."}` is reported as a delivery failure (`SendError::Delivery`).
   - The core **never** types into a terminal on a plugin's behalf (it cannot verify a plugin-reported `pid`).
 - **Session launching (`agent.start_session`)**:

@@ -207,6 +207,7 @@ mod tests {
         render_screen, sample_dashboard, select, selected_id,
     };
     use crossterm::event::KeyCode;
+    use panoptes_dash_core::display_text::is_unsafe_char;
     use panoptes_dash_protocol::{
         ConversationMessage, DashboardState, LinkDirection, MessageRole, SessionGroup,
     };
@@ -905,10 +906,10 @@ mod tests {
     }
 
     /// Text as it would be if it reached the app without being cleaned by the engine.
-    const HOSTILE: &str = "a\x1b]52;c;ZXZpbA==\x07b\u{9b}2Jc\x7fd";
+    const HOSTILE: &str = "a\x1b]52;c;ZXZpbA==\x07b\u{9b}2Jc\x7fd\u{202E}e\u{200B}";
 
     #[test]
-    fn control_characters_never_reach_the_terminal() {
+    fn unsafe_characters_never_reach_the_terminal() {
         let mut state = sample_dashboard();
         let session = &mut state.sessions[0];
         session.title = HOSTILE.into();
@@ -922,7 +923,7 @@ mod tests {
 
         let grid = render_screen(&mut app, 160, 48);
         assert!(
-            !grid.chars().any(|c| c.is_control() && c != '\n'),
+            !grid.chars().any(|c| is_unsafe_char(c) && c != '\n'),
             "{grid:?}"
         );
 
@@ -933,7 +934,7 @@ mod tests {
         detail.set_conversation(conversation(&id, messages));
         let detail = render_screen(&mut app, 160, 48);
         assert!(
-            !detail.chars().any(|c| c.is_control() && c != '\n'),
+            !detail.chars().any(|c| is_unsafe_char(c) && c != '\n'),
             "{detail:?}"
         );
         assert!(detail.contains("ZXZpbA=="), "{detail}");

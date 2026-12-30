@@ -24,8 +24,11 @@ pub(super) fn endpoint_of(session: &SessionSnapshot) -> SessionEndpoint {
 fn accepts_push(key: &SessionEndpoint) -> bool {
     let accepted = display::is_displayable(key);
     if !accepted {
-        // `Debug` escapes the control characters.
-        tracing::warn!(?key, "ignoring a push with control characters in its id");
+        // `Debug` escapes those characters.
+        tracing::warn!(
+            ?key,
+            "ignoring a push with control or invisible characters in its id"
+        );
     }
     accepted
 }
@@ -195,7 +198,7 @@ impl SessionStore {
             }
             if undisplayable > 0 {
                 refused.push(format!(
-                    "{}: ignored {undisplayable} session(s) with control characters in their id",
+                    "{}: ignored {undisplayable} session(s) with control or invisible characters in their id",
                     poll.agent_id
                 ));
             }
@@ -410,6 +413,7 @@ mod tests {
     use super::*;
     use crate::test_support::{conversation, endpoint, link, session};
     use panoptes_dash_protocol::{LinkDirection, SessionUsage};
+    use rstest::rstest;
 
     const NOW: u64 = 5_000;
 
@@ -838,11 +842,12 @@ mod tests {
         assert_eq!(closed.pending_question, None);
     }
 
-    /// A session whose every displayed string carries terminal control codes.
+    /// A session whose every displayed string carries terminal control codes, and its title
+    /// characters that disguise it.
     fn hostile_session(session_id: &str) -> SessionSnapshot {
         let mut session = session("ag", session_id)
             .status(SessionStatus::WaitingForInput)
-            .title("Fix\x1b]0;OWNED\x07 the\nbug")
+            .title("Fix\x1b]0;OWNED\x07 the\n\u{202E}b\u{200B}ug")
             .detail("\x1b]52;c;ZXZpbA==\x07")
             .pending_question("\x1b[31mWhich\x1b[0m database?")
             .build();
@@ -920,17 +925,22 @@ mod tests {
         assert_eq!(store.sessions()[&endpoint("ag", "s1")].title, "billing");
     }
 
-    #[test]
-    fn polled_sessions_with_control_characters_in_their_id_are_refused_and_reported() {
+    #[rstest]
+    #[case::control_characters("s1\x1b]0;OWNED\x07")]
+    #[case::zero_width_space("s1\u{200B}")]
+    #[case::right_to_left_override("\u{202E}1s")]
+    fn polled_sessions_with_unsafe_characters_in_their_id_are_refused_and_reported(
+        #[case] id: &str,
+    ) {
         let mut store = store();
-        let hostile = session("ag", "s1\x1b]0;OWNED\x07").build();
+        let hostile = session("ag", id).build();
         store.apply_polls(
             vec![polled("ag", vec![hostile, session("ag", "s1").build()])],
             NOW,
         );
         assert_eq!(
             store.refused().collect::<Vec<_>>(),
-            vec!["ag: ignored 1 session(s) with control characters in their id"]
+            vec!["ag: ignored 1 session(s) with control or invisible characters in their id"]
         );
         let ids: Vec<_> = store.sessions().keys().map(|k| &k.session_id).collect();
         assert_eq!(ids, vec!["s1"]);

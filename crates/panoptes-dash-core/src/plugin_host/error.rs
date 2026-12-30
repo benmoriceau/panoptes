@@ -35,9 +35,9 @@ pub enum PluginHostError {
         #[source]
         source: serde_json::Error,
     },
-    /// The plugin's `agent_id` contains control characters. Ids are shown, matched and passed
-    /// on verbatim, so such a plugin is refused.
-    #[error("plugin `{plugin}` declares an agent id with control characters")]
+    /// The plugin's `agent_id` contains control characters, or invisible ones that make it look
+    /// like another. Ids are shown, matched and passed on verbatim, so such a plugin is refused.
+    #[error("plugin `{plugin}` declares an agent id with control or invisible characters")]
     InvalidAgentId {
         /// The plugin's command, as given.
         plugin: String,

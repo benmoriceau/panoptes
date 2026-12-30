@@ -42,14 +42,15 @@ pub fn write_transcript(fixture: &Fixture, project: &Path, later_cwd: &Path) -> 
 
 /// Writes a transcript of [`CLAUDE_SESSION`] whose text carries terminal control codes: an OSC 0
 /// (window title) and colors in the prompt, which becomes the session title, and an OSC 52
-/// (clipboard write), an 8-bit CSI and a DEL in the reply.
+/// (clipboard write), an 8-bit CSI and a DEL in the reply. Both also hold a right-to-left override
+/// and a zero-width space.
 pub fn write_hostile_transcript(fixture: &Fixture, project: &Path) -> PathBuf {
     write_exchange(
         fixture,
         project,
         project,
-        "Fix\x1b]0;OWNED\x07 the \x1b[31mflaky\x1b[0m test",
-        "Fixed.\x1b]52;c;ZXZpbA==\x07\nAll \u{9b}32mgreen\x7f.",
+        "Fix\x1b]0;OWNED\x07 the \x1b[31mflaky\x1b[0m \u{202E}te\u{200B}st",
+        "Fixed.\x1b]52;c;ZXZpbA==\x07\nAll \u{9b}32mgr\u{200B}een\u{202E}\x7f.",
     )
 }
 

@@ -17,7 +17,7 @@ mod resolve;
 pub use resolve::resolve_session;
 
 use anyhow::{Context, Result};
-use panoptes_dash_core::display_text::clean_text;
+use panoptes_dash_core::display_text::{clean_text, is_deceptive};
 use panoptes_dash_core::engine::DashboardEngine;
 use panoptes_dash_protocol::DashboardState;
 use serde::Serialize;
@@ -65,14 +65,15 @@ fn write_clean<W: Write>(
 /// Writes `value` as pretty-printed JSON followed by a newline.
 ///
 /// DEL and the C1 controls, which JSON allows raw and a terminal may act on, are escaped like
-/// the C0 controls, so nothing in the value is lost.
+/// the C0 controls, as are invisible characters that make text look like something else. Nothing
+/// in the value is lost.
 ///
 /// # Errors
 /// Serialization or write failure.
 pub fn write_json<W: Write, T: Serialize>(w: &mut W, value: &T) -> io::Result<()> {
     let json = serde_json::to_string_pretty(value)?;
     let mut rest = json.as_str();
-    while let Some(at) = rest.find(|c| matches!(c, '\u{7f}'..='\u{9f}')) {
+    while let Some(at) = rest.find(|c| matches!(c, '\u{7f}'..='\u{9f}') || is_deceptive(c)) {
         let (clean, tail) = rest.split_at(at);
         let mut chars = tail.chars();
         let code = chars.next().map_or(0, u32::from);
@@ -127,6 +128,17 @@ mod tests {
             "{\n  \"cwd\\u009b\": \"/a\\u001b\\u007f\\u0080\\u009f\u{a0}é\"\n}\n"
         );
         // Nothing is lost: it decodes to the original.
+        let decoded: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(decoded, value);
+    }
+
+    #[test]
+    fn write_json_escapes_characters_that_disguise_text() {
+        let value = serde_json::json!({ "cwd": "/a\u{202E}b\u{FEFF} 👩\u{200D}💻" });
+        let mut buf = Vec::new();
+        write_json(&mut buf, &value).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.contains("\"/a\\u202eb\\ufeff 👩\u{200D}💻\""), "{out}");
         let decoded: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(decoded, value);
     }

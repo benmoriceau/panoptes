@@ -1,5 +1,6 @@
 //! Validating a message, and the session it is for, before anything is typed.
 
+use crate::display_text::is_unsafe_char;
 use crate::error::SendError;
 use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
 
@@ -7,7 +8,8 @@ use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
 pub const MAX_MESSAGE_CHARS: usize = 16_000;
 
 /// A message that passed [`sanitize_message`]: no control characters other than `\n` and
-/// `\t`, no trailing newline, not blank, at most [`MAX_MESSAGE_CHARS`] characters.
+/// `\t`, no invisible characters that make it look like another message, no trailing newline,
+/// not blank, at most [`MAX_MESSAGE_CHARS`] characters.
 ///
 /// Backends only accept this type, so unsanitized text (which could, for example, close a
 /// bracketed paste early with `ESC [201~`) can never reach a terminal.
@@ -33,8 +35,9 @@ impl std::fmt::Display for SanitizedMessage {
 }
 
 /// Normalizes line endings to `\n`, strips control characters other than `\n` and `\t`
-/// (ESC, Ctrl+C, Ctrl+D, NUL, …), trims trailing newlines, and rejects messages that are then
-/// blank or longer than [`MAX_MESSAGE_CHARS`].
+/// (ESC, Ctrl+C, Ctrl+D, NUL, …) and [deceptive](crate::display_text::is_deceptive) invisible
+/// ones (right-to-left overrides, zero-width spaces, …), trims trailing newlines, and rejects
+/// messages that are then blank or longer than [`MAX_MESSAGE_CHARS`].
 ///
 /// # Errors
 /// [`SendError::InvalidMessage`] for a blank or over-long message.
@@ -42,7 +45,7 @@ pub fn sanitize_message(raw: &str) -> Result<SanitizedMessage, SendError> {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     let stripped: String = normalized
         .chars()
-        .filter(|&ch| !ch.is_control() || ch == '\n' || ch == '\t')
+        .filter(|&ch| !is_unsafe_char(ch) || ch == '\n' || ch == '\t')
         .collect();
     let cleaned = stripped.trim_end_matches('\n');
     if cleaned.trim().is_empty() {
@@ -99,6 +102,7 @@ mod tests {
     #[case::empty("")]
     #[case::whitespace_and_newlines("   \n\t\r\n  ")]
     #[case::only_control_chars("\x1b\x03\x04\x00")]
+    #[case::only_invisible_chars("\u{200B}\u{FEFF} \u{202E}\u{2060}")]
     fn rejects_blank_messages(#[case] raw: &str) {
         assert_eq!(
             sanitize_message(raw),
@@ -112,6 +116,9 @@ mod tests {
     #[case::paste_terminator("\x1b[201~\x03\x04", "[201~")]
     #[case::esc_ctrl_c_ctrl_d_nul("hello\x1b[201~world\x03\x04\x00!", "hello[201~world!")]
     #[case::c1_controls("a\u{85}b\u{9b}c", "abc")]
+    #[case::bidi_controls("a\u{202E}b\u{2066}c\u{2069}\u{200E}\u{061C}d", "abcd")]
+    #[case::zero_width("\u{FEFF}a\u{200B}b\u{2060}c", "abc")]
+    #[case::joiners_are_kept("👩\u{200D}💻 می\u{200C}خواهم", "👩\u{200D}💻 می\u{200C}خواهم")]
     fn cleans_messages(#[case] raw: &str, #[case] expected: &str) {
         assert_eq!(ok(raw), expected);
     }
@@ -189,6 +196,8 @@ mod tests {
             Just('\x03'),
             Just('\x00'),
             Just('\u{9b}'),
+            Just('\u{202E}'),
+            Just('\u{200B}'),
             Just(' '),
         ];
         prop::collection::vec(prop_oneof![any::<char>(), interesting], 0..64)
@@ -197,10 +206,10 @@ mod tests {
 
     proptest! {
         #[test]
-        fn output_has_no_control_chars_but_newline_and_tab(raw in messy_text()) {
+        fn output_has_no_unsafe_chars_but_newline_and_tab(raw in messy_text()) {
             if let Ok(msg) = sanitize_message(&raw) {
                 prop_assert!(
-                    msg.as_str().chars().all(|c| !c.is_control() || c == '\n' || c == '\t')
+                    msg.as_str().chars().all(|c| !is_unsafe_char(c) || c == '\n' || c == '\t')
                 );
             }
         }

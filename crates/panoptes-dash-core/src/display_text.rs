@@ -1,4 +1,5 @@
-//! Strips terminal control codes from text that will be shown in a terminal.
+//! Strips terminal control codes, and invisible characters that make text look like something
+//! else, from text that will be shown in a terminal.
 //!
 //! Transcripts, plugins and external commands produce text `panoptes` does not control: web
 //! pages, files and command output that agents read. Printed raw, an escape sequence in it can
@@ -7,7 +8,15 @@
 //!
 //! - [`clean_text`] keeps newlines and tabs, for multi-line text such as messages.
 //! - [`clean_line`] turns them into spaces, for text shown on one line such as titles.
-//! - [`has_control_chars`] finds identifiers that cannot be shown and must not be altered.
+//! - [`has_unsafe_chars`] finds identifiers that cannot be shown and must not be altered.
+//! - [`is_unsafe_char`] is the rule for one character, for code that filters text itself.
+//!
+//! The invisible characters ([`is_deceptive`]) change the order in which text is displayed, or
+//! hide between its letters: with them a command can read as another one, and two different
+//! names can look the same. Two others are kept, because text needs them: U+200D ZERO WIDTH
+//! JOINER, which holds emoji such as families and flags together, and U+200C ZERO WIDTH
+//! NON-JOINER, which Persian and several Indic scripts are spelled with. Right-to-left text
+//! stays readable without those removed, because its letters carry their own direction.
 //!
 //! Whole escape sequences are removed, not only their ESC byte: colored `ok` becomes `ok`, not
 //! `[32mok[0m`. Text that is already clean is borrowed, not copied: transcripts can be tens of
@@ -37,15 +46,16 @@ enum Layout {
     SingleLine,
 }
 
-/// `text` without terminal escape sequences or control characters other than `\n` and `\t`.
+/// `text` without terminal escape sequences or unsafe characters ([`is_unsafe_char`]) other
+/// than `\n` and `\t`.
 ///
 /// CRLF and lone CR become `\n`.
 pub fn clean_text(text: &str) -> Cow<'_, str> {
     clean(text, Layout::MultiLine)
 }
 
-/// `text` without terminal escape sequences or control characters, on a single line: newlines
-/// and tabs become spaces.
+/// `text` without terminal escape sequences or unsafe characters ([`is_unsafe_char`]), on a
+/// single line: newlines and tabs become spaces.
 pub fn clean_line(text: &str) -> Cow<'_, str> {
     clean(text, Layout::SingleLine)
 }
@@ -64,12 +74,32 @@ pub fn clean_line_in_place(text: &mut String) {
     }
 }
 
-/// Whether `text` contains any control character, newlines and tabs included.
+/// Whether `text` contains any unsafe character ([`is_unsafe_char`]), newlines and tabs included.
 ///
-/// For identifiers, which are compared and passed on verbatim: one with control characters is
+/// For identifiers, which are compared and passed on verbatim: one with such a character is
 /// refused instead of cleaned, because cleaning could make it equal to another identifier.
-pub fn has_control_chars(text: &str) -> bool {
+pub fn has_unsafe_chars(text: &str) -> bool {
     first_dirty(text, Layout::SingleLine).is_some()
+}
+
+/// Whether `ch` is a control character, newline and tab included, or [`is_deceptive`].
+pub fn is_unsafe_char(ch: char) -> bool {
+    ch.is_control() || is_deceptive(ch)
+}
+
+/// Whether `ch` is an invisible character that reorders the text around it, or one that only
+/// serves to make it differ from what it looks like. The module documentation names two that
+/// are not included.
+pub fn is_deceptive(ch: char) -> bool {
+    matches!(
+        ch,
+        // Direction marks: Arabic letter, left-to-right and right-to-left.
+        '\u{061C}' | '\u{200E}' | '\u{200F}'
+        // Embeddings, overrides and isolates, which reorder what follows, and their ends.
+        | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        // Zero-width space, word joiner and zero-width no-break space (byte order mark).
+        | '\u{200B}' | '\u{2060}' | '\u{FEFF}'
+    )
 }
 
 fn clean(text: &str, layout: Layout) -> Cow<'_, str> {
@@ -95,14 +125,16 @@ fn clean(text: &str, layout: Layout) -> Cow<'_, str> {
 
 /// Byte offset of the first character [`clean`] would remove or replace.
 ///
-/// C0 controls and DEL are single bytes; C1 controls (U+0080 to U+009F) are `0xC2` followed by
-/// `0x80..=0x9F`. The per-chunk test has no early exit so that the compiler can vectorize it.
+/// C0 controls and DEL are single bytes. For the others, the first byte tells where one can be:
+/// `0xC2` for C1 controls (U+0080 to U+009F), and `0xD8`, `0xE2` or `0xEF` for the characters of
+/// [`is_deceptive`]. The per-chunk test has no early exit so that the compiler can vectorize it.
 fn first_dirty(text: &str, layout: Layout) -> Option<usize> {
     let bytes = text.as_bytes();
     let keeps_breaks = layout == Layout::MultiLine;
     let is_suspect = |b: u8| {
         let kept = keeps_breaks & ((b == b'\n') | (b == b'\t'));
-        ((b < 0x20) & !kept) | (b == 0x7F) | (b == 0xC2)
+        let leads_unsafe = (b == 0xC2) | (b == 0xD8) | (b == 0xE2) | (b == 0xEF);
+        ((b < 0x20) & !kept) | (b == 0x7F) | leads_unsafe
     };
     for (index, chunk) in bytes.chunks(SCAN_CHUNK).enumerate() {
         if !chunk.iter().fold(false, |any, &b| any | is_suspect(b)) {
@@ -110,8 +142,7 @@ fn first_dirty(text: &str, layout: Layout) -> Option<usize> {
         }
         let start = index * SCAN_CHUNK;
         let found = (start..start + chunk.len()).find(|&i| {
-            is_suspect(bytes[i])
-                && (bytes[i] != 0xC2 || bytes.get(i + 1).is_some_and(|next| *next < 0xA0))
+            is_suspect(bytes[i]) && (bytes[i].is_ascii() || text[i..].starts_with(is_unsafe_char))
         });
         if found.is_some() {
             return found;
@@ -138,10 +169,8 @@ fn strip_leading_control(text: &str, layout: Layout) -> (usize, Option<char>) {
         (0x1B, Some(0x30..=0x7E)) => 2,
         (0xC2, Some(0x9B)) => csi(bytes),
         (0xC2, Some(0x90 | 0x98 | 0x9D..=0x9F)) => string_sequence(bytes),
-        // Any other C1 control takes two bytes.
-        (0xC2, _) => 2,
-        // Any other C0 control, DEL, or an ESC that introduces nothing.
-        _ => 1,
+        // Any other control character, an ESC that introduces nothing, or a deceptive character.
+        _ => text.chars().next().map_or(1, char::len_utf8),
     };
     (consumed, None)
 }
@@ -241,6 +270,18 @@ mod tests {
     #[case::csi_cut_by_newline("a\x1b[31\nb", "a\nb")]
     #[case::csi_cut_by_unicode("a\x1b[31…", "a…")]
     #[case::charset_without_final("a\x1b(", "a(")]
+    #[case::right_to_left_override("run \u{202E}fdp.exe\u{202C} now", "run fdp.exe now")]
+    #[case::isolates("a\u{2066}b\u{2067}c\u{2068}d\u{2069}e", "abcde")]
+    #[case::direction_marks("a\u{200E}b\u{200F}c\u{061C}d", "abcd")]
+    #[case::zero_width("pan\u{200B}op\u{2060}tes\u{FEFF}", "panoptes")]
+    #[case::emoji_joiner_is_kept(
+        "👩\u{200D}💻 🏳\u{FE0F}\u{200D}🌈",
+        "👩\u{200D}💻 🏳\u{FE0F}\u{200D}🌈"
+    )]
+    #[case::non_joiner_is_kept("می\u{200C}خواهم", "می\u{200C}خواهم")]
+    #[case::same_lead_bytes_are_kept("“é” … → ۰؛ ｆｕｌｌ ﬁ", "“é” … → ۰؛ ｆｕｌｌ ﬁ")]
+    #[case::deceptive_inside_an_escape("\x1b\u{200B}[31mx\x1b[\u{202E}1my", "[31mx1my")]
+    #[case::deceptive_in_an_osc_payload("a\x1b]0;x\u{202E}y\x07b", "ab")]
     #[case::nested_tmux_passthrough("\x1bPtmux;\x1b\x1b]52;c;eA==\x07\x1b\\x", "tmux;x")]
     fn clean_text_cases(#[case] raw: &str, #[case] expected: &str) {
         assert_eq!(clean_text(raw), expected);
@@ -252,6 +293,7 @@ mod tests {
     #[case::newline("one\ntwo", "one two")]
     #[case::crlf_is_one_space("one\r\ntwo\rthree", "one two three")]
     #[case::tab("one\ttwo", "one two")]
+    #[case::deceptive("one\u{202E}\u{200B} two", "one two")]
     fn clean_line_cases(#[case] raw: &str, #[case] expected: &str) {
         assert_eq!(clean_line(raw), expected);
     }
@@ -264,8 +306,37 @@ mod tests {
     #[case::delete("a\x7f", true)]
     #[case::c1("a\u{9b}", true)]
     #[case::nbsp_is_not_a_control("a\u{a0}b", false)]
-    fn has_control_chars_cases(#[case] text: &str, #[case] expected: bool) {
-        assert_eq!(has_control_chars(text), expected);
+    #[case::override_("a\u{202E}b", true)]
+    #[case::zero_width_space("a\u{200B}b", true)]
+    #[case::joiners("a\u{200C}b\u{200D}c", false)]
+    fn has_unsafe_chars_cases(#[case] text: &str, #[case] expected: bool) {
+        assert_eq!(has_unsafe_chars(text), expected);
+    }
+
+    #[test]
+    fn exactly_the_listed_invisible_characters_are_deceptive() {
+        let deceptive: Vec<u32> = (char::MIN..=char::MAX)
+            .filter(|&ch| is_deceptive(ch))
+            .map(u32::from)
+            .collect();
+        assert_eq!(
+            deceptive,
+            [
+                0x061C, 0x200B, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060,
+                0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF
+            ]
+        );
+    }
+
+    /// The scan decides by the first byte of a character, so this checks that it misses none.
+    #[test]
+    fn every_unsafe_character_is_found_and_no_other() {
+        let mut text = String::new();
+        for ch in char::MIN..=char::MAX {
+            text.clear();
+            text.push(ch);
+            assert_eq!(has_unsafe_chars(&text), is_unsafe_char(ch), "{ch:?}");
+        }
     }
 
     #[test]
@@ -283,7 +354,9 @@ mod tests {
 
     #[test]
     fn a_control_is_found_wherever_it_falls_in_a_scan_chunk() {
-        for control in ["\x1b", "\x07", "\x7f", "\u{80}", "\u{9f}"] {
+        for control in [
+            "\x1b", "\x07", "\x7f", "\u{80}", "\u{9f}", "\u{61C}", "\u{202E}", "\u{FEFF}",
+        ] {
             for before in 0..SCAN_CHUNK * 2 + 2 {
                 let raw = format!("{}{control}", "a".repeat(before));
                 assert_eq!(
@@ -324,6 +397,9 @@ mod tests {
             Just("\n".to_string()),
             Just("\t".to_string()),
             Just("©".to_string()),
+            Just("\u{202E}".to_string()),
+            Just("\u{200B}".to_string()),
+            Just("\u{200D}".to_string()),
             "[ -~]{0,6}",
             any::<char>().prop_map(String::from),
         ];
@@ -332,11 +408,11 @@ mod tests {
 
     proptest! {
         #[test]
-        fn output_has_no_control_character(raw in hostile_text()) {
+        fn output_has_no_unsafe_character(raw in hostile_text()) {
             let text = clean_text(&raw);
-            prop_assert!(!text.chars().any(|c| c.is_control() && c != '\n' && c != '\t'), "{text:?}");
+            prop_assert!(!text.chars().any(|c| is_unsafe_char(c) && c != '\n' && c != '\t'), "{text:?}");
             let line = clean_line(&raw);
-            prop_assert!(!line.chars().any(char::is_control), "{line:?}");
+            prop_assert!(!line.chars().any(is_unsafe_char), "{line:?}");
         }
 
         #[test]
@@ -348,14 +424,15 @@ mod tests {
         }
 
         #[test]
-        fn text_without_controls_is_unchanged(raw in "[^\\p{Cc}]{0,200}") {
+        fn text_without_unsafe_characters_is_unchanged(raw in "[^\\p{Cc}]{0,200}") {
+            let raw = raw.replace(is_deceptive, "");
             prop_assert!(matches!(clean_text(&raw), Cow::Borrowed(same) if same == raw));
             prop_assert!(matches!(clean_line(&raw), Cow::Borrowed(same) if same == raw));
         }
 
         #[test]
-        fn has_control_chars_agrees_with_char_is_control(raw in hostile_text()) {
-            prop_assert_eq!(has_control_chars(&raw), raw.chars().any(char::is_control));
+        fn has_unsafe_chars_agrees_with_is_unsafe_char(raw in hostile_text()) {
+            prop_assert_eq!(has_unsafe_chars(&raw), raw.chars().any(is_unsafe_char));
         }
     }
 }

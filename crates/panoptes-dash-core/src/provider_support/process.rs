@@ -1,6 +1,7 @@
 //! Process-liveness, termination, and model-name validation helpers shared across built-in
 //! providers.
 
+use crate::display_text::has_unsafe_chars;
 use std::time::{Duration, Instant};
 
 /// Maximum length of a model identifier or alias.
@@ -72,8 +73,9 @@ pub fn terminate_and_wait(pid: u32, timeout: Duration) -> Result<(), String> {
 
 /// Validates and normalizes a model identifier or alias.
 ///
-/// Rejects empty strings, leading `-` (which could be parsed as a CLI flag), control
-/// characters, whitespace, and names longer than [`MAX_MODEL_NAME_LEN`].
+/// Rejects empty strings, leading `-` (which could be parsed as a CLI flag), whitespace, control
+/// characters, invisible ones that disguise the name (typing it would drop them, and so select
+/// another model), and names longer than [`MAX_MODEL_NAME_LEN`].
 pub fn validate_model_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -87,8 +89,10 @@ pub fn validate_model_name(raw: &str) -> Result<String, String> {
     if trimmed.starts_with('-') {
         return Err("model name must not start with '-'".into());
     }
-    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("model name must not contain whitespace or control characters".into());
+    if trimmed.contains(char::is_whitespace) || has_unsafe_chars(trimmed) {
+        return Err(
+            "model name must not contain whitespace, control or invisible characters".into(),
+        );
     }
     Ok(trimmed.to_string())
 }
@@ -106,6 +110,16 @@ mod tests {
     #[case::no_such_process(DEAD_PID, false)]
     fn dead_or_invalid_pids(#[case] pid: u32, #[case] expected: bool) {
         assert_eq!(is_process_alive(pid), expected);
+    }
+
+    #[rstest]
+    #[case::whitespace("opus 4")]
+    #[case::control_character("opus\x1b[1m")]
+    #[case::zero_width_space("opus\u{200B}")]
+    #[case::right_to_left_override("\u{202E}supo")]
+    fn model_names_that_would_be_altered_when_typed_are_refused(#[case] name: &str) {
+        let err = validate_model_name(name).unwrap_err();
+        assert!(err.contains("must not contain"), "{err}");
     }
 
     #[test]

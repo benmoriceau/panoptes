@@ -3,8 +3,10 @@
 
 use crate::text::byte_index_for_char;
 use crate::tui::keymap::EditCommand;
+use panoptes_dash_core::display_text::is_unsafe_char;
 
-/// What kind of text a [`TextArea`] holds.
+/// What kind of text a [`TextArea`] holds. Either kind loses the invisible characters that are
+/// also taken out of a message before it is sent, so the editor holds what will be typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextMode {
     /// One line: inserted text loses every control character, newlines and tabs included.
@@ -18,12 +20,12 @@ impl TextMode {
     /// `raw` with the characters this mode cannot hold removed.
     fn normalize(self, raw: &str) -> String {
         match self {
-            TextMode::SingleLine => raw.chars().filter(|ch| !ch.is_control()).collect(),
+            TextMode::SingleLine => raw.chars().filter(|&ch| !is_unsafe_char(ch)).collect(),
             TextMode::MultiLine => raw
                 .replace("\r\n", "\n")
                 .replace('\r', "\n")
                 .chars()
-                .filter(|&ch| !ch.is_control() || ch == '\n' || ch == '\t')
+                .filter(|&ch| !is_unsafe_char(ch) || ch == '\n' || ch == '\t')
                 .collect(),
         }
     }
@@ -317,6 +319,14 @@ mod tests {
         let mut e = TextArea::multi_line(100);
         e.insert_str("Line four\r\nLine five\x1b[201~\rend\t!");
         assert_eq!(e.text(), "Line four\nLine five[201~\nend\t!");
+    }
+
+    #[test]
+    fn insert_drops_invisible_characters_that_disguise_text() {
+        for mut e in [TextArea::multi_line(100), TextArea::single_line(100)] {
+            e.insert_str("\u{FEFF}run \u{202E}te\u{200B}sts\u{202C} 👩\u{200D}💻");
+            assert_eq!(e.text(), "run tests 👩\u{200D}💻");
+        }
     }
 
     #[test]

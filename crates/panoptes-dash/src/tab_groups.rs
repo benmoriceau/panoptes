@@ -11,6 +11,7 @@
 //! to the [`StateFile`] it was loaded from; the TUI runs it as a background effect after each
 //! change.
 
+use panoptes_dash_core::display_text::is_unsafe_char;
 use panoptes_dash_core::state_file::{StateFile, StateFileError};
 use panoptes_dash_protocol::SessionEndpoint;
 use serde::{Deserialize, Serialize};
@@ -221,13 +222,10 @@ impl TabGroupStore {
         Ok(())
     }
 
-    /// Strips control characters and trims surrounding whitespace from a candidate name.
+    /// Strips control characters, and invisible ones that make two names look the same, and trims
+    /// surrounding whitespace from a candidate name.
     pub fn sanitize_name(raw: &str) -> String {
-        raw.chars()
-            .filter(|ch| !ch.is_control())
-            .collect::<String>()
-            .trim()
-            .to_string()
+        raw.replace(is_unsafe_char, "").trim().to_string()
     }
 
     /// Creates a tab group (in memory) and returns its canonical name.
@@ -487,6 +485,7 @@ mod tests {
     #[case::empty("")]
     #[case::whitespace_only("   \t\n ")]
     #[case::control_only("\x07\x1b")]
+    #[case::invisible_only("\u{200B}\u{2060}")]
     fn create_group_rejects_empty_names(#[case] name: &str) {
         let err = TabGroupStore::new_in_memory()
             .create_group(name)
@@ -529,6 +528,16 @@ mod tests {
     fn create_group_limit_counts_characters_not_bytes() {
         let name = "é".repeat(MAX_TAB_GROUP_NAME_CHARS);
         assert!(TabGroupStore::new_in_memory().create_group(&name).is_ok());
+    }
+
+    #[test]
+    fn a_name_that_only_looks_different_is_the_same_group() {
+        let mut store = store_with(&["Backend"]);
+        let err = store.create_group("Back\u{200B}end\u{200E}").unwrap_err();
+        assert!(
+            matches!(err, TabGroupError::AlreadyExists { .. }),
+            "{err:?}"
+        );
     }
 
     #[test]

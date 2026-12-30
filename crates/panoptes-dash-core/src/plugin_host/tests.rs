@@ -7,6 +7,7 @@ use super::*;
 use crate::provider_support::process::is_process_alive;
 use crate::test_support::FakeAdapter;
 use panoptes_dash_protocol::{PROTOCOL_VERSION, SessionStatus, error_codes};
+use rstest::rstest;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -227,9 +228,12 @@ async fn start_fails_for_an_invalid_manifest() {
     );
 }
 
+#[rstest]
+#[case::control_characters("fake\u{1b}]0;OWNED\u{7}")]
+#[case::looks_like_a_built_in_agent("claude\u{200B}-code")]
 #[tokio::test]
-async fn start_refuses_an_agent_id_with_control_characters() {
-    let installed = install(FakePlugin::capable("fake\u{1b}]0;OWNED\u{7}"));
+async fn start_refuses_an_agent_id_with_unsafe_characters(#[case] agent_id: &str) {
+    let installed = install(FakePlugin::capable(agent_id));
     let (result, _) = start(via_sh(&installed)).await;
     let err = result.err().expect("hostile agent id must fail");
     assert!(
