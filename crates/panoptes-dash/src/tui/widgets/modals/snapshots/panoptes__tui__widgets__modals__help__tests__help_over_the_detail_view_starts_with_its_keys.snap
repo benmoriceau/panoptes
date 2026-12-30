@@ -2,7 +2,7 @@
 source: crates/panoptes-dash/src/tui/widgets/modals/help.rs
 expression: "render_screen(&mut app, 100, 40)"
 ---
- ⚡ PANO╔ Keyboard Shortcuts · lines 1-37 of 99 ═══════════════════════════════════════════╗t: $22.1
+ ⚡ PANO╔ Keyboard Shortcuts · lines 1-37 of 102 ══════════════════════════════════════════╗t: $22.1
  Provide║Conversation window                                                               ║every 1s
   1:╔ Ag║  jk/↓↑         Scroll                                                            ║═══╗
 ────║⠋ w║  ud/PgUp/PgDn  Scroll half a page                                                ║   ║────
@@ -30,15 +30,15 @@ expression: "render_screen(&mut app, 100, 40)"
 ╭ Ne║   ║  q             Quit                                                              ║   ║
 │   ║   ║  ?             Show this help                                                    ║   ║
 │   ║   ║  hjkl/←↓↑→     Move between tiles                                                ║   ║
+│   ║   ║  Home          Go to the first tile                                              ║   ║
+│   ║   ║  End           Go to the last tile                                               ║   ║
+│   ║   ║  PgUp/PgDn     Move one screen up or down                                        ║   ║
 │   ║   ║  Enter/Space   Open the conversation, or start a session on the + tile           ║   ║
 │   ║   ║  m/i           Write a message to the session                                    ║   ║
-│   ║   ║  g             Assign the session to a group, or manage the groups               ║   ║
-│   ║   ║  N             Create a group                                                    ║   ║
-│   ║   ║  D             Delete the active group tab (asks first)                          ║   ║
-╰───║   ║  s             Switch to the session's terminal, or resume a closed session      ║   ║
-    ║   ║  R             Restart the session, or all open sessions in the tab              ║   ║
-    ║   ║  M             Change the model of the session, or of all in the tab             ║   ║
-    ║ jk║  x             Hide the session until the dashboard ends (asks first)            ║   ║
-    ╚═══║  c             Hide or show all closed sessions                                  ║═══╝
+╰───║   ║  g             Assign the session to a group, or manage the groups               ║   ║
+    ║   ║  N             Create a group                                                    ║   ║
+    ║   ║  D             Delete the active group tab (asks first)                          ║   ║
+    ║ jk║  s             Switch to the session's terminal, or resume a closed session      ║   ║
+    ╚═══║  R             Restart the session, or all open sessions in the tab              ║═══╝
         ║ jk/↓↑: Scroll • ud/PgUp/PgDn: Page • ?/Esc/q: Close                              ║
  q: Quit╚══════════════════════════════════════════════════════════════════════════════════╝ x: Hide

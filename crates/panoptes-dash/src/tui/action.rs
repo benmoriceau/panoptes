@@ -27,6 +27,14 @@ pub enum Action {
     Quit,
     /// Move the selection to the nearest tile in a direction.
     MoveSelection(SpatialDir),
+    /// Select the first tile.
+    SelectFirst,
+    /// Select the last tile.
+    SelectLast,
+    /// Move the selection up by the height of the grid.
+    SelectPageUp,
+    /// Move the selection down by the height of the grid.
+    SelectPageDown,
     /// Previous tab.
     PrevTab,
     /// Next tab.

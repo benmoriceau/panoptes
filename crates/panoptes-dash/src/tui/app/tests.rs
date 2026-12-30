@@ -475,6 +475,56 @@ fn hiding_without_sessions_opens_nothing() {
     assert!(matches!(app.modal, Modal::None));
 }
 
+// --- paging ---
+
+#[test]
+fn home_end_and_page_keys_move_through_the_grid() {
+    let sessions = (0..20)
+        .map(|n| SessionBuilder::new(&format!("s{n:02}")).build())
+        .collect();
+    let mut app = app_with(state_with(sessions), TabGroupStore::new_in_memory());
+    // Two columns; the grid shows three rows of tiles at once.
+    render_screen(&mut app, 120, 40);
+    let page = usize::from(app.grid.height / 9) * 2;
+    assert_eq!(page, 6);
+
+    press(&mut app, key(KeyCode::Right));
+    for (code, expected) in [
+        (KeyCode::PageDown, "s07"),
+        (KeyCode::PageDown, "s13"),
+        (KeyCode::PageUp, "s07"),
+        (KeyCode::PageUp, "s01"),
+        (KeyCode::PageUp, "s01"),
+        (KeyCode::PageDown, "s07"),
+        (KeyCode::Home, "s00"),
+    ] {
+        press(&mut app, key(code));
+        let shown = render_screen(&mut app, 120, 40);
+        assert_eq!(selected_id(&app).as_deref(), Some(expected), "{code:?}");
+        assert!(shown.contains('▶'), "the grid follows {code:?}:\n{shown}");
+    }
+
+    press(&mut app, key(KeyCode::End));
+    assert!(app.is_new_session_selected(), "`+` is the last tile");
+    assert!(render_screen(&mut app, 120, 40).contains("▶ New Session"));
+}
+
+#[test]
+fn page_keys_on_an_empty_grid_do_nothing() {
+    let mut app = app();
+    app.state.providers.clear();
+    act(&mut app, Action::Search("nowhere".into()));
+    for code in [
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+    ] {
+        assert!(press(&mut app, key(code)).is_empty());
+        assert!(selected_id(&app).is_none());
+    }
+}
+
 // --- help ---
 
 #[test]

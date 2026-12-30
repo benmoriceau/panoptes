@@ -17,6 +17,10 @@ pub(super) fn handle_key(key: KeyEvent) -> Option<Action> {
         DashboardCommand::MoveRight => Action::MoveSelection(SpatialDir::Right),
         DashboardCommand::MoveUp => Action::MoveSelection(SpatialDir::Up),
         DashboardCommand::MoveDown => Action::MoveSelection(SpatialDir::Down),
+        DashboardCommand::First => Action::SelectFirst,
+        DashboardCommand::Last => Action::SelectLast,
+        DashboardCommand::PageUp => Action::SelectPageUp,
+        DashboardCommand::PageDown => Action::SelectPageDown,
         DashboardCommand::OpenDetail => Action::OpenDetail,
         DashboardCommand::ComposeMessage => Action::ComposeToSelected,
         DashboardCommand::AssignTabGroup => Action::OpenAssignTabGroup,
@@ -57,6 +61,10 @@ mod tests {
     #[case::q(KeyCode::Char('q'), Action::Quit)]
     #[case::h(KeyCode::Char('h'), Action::MoveSelection(SpatialDir::Left))]
     #[case::down(KeyCode::Down, Action::MoveSelection(SpatialDir::Down))]
+    #[case::home(KeyCode::Home, Action::SelectFirst)]
+    #[case::end(KeyCode::End, Action::SelectLast)]
+    #[case::page_up(KeyCode::PageUp, Action::SelectPageUp)]
+    #[case::page_down(KeyCode::PageDown, Action::SelectPageDown)]
     #[case::enter(KeyCode::Enter, Action::OpenDetail)]
     #[case::m(KeyCode::Char('m'), Action::ComposeToSelected)]
     #[case::g(KeyCode::Char('g'), Action::OpenAssignTabGroup)]

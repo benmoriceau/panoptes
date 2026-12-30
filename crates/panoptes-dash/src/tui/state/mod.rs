@@ -115,6 +115,8 @@ pub struct GridView {
     pub scroll_y: u32,
     /// Width of the grid in the last frame (`None` before the first frame).
     pub width: Option<u16>,
+    /// Rows of the grid on the screen in the last frame.
+    pub height: u16,
     /// The sessions of the last frame's tiles, in visible order.
     pub tiles: Vec<SessionEndpoint>,
     /// Whether the last frame included the trailing `+` "New Session" tile.

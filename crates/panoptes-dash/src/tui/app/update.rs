@@ -4,7 +4,8 @@ use super::App;
 use crate::control_plane::{control_plane_prompt, worker_registration_prompt};
 use crate::text::truncate_end;
 use crate::tui::action::{Action, Effect};
-use crate::tui::layout::navigation::{SpatialDir, move_spatial};
+use crate::tui::layout::grid_rect::GridRect;
+use crate::tui::layout::navigation::{SpatialDir, move_page, move_spatial};
 use crate::tui::layout::scene::{build_scene, grid_columns};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
@@ -32,6 +33,15 @@ impl App {
         match action {
             Action::Quit => return vec![Effect::Quit],
             Action::MoveSelection(dir) => self.move_selection(dir),
+            Action::SelectFirst => self.select_tile(|_, _, _| 0),
+            Action::SelectLast => self.select_tile(|_, _, last| last),
+            Action::SelectPageUp | Action::SelectPageDown => {
+                let down = action == Action::SelectPageDown;
+                let page = self.grid.height;
+                self.select_tile(|rects, current, _| {
+                    move_page(rects, current, down, page).unwrap_or(current)
+                });
+            }
             Action::PrevTab | Action::NextTab => {
                 let forward = action == Action::NextTab;
                 self.ensure_valid_active_tab();
@@ -129,6 +139,19 @@ impl App {
     /// Moves the selection to the nearest tile in `dir`; left/right fall back to the
     /// previous/next tile when no tile lies in that direction.
     fn move_selection(&mut self, dir: SpatialDir) {
+        self.select_tile(|rects, current, last| {
+            let fallback = match dir {
+                SpatialDir::Left => current.saturating_sub(1),
+                SpatialDir::Right => (current + 1).min(last),
+                SpatialDir::Up | SpatialDir::Down => current,
+            };
+            move_spatial(rects, current, dir).unwrap_or(fallback)
+        });
+    }
+
+    /// Selects the tile that `choose` returns for the tile rectangles, the index of the selected
+    /// tile and the last index.
+    fn select_tile(&mut self, choose: impl FnOnce(&[GridRect], usize, usize) -> usize) {
         let visible = self.visible_sessions();
         let has_new = self.has_new_session_tile();
         let total = visible.len() + usize::from(has_new);
@@ -152,12 +175,7 @@ impl App {
                 .tile_rects
             }
         };
-        let fallback = match dir {
-            SpatialDir::Left => current.saturating_sub(1),
-            SpatialDir::Right => (current + 1).min(last),
-            SpatialDir::Up | SpatialDir::Down => current,
-        };
-        let next = move_spatial(&rects, current, dir).unwrap_or(fallback);
+        let next = choose(&rects, current, last);
         // A key that moves nowhere chooses nothing, not even a `+` tile that is alone in the grid.
         if next != current {
             self.selection.select_index(&visible, has_new, next);

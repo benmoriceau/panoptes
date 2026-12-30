@@ -254,6 +254,8 @@ On the dashboard:
 | Key | Action |
 |---|---|
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
+| `PgUp` / `PgDn` | Move one screen up or down |
+| `Home` / `End` | Go to the first or the last tile |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `N` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |

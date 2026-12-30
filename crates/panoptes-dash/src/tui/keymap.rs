@@ -477,6 +477,14 @@ pub enum DashboardCommand {
     MoveUp,
     /// Move the selection right.
     MoveRight,
+    /// Select the first tile.
+    First,
+    /// Select the last tile.
+    Last,
+    /// Move the selection one screen up.
+    PageUp,
+    /// Move the selection one screen down.
+    PageDown,
     /// Open the selected session's conversation.
     OpenDetail,
     /// Open the conversation with the message composer.
@@ -553,6 +561,10 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('l'), K::key(KeyCode::Right)], C::MoveRight)
             .hint("Move")
             .show_keys(1),
+        Binding::new(&[K::key(KeyCode::Home)], C::First),
+        Binding::new(&[K::key(KeyCode::End)], C::Last),
+        Binding::new(&[K::key(KeyCode::PageUp)], C::PageUp),
+        Binding::new(&[K::key(KeyCode::PageDown)], C::PageDown),
         Binding::new(&[K::key(KeyCode::Enter), K::ch(' ')], C::OpenDetail)
             .hint("Open")
             .show_keys(1),

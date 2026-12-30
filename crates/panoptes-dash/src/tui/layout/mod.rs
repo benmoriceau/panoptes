@@ -142,6 +142,7 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
     let visible = app.visible_sessions();
     let has_new_session = app.has_new_session_tile();
     app.selection.sync(&visible, has_new_session);
+    app.grid.height = screen.body.height;
 
     let scene = if visible.is_empty() && !has_new_session {
         app.grid.clear();
