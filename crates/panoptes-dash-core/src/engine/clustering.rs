@@ -1,7 +1,7 @@
 //! Detection of communication clusters (connected sessions) and the published session order.
 
 use panoptes_dash_protocol::{SessionEndpoint, SessionGroup, SessionLink, SessionSnapshot};
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Sessions keyed by endpoint.
@@ -53,6 +53,26 @@ fn components<'a>(adj: &Adjacency<'a>) -> Vec<BTreeSet<&'a SessionEndpoint>> {
     out
 }
 
+/// The links of each of `components`, in the order of `links`.
+fn links_by_component(
+    links: &[SessionLink],
+    components: &[BTreeSet<&SessionEndpoint>],
+) -> Vec<Vec<SessionLink>> {
+    let component_of: HashMap<&SessionEndpoint, usize> = components
+        .iter()
+        .enumerate()
+        .flat_map(|(index, members)| members.iter().map(move |&member| (member, index)))
+        .collect();
+    let mut out = vec![Vec::new(); components.len()];
+    for link in links {
+        // Both ends of a link are in the same component.
+        if let Some(&index) = component_of.get(&link.source) {
+            out[index].push(link.clone());
+        }
+    }
+    out
+}
+
 /// Member order inside a cluster: earliest arrival first (oldest/parent first),
 /// tie-breaking by endpoint ascending.
 fn member_order(
@@ -78,17 +98,15 @@ pub(super) fn build_clusters(
         session.group_id = None;
     }
     let adj = adjacency(links);
-    let mut clusters: Vec<(u64, SessionGroup)> = components(&adj)
+    let components = components(&adj);
+    let links_by_component = links_by_component(links, &components);
+    let mut clusters: Vec<(u64, SessionGroup)> = components
         .into_iter()
-        .filter_map(|component| {
+        .zip(links_by_component)
+        .filter_map(|(component, cluster_links)| {
             let smallest = (*component.first()?).clone();
             let mut members: Vec<&SessionEndpoint> = component.iter().copied().collect();
             members.sort_by(member_order(arrival_seq));
-            let cluster_links: Vec<SessionLink> = links
-                .iter()
-                .filter(|l| component.contains(&l.source) && component.contains(&l.target))
-                .cloned()
-                .collect();
             let max_seq = members
                 .iter()
                 .filter_map(|ep| arrival_seq.get(*ep).copied())
@@ -144,41 +162,28 @@ pub(super) fn order_sessions(
                 .map(move |(mi, ep)| (ep, (ci, mi)))
         })
         .collect();
-    let rank_of = |s: &SessionSnapshot| {
-        rank.get(&SessionEndpoint {
-            agent_id: s.agent_id.clone(),
-            session_id: s.session_id.clone(),
+    let mut keyed: Vec<_> = sessions
+        .into_iter()
+        .map(|(endpoint, session)| {
+            let place = match rank.get(&endpoint) {
+                Some(&(cluster, member)) => Place::Clustered { cluster, member },
+                None => {
+                    let seq = arrival_seq.get(&endpoint).copied().unwrap_or(0);
+                    Place::Unclustered(Reverse(seq), endpoint)
+                }
+            };
+            (place, session)
         })
-        .copied()
-    };
-
-    let mut keyed: Vec<(Option<(usize, usize)>, SessionSnapshot)> =
-        sessions.into_values().map(|s| (rank_of(&s), s)).collect();
-    keyed.sort_by(|(ra, a), (rb, b)| match (ra, rb) {
-        (Some(ra), Some(rb)) => ra.cmp(rb),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => unclustered_order(a, b, arrival_seq),
-    });
-    keyed.into_iter().map(|(_, s)| s).collect()
+        .collect();
+    keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
+    keyed.into_iter().map(|(_, session)| session).collect()
 }
 
-fn unclustered_order(
-    a: &SessionSnapshot,
-    b: &SessionSnapshot,
-    arrival_seq: &HashMap<SessionEndpoint, u64>,
-) -> Ordering {
-    let ep_a = SessionEndpoint {
-        agent_id: a.agent_id.clone(),
-        session_id: a.session_id.clone(),
-    };
-    let ep_b = SessionEndpoint {
-        agent_id: b.agent_id.clone(),
-        session_id: b.session_id.clone(),
-    };
-    let seq_a = arrival_seq.get(&ep_a).copied().unwrap_or(0);
-    let seq_b = arrival_seq.get(&ep_b).copied().unwrap_or(0);
-    seq_b.cmp(&seq_a).then_with(|| ep_a.cmp(&ep_b))
+/// Where a session goes in the published order; smaller places come first.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Clustered { cluster: usize, member: usize },
+    Unclustered(Reverse<u64>, SessionEndpoint),
 }
 
 #[cfg(test)]
@@ -282,6 +287,27 @@ mod tests {
             .collect();
         assert_eq!(members, vec!["a", "b", "c"]);
         assert_eq!(clusters[0].links.len(), 2);
+    }
+
+    #[test]
+    fn each_cluster_gets_its_own_links_in_their_order() {
+        let mut sessions = map(["a", "b", "c", "x", "y"]
+            .map(|id| session("ag", id).build())
+            .to_vec());
+        let links = [
+            link("ag", "b", "c", SourceToTarget).build(),
+            link("ag", "x", "y", Bidirectional).build(),
+            link("ag", "a", "b", SourceToTarget).build(),
+            link("ag", "c", "a", SourceToTarget).build(),
+        ];
+        let arrival = seqs(&[("a", 0), ("b", 1), ("c", 2), ("x", 3), ("y", 4)]);
+        let clusters = build_clusters(&mut sessions, &links, &arrival);
+        assert_eq!(clusters.len(), 2);
+        assert_eq!(clusters[0].links, links[1..2]);
+        assert_eq!(
+            clusters[1].links,
+            [links[0].clone(), links[2].clone(), links[3].clone()]
+        );
     }
 
     #[test]
