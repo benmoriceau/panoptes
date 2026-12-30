@@ -226,6 +226,10 @@ Messages sent to one terminal at the same moment, even by separate `panoptes` pr
 typed one after the other, in no particular order. `send` waits up to 30 seconds for its turn,
 then fails without typing anything.
 
+An Antigravity session is refused while its conversation index or transcript cannot be read (it
+is locked, or neither `sqlite3` nor `python3` works), because it may be waiting for a
+confirmation that the message would answer. Try again in a moment.
+
 `resume` exits the same way when the session is unknown, ambiguous or still running, its
 provider cannot resume sessions (or this session, e.g. an Antigravity IDE conversation, a
 Claude Code session whose transcript was deleted, or a workspace that no longer exists), or the

@@ -56,6 +56,10 @@ pub enum SendError {
     /// wait. Nothing was typed.
     #[error("another message is being delivered to this session; try again in a moment")]
     Busy,
+    /// What tells whether the session can take input exists, but could not be read (for example,
+    /// another process has it locked). Nothing was typed.
+    #[error("cannot check that the session is ready for input: {0}; try again in a moment")]
+    Unverified(String),
     /// Delivery was attempted and failed.
     #[error("delivery failed: {0}")]
     Delivery(String),
@@ -277,7 +281,9 @@ impl From<SendError> for SetModelError {
             SendError::WaitingForInput { detail } => Self::WaitingForInput { detail },
             SendError::InvalidMessage(reason) => Self::InvalidModel(reason),
             SendError::Unsupported { agent_id } => Self::Unsupported { agent_id },
-            SendError::SelfSend | SendError::Busy => Self::Failed(err.to_string()),
+            SendError::SelfSend | SendError::Busy | SendError::Unverified(_) => {
+                Self::Failed(err.to_string())
+            }
             SendError::Delivery(reason) => Self::Failed(reason),
         }
     }

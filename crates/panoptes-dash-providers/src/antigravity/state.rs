@@ -13,7 +13,9 @@ use super::peers::build_links;
 use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::{verify_owner, verify_send_target};
 use super::snapshot::{CandidateInputs, RankedSnapshot, build_snapshot, deduplicate_snapshots};
-use super::summary_db::{DbStamp, DbSummaryRow, parse_timestamp_ms, read_summary_db};
+use super::summary_db::{
+    DbStamp, DbSummaryRow, POLL_BUSY_TIMEOUT, parse_timestamp_ms, read_summary_db,
+};
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
@@ -401,7 +403,7 @@ impl AntigravityState {
                 return Some(cached.rows.clone());
             }
         }
-        let Some(rows) = read_summary_db(&*self.env.runner, &db_path) else {
+        let Some(rows) = read_summary_db(&*self.env.runner, &db_path, POLL_BUSY_TIMEOUT) else {
             // Keep the last good rows (the DB may just be busy): the stamp is left unchanged,
             // so the next poll reads it again.
             return self
@@ -638,6 +640,9 @@ fn unless_exited<T>(verified: Result<T, SendError>) -> Result<Option<T>, Restart
         }
         Err(SendError::NotFound) => Err(RestartSessionError::NotFound),
         Err(SendError::Delivery(reason)) => Err(RestartSessionError::NotRestartable(reason)),
+        Err(err @ SendError::Unverified(_)) => {
+            Err(RestartSessionError::NotRestartable(err.to_string()))
+        }
         Err(other) => Err(RestartSessionError::StopFailed(other.to_string())),
     }
 }

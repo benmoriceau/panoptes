@@ -79,6 +79,8 @@ Use the full `session_id` or a unique prefix (from `list`):
 
 Several sessions can `send` to the same target at once: the messages are typed one after the other, in no particular order. A `send` waits up to 30 seconds for its turn, then fails with `another message is being delivered to this session` without typing anything; send it again.
 
+`cannot check that the session is ready for input: ...` means that the provider could not read what tells whether the session is blocked on a prompt (e.g. Antigravity's conversation index was locked). Nothing was typed; send it again in a moment.
+
 Messages reach only sessions discovered by their own provider (whose manifest sets `supports_send_message`), never sessions pushed by plugin notifications.
 
 ### Start a New Coding-Agent Session
@@ -118,7 +120,7 @@ The provider reopens the session with its agent CLI's own resume command in a ne
 "$BIN" model --all --set <model> [--agent <agent_id>] [--group <group>] [--restart] [--json]
 ```
 
-Everything that can refuse a restart is checked before the live process is stopped, so a session that is waiting for input or cannot be reopened (e.g. it has no conversation on disk yet, its workspace no longer exists, it is a subagent or Antigravity IDE conversation, another process also runs it, or there is no supported terminal to launch in) is refused and left running. So is a session whose process cannot be shown to be its own (`ps` or `lsof` fails, or the PID now belongs to another program): no unidentified process is ever stopped.
+Everything that can refuse a restart is checked before the live process is stopped, so a session that is waiting for input or cannot be reopened (e.g. it has no conversation on disk yet, its workspace no longer exists, it is a subagent or Antigravity IDE conversation, another process also runs it, or there is no supported terminal to launch in) is refused and left running. So is a session whose process cannot be shown to be its own (`ps` or `lsof` fails, or the PID now belongs to another program): no unidentified process is ever stopped. An Antigravity session whose conversation index or transcript cannot be read is refused too, since it may be waiting for input; try again in a moment.
 
 ### Persist & Read Control-Plane Group Summaries
 

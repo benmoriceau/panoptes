@@ -14,7 +14,8 @@ use super::*;
 use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, LaunchOptions, PollContext};
 use panoptes_dash_core::engine::DashboardEngine;
 use panoptes_dash_core::error::{
-    AdapterError, RestartSessionError, ResumeSessionError, SendError, StartSessionError,
+    AdapterError, RestartSessionError, ResumeSessionError, SendError, SetModelError,
+    StartSessionError,
 };
 use panoptes_dash_core::terminal::testing::FakeRunner;
 use panoptes_dash_core::terminal::{CommandOutput, sanitize_message};
@@ -1241,6 +1242,152 @@ async fn send_refuses_a_session_whose_db_row_is_killed() {
     assert!(recorder.take().is_empty());
 }
 
+/// Answers every read of the conversation index as when another process has it locked.
+#[cfg(unix)]
+fn with_locked_db(runner: FakeRunner) -> FakeRunner {
+    runner
+        .on_program(
+            "sqlite3",
+            CommandOutput::failed("Error: in prepare, database is locked (5)"),
+        )
+        .on_program(
+            "python3",
+            CommandOutput::failed("sqlite3.OperationalError: database is locked"),
+        )
+}
+
+/// What the index says about being killed or blocked on a prompt is not optional: without it,
+/// the keystrokes could answer a confirmation.
+#[cfg(unix)]
+#[rstest]
+#[case::locked(with_locked_db)]
+#[case::unexpected_output(|runner: FakeRunner| runner.on_program("sqlite3", CommandOutput::ok("Killed: 9")))]
+#[case::no_reader_installed(|runner: FakeRunner| runner
+    .on_program_err("sqlite3", FakeRunner::not_installed)
+    .on_program_err("python3", FakeRunner::not_installed))]
+#[tokio::test]
+async fn nothing_is_typed_into_a_session_whose_db_cannot_be_read(
+    #[case] broken: fn(FakeRunner) -> FakeRunner,
+) {
+    let home = AntigravityHome::new();
+    let lock = home.hold_lock("antigravity", "unreadable");
+    let pid = live_pid();
+    home.write_db_stub("antigravity");
+    let runner = broken(
+        FakeRunner::new()
+            .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
+            .on_program("ps", CommandOutput::ok("/bin/agy")),
+    );
+    let (adapter, recorder) = home.recording_adapter(runner);
+    let session = session_snapshot("unreadable", Some(pid));
+
+    let msg = sanitize_message("Continue").unwrap();
+    let sending = adapter.send_message(&session, &msg, None).await;
+    assert!(
+        matches!(&sending, Err(AdapterError::Send(err @ SendError::Unverified(_)))
+            if err.to_string().contains("try again")),
+        "{sending:?}"
+    );
+
+    let switching = adapter.set_model(&session, "gemini-4-neon-high").await;
+    assert!(
+        matches!(&switching, Err(AdapterError::SetModel(SetModelError::Failed(reason)))
+            if reason.contains("try again")),
+        "{switching:?}"
+    );
+    assert!(recorder.take().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_is_typed_into_a_session_whose_transcript_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = AntigravityHome::new();
+    let lock = home.hold_lock("antigravity", "unreadable");
+    let pid = live_pid();
+    let transcript = home.write_transcript(
+        "antigravity",
+        "unreadable",
+        &[json!({ "step_index": 0, "type": "ASK_QUESTION", "status": "DONE" })],
+    );
+    fs::set_permissions(&transcript, fs::Permissions::from_mode(0o000)).unwrap();
+    let runner = FakeRunner::new()
+        .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/bin/agy"));
+    let (adapter, recorder) = home.recording_adapter(runner);
+
+    let msg = sanitize_message("Continue").unwrap();
+    let sending = adapter
+        .send_message(&session_snapshot("unreadable", Some(pid)), &msg, None)
+        .await;
+
+    assert!(
+        matches!(&sending, Err(AdapterError::Send(SendError::Unverified(_)))),
+        "{sending:?}"
+    );
+    assert!(recorder.take().is_empty());
+}
+
+/// `agy` locks the index for a moment whenever it writes to it: a message waits for that rather
+/// than being refused, for longer than a poll, which reads it again a second later anyway.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_message_outlasts_a_short_lock_on_the_db() {
+    let home = AntigravityHome::new();
+    let lock = home.hold_lock("antigravity", "busy-db");
+    let pid = live_pid();
+    home.write_db_stub("antigravity");
+    let rows = json!([db_row("busy-db", json!({}))]);
+    let runner = FakeRunner::new()
+        .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/bin/agy"));
+    let runner = with_locked_db(runner).on(
+        |spec| spec.program == "sqlite3" && spec.args.iter().any(|arg| arg == ".timeout 1000"),
+        CommandOutput::ok(rows.to_string()),
+    );
+    let (adapter, recorder) = home.recording_adapter(runner);
+
+    let msg = sanitize_message("Continue").unwrap();
+    adapter
+        .send_message(&session_snapshot("busy-db", Some(pid)), &msg, None)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take().len(), 1);
+}
+
+/// Polls show a live session that the index does not list yet, so a missing row says nothing
+/// against it; its transcript is still checked.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_the_db_does_not_list_yet_can_be_sent_to_unless_its_transcript_says_no() {
+    let home = AntigravityHome::new();
+    let lock = home.hold_lock("antigravity", "unlisted");
+    let pid = live_pid();
+    home.write_db_stub("antigravity");
+    let runner = FakeRunner::new()
+        .on_program("sqlite3", CommandOutput::ok("[]"))
+        .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/bin/agy"));
+    let (adapter, recorder) = home.recording_adapter(runner);
+    let session = session_snapshot("unlisted", Some(pid));
+
+    let msg = sanitize_message("Continue").unwrap();
+    adapter.send_message(&session, &msg, None).await.unwrap();
+    assert_eq!(recorder.take().len(), 1);
+
+    home.write_transcript(
+        "antigravity",
+        "unlisted",
+        &[json!({ "step_index": 0, "type": "ASK_QUESTION", "status": "DONE" })],
+    );
+    assert!(matches!(
+        adapter.send_message(&session, &msg, None).await,
+        Err(AdapterError::Send(SendError::WaitingForInput { .. }))
+    ));
+    assert!(recorder.take().is_empty());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn failed_lock_owner_lookup_is_retried_only_after_a_backoff() {
@@ -1868,6 +2015,34 @@ async fn restart_never_stops_a_conversation_waiting_for_input() {
             detail: "plan approval".into()
         }
     );
+}
+
+/// Without the index nothing tells whether `agy` is blocked on a prompt, so it is not stopped.
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_leaves_a_conversation_whose_db_cannot_be_read_running() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "unreadable", &workspace);
+    let session = LiveConversation::open(&home, "unreadable", runner)
+        .await
+        .session;
+
+    let lock = home.hold_lock("antigravity-cli", "unreadable");
+    let runner = FakeRunner::new()
+        .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+    let (adapter, launcher, terminator) = home.restarting_adapter(with_locked_db(runner));
+
+    let err = restart_refusal(&adapter, &session).await;
+
+    assert!(
+        matches!(&err, RestartSessionError::NotRestartable(reason)
+            if reason.contains("try again")),
+        "{err:?}"
+    );
+    assert!(terminator.take().is_empty());
+    assert!(launcher.take().is_empty());
 }
 
 #[cfg(unix)]

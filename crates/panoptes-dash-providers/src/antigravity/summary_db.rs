@@ -11,6 +11,16 @@ use serde::de::Deserializer;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long a poll waits for `agy` to release the database: the next one, a second later, reads
+/// it again.
+pub(super) const POLL_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// How long the check made before typing into a session waits for `agy` to release the database.
+/// Longer than [`POLL_BUSY_TIMEOUT`], because the message is refused if it cannot be read, and
+/// less than [`CMD_TIMEOUT`], after which the reader is killed.
+pub(super) const SEND_BUSY_TIMEOUT: Duration = Duration::from_millis(1_000);
 
 /// How a `conversation_summaries` column is read.
 #[derive(Debug, Clone, Copy)]
@@ -92,9 +102,10 @@ fn python_column_spec() -> String {
 
 const TABLE_INFO_SQL: &str = "PRAGMA table_info(conversation_summaries);";
 
-/// Reads the table with `sys.argv[2]` from [`python_column_spec`].
+/// Reads the table with `sys.argv[2]` from [`python_column_spec`], waiting `sys.argv[3]` seconds
+/// for a lock.
 const PYTHON_SQLITE_READER: &str = r#"import json, sqlite3, sys
-conn = sqlite3.connect(sys.argv[1], timeout=0.1)
+conn = sqlite3.connect(sys.argv[1], timeout=float(sys.argv[3]))
 conn.execute("PRAGMA query_only = ON")
 cols = {r[1] for r in conn.execute("PRAGMA table_info(conversation_summaries)")}
 if "conversation_id" not in cols:
@@ -193,44 +204,46 @@ struct TableInfoRow {
     name: String,
 }
 
-/// Queries `conversation_summaries` from `db_path` via `runner`, returning `None` if querying
-/// fails so callers can fall back to filesystem discovery.
+/// Queries `conversation_summaries` from `db_path` via `runner`, waiting up to `busy_timeout`
+/// for another process to release it. Returns `None` if querying fails: polls then fall back to
+/// filesystem discovery, and nothing is typed into a session that cannot be checked.
 pub(super) fn read_summary_db(
     runner: &dyn CommandRunner,
     db_path: &Path,
+    busy_timeout: Duration,
 ) -> Option<HashMap<String, DbSummaryRow>> {
     if !db_path.is_file() {
         return Some(HashMap::new());
     }
     let db_str = db_path.to_string_lossy().into_owned();
-    let spec = sqlite_json_spec(&db_str, &summary_sql(|_| true));
+    let spec = sqlite_json_spec(&db_str, &summary_sql(|_| true), busy_timeout);
     match runner.run(&spec) {
         Ok(out) if out.success => parse_summary_rows(&out.stdout_text(), db_path),
         Ok(out) => {
             let stderr = out.stderr_text();
             let lower = stderr.to_ascii_lowercase();
             if lower.contains("no such column") {
-                return read_summary_db_dynamic_columns(runner, &db_str, db_path);
+                return read_summary_db_dynamic_columns(runner, &db_str, db_path, busy_timeout);
             }
             if lower.contains("no such table") {
                 return Some(HashMap::new());
             }
             if lower.contains("unknown option") {
-                return read_summary_db_python(runner, &db_str, db_path);
+                return read_summary_db_python(runner, &db_str, db_path, busy_timeout);
             }
             tracing::warn!(
                 path = %db_path.display(),
                 %stderr,
                 "sqlite3 query of conversation_summaries failed; trying python3 fallback"
             );
-            read_summary_db_python(runner, &db_str, db_path)
+            read_summary_db_python(runner, &db_str, db_path, busy_timeout)
         }
         Err(RunError::Spawn { .. }) => {
             tracing::debug!(
                 path = %db_path.display(),
                 "sqlite3 CLI unavailable; trying python3 fallback"
             );
-            read_summary_db_python(runner, &db_str, db_path)
+            read_summary_db_python(runner, &db_str, db_path, busy_timeout)
         }
         Err(err) => {
             tracing::warn!(
@@ -238,16 +251,16 @@ pub(super) fn read_summary_db(
                 %err,
                 "cannot run sqlite3 on conversation_summaries.db; trying python3 fallback"
             );
-            read_summary_db_python(runner, &db_str, db_path)
+            read_summary_db_python(runner, &db_str, db_path, busy_timeout)
         }
     }
 }
 
-fn sqlite_json_spec(db_path: &str, sql: &str) -> CommandSpec {
+fn sqlite_json_spec(db_path: &str, sql: &str, busy_timeout: Duration) -> CommandSpec {
     CommandSpec::new("sqlite3")
         .args([
             "-cmd",
-            ".timeout 100",
+            &format!(".timeout {}", busy_timeout.as_millis()),
             "-cmd",
             "PRAGMA query_only = ON;",
             "-json",
@@ -261,8 +274,9 @@ fn read_summary_db_dynamic_columns(
     runner: &dyn CommandRunner,
     db_str: &str,
     db_path: &Path,
+    busy_timeout: Duration,
 ) -> Option<HashMap<String, DbSummaryRow>> {
-    let info_spec = sqlite_json_spec(db_str, TABLE_INFO_SQL);
+    let info_spec = sqlite_json_spec(db_str, TABLE_INFO_SQL, busy_timeout);
     let info_out = match runner.run(&info_spec) {
         Ok(out) if out.success => out,
         Ok(out) => {
@@ -293,7 +307,7 @@ fn read_summary_db_dynamic_columns(
         return Some(HashMap::new());
     }
     let sql = summary_sql(|col| cols.contains(col));
-    let spec = sqlite_json_spec(db_str, &sql);
+    let spec = sqlite_json_spec(db_str, &sql, busy_timeout);
     match runner.run(&spec) {
         Ok(out) if out.success => parse_summary_rows(&out.stdout_text(), db_path),
         Ok(out) => {
@@ -315,7 +329,7 @@ fn read_summary_db_dynamic_columns(
 ///
 /// `-I` (isolated mode) matters: without it, `python3 -c` imports from the current directory
 /// first, and would run a `json.py` found in the repository `panoptes` was started from.
-fn python_reader_spec(db_path: &str) -> CommandSpec {
+fn python_reader_spec(db_path: &str, busy_timeout: Duration) -> CommandSpec {
     CommandSpec::new("python3")
         .args([
             "-I",
@@ -323,6 +337,7 @@ fn python_reader_spec(db_path: &str) -> CommandSpec {
             PYTHON_SQLITE_READER,
             db_path,
             &python_column_spec(),
+            &busy_timeout.as_secs_f64().to_string(),
         ])
         .timeout(CMD_TIMEOUT)
 }
@@ -331,8 +346,9 @@ fn read_summary_db_python(
     runner: &dyn CommandRunner,
     db_str: &str,
     db_path: &Path,
+    busy_timeout: Duration,
 ) -> Option<HashMap<String, DbSummaryRow>> {
-    match runner.run(&python_reader_spec(db_str)) {
+    match runner.run(&python_reader_spec(db_str, busy_timeout)) {
         Ok(out) if out.success => parse_summary_rows(&out.stdout_text(), db_path),
         Ok(out) => {
             tracing::debug!(
@@ -499,7 +515,11 @@ mod tests {
         fs::write(&db, b"stub").unwrap();
 
         let empty_runner = FakeRunner::new().on_program("sqlite3", CommandOutput::ok(""));
-        assert!(read_summary_db(&empty_runner, &db).unwrap().is_empty());
+        assert!(
+            read_summary_db(&empty_runner, &db, POLL_BUSY_TIMEOUT)
+                .unwrap()
+                .is_empty()
+        );
 
         let fallback_runner = FakeRunner::new()
             .on_program_err("sqlite3", FakeRunner::not_installed)
@@ -509,7 +529,7 @@ mod tests {
                     r#"[{"conversation_id":"c1","title":"T1","not_fully_idle":1,"has_waiting_steps":1,"killed":"0"}]"#,
                 ),
             );
-        let rows = read_summary_db(&fallback_runner, &db).unwrap();
+        let rows = read_summary_db(&fallback_runner, &db, POLL_BUSY_TIMEOUT).unwrap();
         assert_eq!(rows["c1"].title, "T1");
         assert!(rows["c1"].not_fully_idle);
         assert!(rows["c1"].has_waiting_steps);
@@ -525,7 +545,7 @@ mod tests {
             .on_program_err("sqlite3", FakeRunner::not_installed)
             .on_program("python3", CommandOutput::ok("[]"));
 
-        read_summary_db(&runner, &db).unwrap();
+        read_summary_db(&runner, &db, POLL_BUSY_TIMEOUT).unwrap();
 
         let calls = runner.calls();
         let Some(Call::Run(spec)) = calls.last() else {
@@ -540,6 +560,7 @@ mod tests {
                 PYTHON_SQLITE_READER,
                 db.to_str().unwrap(),
                 &python_column_spec(),
+                "0.1",
             ]
         );
     }
@@ -590,7 +611,8 @@ mod tests {
             )
             .unwrap();
         }
-        let output = run_python(&python_reader_spec(db.to_str().unwrap()), hostile.path()).unwrap();
+        let reader = python_reader_spec(db.to_str().unwrap(), POLL_BUSY_TIMEOUT);
+        let output = run_python(&reader, hostile.path()).unwrap();
 
         assert!(!executed.exists(), "a local module was executed");
         assert!(output.status.success(), "{output:?}");

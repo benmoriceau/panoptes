@@ -134,6 +134,7 @@ impl ConversationService {
     /// - [`SendError::Unsupported`]: no registered provider for the agent can send.
     /// - [`SendError::NotFound`]: the provider has not reported this session.
     /// - [`SendError::Closed`] / [`SendError::WaitingForInput`]: the session cannot take input.
+    /// - [`SendError::Unverified`]: the provider cannot tell whether it can.
     /// - [`SendError::Delivery`]: the provider tried and failed.
     pub async fn send_to(
         &self,
