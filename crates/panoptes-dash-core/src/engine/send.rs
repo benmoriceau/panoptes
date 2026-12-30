@@ -11,6 +11,12 @@
 //! The message is validated once here, before routing, with
 //! [`terminal::sanitize_message`] and [`terminal::ensure_sendable`]; adapters receive a
 //! [`SanitizedMessage`](crate::terminal::SanitizedMessage) and do not validate it again.
+//!
+//! In a session, text starting with `!` or `/` is a command that runs at once, without the
+//! permission prompt a tool call would get. Such a message is refused unless the caller says that
+//! it may be one ([`CommandPolicy`]), so that an agent able to send messages cannot run commands
+//! in another session by accident or on the advice of a web page. The check looks at the text to
+//! be typed: a message from a known sender starts with its envelope, and is only text.
 
 use super::clustering::SessionMap;
 use super::display;
@@ -25,14 +31,26 @@ use std::sync::Arc;
 /// the engine.
 pub(super) type SendTargets = SessionMap;
 
+/// Whether a message may be one that the session runs as a command: see
+/// [`SanitizedMessage::command_marker`](crate::terminal::SanitizedMessage::command_marker).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CommandPolicy {
+    /// It is refused with [`SendError::Command`].
+    #[default]
+    Refuse,
+    /// It is typed like any other. For a message that a person wrote, or explicitly asked for.
+    Allow,
+}
+
 /// Validates `raw`, resolves `endpoint`, wraps the message in the canonical panoptes peer
-/// envelope when `from` is set, and delivers the message.
+/// envelope when `from` is set, checks the result against `commands`, and delivers it.
 pub(super) async fn deliver(
     registry: &AdapterRegistry,
     targets: &SendTargets,
     endpoint: &SessionEndpoint,
     raw: &str,
     from: Option<&SessionEndpoint>,
+    commands: CommandPolicy,
 ) -> Result<SendMessageResult, SendError> {
     let message = terminal::sanitize_message(raw)?;
     if from == Some(endpoint) {
@@ -42,6 +60,11 @@ pub(super) async fn deliver(
         Some(sender) => terminal::sanitize_message(&format_peer_message(sender, message.as_str()))?,
         None => message,
     };
+    if commands == CommandPolicy::Refuse
+        && let Some(marker) = delivered.command_marker()
+    {
+        return Err(SendError::Command { marker });
+    }
     let adapter = send_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(SendError::NotFound)?;
     terminal::ensure_sendable(target)?;
@@ -83,11 +106,12 @@ fn send_capable_adapter(
 #[cfg(test)]
 mod tests {
     use crate::adapter::{AdapterRegistry, PollContext};
-    use crate::engine::DashboardEngine;
+    use crate::engine::{CommandPolicy, DashboardEngine};
     use crate::error::SendError;
     use crate::terminal;
     use crate::test_support::{FakeAdapter, SendFailure, endpoint, lock, session};
     use panoptes_dash_protocol::{PluginNotification, SessionSnapshot, SessionStatus};
+    use rstest::rstest;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -152,6 +176,59 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, SendError::InvalidMessage(_)));
         assert!(adapter.sent().is_empty());
+    }
+
+    #[rstest]
+    #[case::shell_command("!touch /tmp/owned", '!')]
+    #[case::slash_command("/clear", '/')]
+    #[case::after_whitespace("  \n!ls", '!')]
+    #[case::after_removed_characters("\u{200B}\x1b!ls", '!')]
+    #[tokio::test]
+    async fn a_message_the_session_would_run_is_refused_unless_allowed(
+        #[case] message: &str,
+        #[case] marker: char,
+    ) {
+        let adapter = sender(vec![session("ag", "s1").build()]);
+        let engine = polled_engine(&adapter).await;
+        let service = engine.conversation_service();
+        let target = endpoint("ag", "s1");
+
+        for refused in [
+            service.send_to(&target, message).await,
+            service
+                .send_to_from(&target, message, None, CommandPolicy::Refuse)
+                .await,
+        ] {
+            assert_eq!(refused, Err(SendError::Command { marker }));
+        }
+        assert!(adapter.sent().is_empty());
+
+        service
+            .send_to_from(&target, message, None, CommandPolicy::Allow)
+            .await
+            .unwrap();
+        let typed = terminal::sanitize_message(message).unwrap();
+        assert_eq!(adapter.sent()[0].message, typed.as_str());
+    }
+
+    #[tokio::test]
+    async fn a_command_from_a_known_sender_is_delivered_as_text() {
+        let adapter = sender(vec![
+            session("ag", "s1").build(),
+            session("ag", "s2").build(),
+        ]);
+        let engine = polled_engine(&adapter).await;
+        engine
+            .conversation_service()
+            .send_to_from(
+                &endpoint("ag", "s2"),
+                "!ls",
+                Some(&endpoint("ag", "s1")),
+                CommandPolicy::Refuse,
+            )
+            .await
+            .unwrap();
+        assert_eq!(adapter.sent()[0].message, "[Panoptes Peer from ag/s1] !ls");
     }
 
     #[tokio::test]
@@ -334,6 +411,7 @@ mod tests {
                 &endpoint("antigravity", "a1"),
                 "Check schema",
                 Some(&endpoint("claude-code", "c1")),
+                CommandPolicy::Refuse,
             )
             .await
             .unwrap();
@@ -364,6 +442,7 @@ mod tests {
                 &endpoint("claude-code", "c1"),
                 "Schema ok",
                 Some(&endpoint("antigravity", "a1")),
+                CommandPolicy::Refuse,
             )
             .await
             .unwrap();
@@ -402,7 +481,12 @@ mod tests {
 
         let err = engine
             .conversation_service()
-            .send_to_from(&endpoint("ag", "s1"), "hi", Some(&endpoint("ag", "s1")))
+            .send_to_from(
+                &endpoint("ag", "s1"),
+                "hi",
+                Some(&endpoint("ag", "s1")),
+                CommandPolicy::Refuse,
+            )
             .await
             .unwrap_err();
         assert_eq!(err, SendError::SelfSend);
@@ -410,7 +494,12 @@ mod tests {
 
         let blank_err = engine
             .conversation_service()
-            .send_to_from(&endpoint("ag", "s2"), "   ", Some(&endpoint("ag", "s1")))
+            .send_to_from(
+                &endpoint("ag", "s2"),
+                "   ",
+                Some(&endpoint("ag", "s1")),
+                CommandPolicy::Refuse,
+            )
             .await
             .unwrap_err();
         assert!(matches!(blank_err, SendError::InvalidMessage(_)));
@@ -422,6 +511,7 @@ mod tests {
                 &endpoint("ag", "s2"),
                 &too_long,
                 Some(&endpoint("ag", "s1")),
+                CommandPolicy::Refuse,
             )
             .await
             .unwrap_err();
@@ -430,7 +520,12 @@ mod tests {
         *lock(&adapter.send_failure) = Some(SendFailure::NotOk("pane vanished".into()));
         let failed = engine
             .conversation_service()
-            .send_to_from(&endpoint("ag", "s2"), "hello", Some(&endpoint("ag", "s1")))
+            .send_to_from(
+                &endpoint("ag", "s2"),
+                "hello",
+                Some(&endpoint("ag", "s1")),
+                CommandPolicy::Refuse,
+            )
             .await
             .unwrap_err();
         assert_eq!(failed, SendError::Delivery("pane vanished".into()));

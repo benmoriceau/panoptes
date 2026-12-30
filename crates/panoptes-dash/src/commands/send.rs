@@ -3,7 +3,9 @@
 use crate::bootstrap::Runtime;
 use crate::cli::SendArgs;
 use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
+use panoptes_dash_core::engine::CommandPolicy;
+use panoptes_dash_core::error::SendError;
 use panoptes_dash_core::terminal::{CommandRunner, CommandSpec, SystemRunner};
 use panoptes_dash_protocol::{SendMessageResult, SessionEndpoint, SessionSnapshot};
 use std::io::{self, Write};
@@ -18,8 +20,9 @@ const MAX_ANCESTOR_HOPS: usize = 8;
 /// the target session's provider. Prints a one-line receipt or, with `--json`, the
 /// `SendMessageResult`.
 ///
-/// Closed sessions, sessions waiting on a prompt, empty messages, and self-sends are refused
-/// before anything is delivered. Every refusal or failed delivery, including a provider
+/// Closed sessions, sessions waiting on a prompt, empty messages, self-sends, and messages that
+/// the session would run as a command (without `--allow-command`) are refused before anything is
+/// delivered. Every refusal or failed delivery, including a provider
 /// answering `ok: false`, prints `Error: …` on stderr, nothing on stdout, and exits with
 /// status 1.
 ///
@@ -36,17 +39,35 @@ pub async fn run(mut runtime: Runtime, args: &SendArgs) -> Result<()> {
         session,
         args.from.as_deref().or(env_from.as_deref()),
     )?;
+    let commands = if args.allow_command {
+        CommandPolicy::Allow
+    } else {
+        CommandPolicy::Refuse
+    };
     let answer = runtime
         .engine
         .conversation_service()
-        .send_message_from(session, &args.text(), from.as_ref())
-        .await?;
+        .send_message_from(session, &args.text(), from.as_ref(), commands)
+        .await
+        .map_err(explain)?;
     let result = ensure_delivered(answer)?;
 
     if args.json {
         write_stdout(|w| write_json(w, &result))
     } else {
         write_stdout(|w| write_receipt(w, session, &result))
+    }
+}
+
+/// `err`, with what to do about it where the flags of this command matter.
+///
+/// Agents read this too, so it says who may decide to use the flag.
+fn explain(err: SendError) -> anyhow::Error {
+    match err {
+        SendError::Command { .. } => anyhow!(
+            "{err}. Reword it, or pass --allow-command if the user asked for this exact command"
+        ),
+        other => other.into(),
     }
 }
 

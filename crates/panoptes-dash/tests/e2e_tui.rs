@@ -173,14 +173,17 @@ fn tui_detail_view_and_compose_message_delivers_to_simulated_claude_and_shows_re
     tui.send_key(Key::Enter);
     tui.wait_for_text("echo: Compose detail task", WAIT);
 
-    // Open message composer (`i`), type a follow-up, and submit (`Enter`).
-    tui.send_key(Key::Char('i'));
-    tui.wait_for_text("Send", WAIT);
-    tui.send_text("hello from tui e2e");
-    tui.send_key(Key::Enter);
+    // Open message composer (`i`), type a follow-up, and submit (`Enter`). A person types here, so
+    // a command of the agent is sent like any other text.
+    for message in ["/compact from tui e2e", "hello from tui e2e"] {
+        tui.send_key(Key::Char('i'));
+        tui.wait_for_text("Send", WAIT);
+        tui.send_text(message);
+        tui.send_key(Key::Enter);
 
-    // Simulated Claude receives via fake `tmux send-keys` and appends the echo reply.
-    tui.wait_for_text("echo: hello from tui e2e", WAIT);
+        // Simulated Claude receives via fake `tmux send-keys` and appends the echo reply.
+        tui.wait_for_text(&format!("echo: {message}"), WAIT);
+    }
 
     // Close detail view (`Esc`) and quit (`q`), but not before the conversation is off the screen:
     // `Esc` directly followed by `q` reads as `Alt+q`. The footer of the grid tells nothing, as it

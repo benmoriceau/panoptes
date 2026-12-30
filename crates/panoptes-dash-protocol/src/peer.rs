@@ -156,7 +156,7 @@ pub fn short_endpoint_label(session_id: &str) -> String {
 ///
 /// Handles chained commands (`&&`, `||`, `;`, newlines), single/double quotes and backslash
 /// escapes, leading `KEY=VALUE` assignments (capturing `PANOPTES_SESSION_ID`), global options,
-/// `--from <id>` / `--from=<id>`, and `--json`.
+/// `--from <id>` / `--from=<id>`, `--allow-command` and `--json`.
 ///
 /// ```
 /// use panoptes_dash_protocol::peer::parse_panoptes_send_command;
@@ -234,7 +234,7 @@ fn parse_send_segment(segment: &str) -> Option<PanoptesSendCall> {
             idx += 1;
             continue;
         }
-        if tok == "--json" {
+        if matches!(tok, "--json" | "--allow-command") {
             idx += 1;
             continue;
         }
@@ -554,6 +554,10 @@ mod tests {
     #[case::from_equals_and_json(
         r#"panoptes send --from=sender-1 --json target-2 Hello world"#,
         Some((Some("sender-1"), "target-2", "Hello world"))
+    )]
+    #[case::allow_command(
+        r#"panoptes send --allow-command target-2 /compact"#,
+        Some((None, "target-2", "/compact"))
     )]
     #[case::env_var_sender(
         r#"PANOPTES_SESSION_ID=env-sender panoptes send target-2 'Check schema'"#,

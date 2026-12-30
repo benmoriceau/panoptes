@@ -200,6 +200,9 @@ deliberate. Don't weaken them without an explicit decision from the maintainer:
   waiting on a confirmation prompt, and PIDs that now belong to another process.
 - A message is sanitized once (`terminal::sanitize_message` → `SanitizedMessage`, at most
   `MAX_MESSAGE_CHARS`) and passed on in that form.
+- A message whose typed text would start with `!` or `/` is a command, and is refused
+  (`SendError::Command`) unless the caller passes `CommandPolicy::Allow`. Only the dashboard's
+  composer, where a person types, and `send --allow-command` do.
 - Every message typed into a session goes through `terminal::deliver_message`, which holds the
   terminal's delivery lock and runs the provider's check again under it. Never call a backend's
   `send_text` from outside `terminal/`.

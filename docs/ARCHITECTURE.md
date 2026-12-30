@@ -173,9 +173,10 @@ sequenceDiagram
     participant Ad as "Registered Adapter"
     participant Term as "Host Terminal"
 
-    Caller->>Svc: "send_to(endpoint, raw)"
-    Svc->>Send: "deliver(&registry, &targets, endpoint, raw)"
-    Send->>Send: "sanitize_message(raw) [max 16,000 chars]"
+    Caller->>Svc: "send_to_from(endpoint, raw, from, commands)"
+    Svc->>Send: "deliver(&registry, &targets, endpoint, raw, from, commands)"
+    Send->>Send: "sanitize_message(raw) [max 16,000 chars], add the sender's envelope"
+    Send->>Send: "refuse text starting with ! or / (SendError::Command), unless CommandPolicy::Allow"
     Send->>Send: "require adapter with supports_send_message == true"
     Send->>Targets: "targets.get(endpoint)"
     alt Not in verified polled map (e.g. pushed-only)
@@ -198,6 +199,8 @@ sequenceDiagram
 ```
 
 Key trust invariant: `SessionSnapshot` values pushed via stdio plugin notifications write only to the display `sessions` map — **never** to `SendTargets` (`verified`). A pushed payload can never spoof a PID, redirect terminal keystrokes, or get a session resumed. Nor can it touch another agent's sessions in the display: the plugin host forwards only pushes about the `agent_id` in the plugin's own manifest (`plugin_host/push_gate.rs`).
+
+Messages are not commands: in a session, text that starts with `!` or `/` runs at once, without the permission prompt that a tool call would get. `deliver` therefore refuses it with `SendError::Command` unless the caller passes `CommandPolicy::Allow`. It checks the text that would be typed, after sanitizing, adding the sender's envelope and skipping leading whitespace, so a message from a known sender always passes: it starts with `[Panoptes Peer from …]`. Only two callers allow commands: the dashboard's composer, where a person types, and `panoptes send --allow-command`. `set_model` does not pass through here: providers type its `/model <name>` themselves, with a validated name.
 
 One message at a time per terminal: a delivery is several commands (the text, a pause, Enter), so two of them at once, for example from several agents running `panoptes send` to one Control Plane, would mix their text. The whole delivery, from the provider's last re-verification to Enter, happens under an exclusive lock on the target's tty, shared by every `panoptes` process of the user. Different terminals do not wait for each other. Messages that wait are not queued in order.
 
@@ -527,6 +530,7 @@ For the complete end-to-end playbook (discovery, protocol mapping, templates, te
   - **Antigravity**: runs `agy usage --json`. `agy` does its own lookup and may contact its own service; `panoptes` passes it nothing else.
   - `panoptes` makes no other network request itself. The agent CLIs it runs on the user's behalf (starting or resuming a session, or `agy models` to list models) and plugins do their own networking.
 - **No unverified terminal injection**: messages sent via the TUI or CLI only reach sessions reported by a `supports_send_message` provider's own poll. Pushed sessions are display-only, and plugin sessions are never typed into by the core. Session launches validate working directories against control characters, sanitize prompts, and route strictly through providers declaring `supports_start_session`.
+- **No commands by message**: `panoptes send` refuses a message that the session would run as a shell or slash command, unless `--allow-command` is given (see [3.2](#32-verified-message-delivery--trust-policy)).
 - **Plugins speak for themselves only**: a plugin cannot add, close or replace the sessions or transcripts of a built-in provider or of another plugin. Its notifications must be about its own `agent_id`, sessions it reports under another one when polled are ignored, and a plugin that claims a registered `agent_id` is refused. A restarted plugin keeps its `agent_id` and gains no capabilities (see [5.3](#53-plugin-host-cratespanoptes-dash-coresrcplugin_host)).
 - **Verified resumes**: only closed sessions reported by a `supports_resume_session` provider's own poll can be resumed, through that provider, which re-checks the session on disk before launching anything. Pushed sessions are never resumed.
 - **Restarts never lose a session to a refusal**: the same rules apply to restarts through a `supports_restart_session` provider, which stops a live process only after checking that the session can be reopened, and only with proof that the PID still belongs to the session.

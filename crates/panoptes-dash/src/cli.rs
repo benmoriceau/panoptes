@@ -172,6 +172,11 @@ pub struct SendArgs {
     #[arg(long, value_name = "SESSION_ID")]
     pub from: Option<String>,
 
+    /// Send the message even if the session would run it as a command, because it starts with `!`
+    /// or `/`. Such messages are refused otherwise
+    #[arg(long)]
+    pub allow_command: bool,
+
     /// Output SendMessageResult as JSON
     #[arg(long)]
     pub json: bool,
@@ -474,7 +479,18 @@ mod tests {
             session_id: "abc123".into(),
             message: vec!["Add".into(), "more".into(), "tests".into()],
             from: None,
+            allow_command: false,
             json: true,
+        })
+    )]
+    #[case::send_command(
+        &["send", "abc123", "/compact", "--allow-command"],
+        Command::Send(SendArgs {
+            session_id: "abc123".into(),
+            message: vec!["/compact".into()],
+            from: None,
+            allow_command: true,
+            json: false,
         })
     )]
     #[case::send_with_from(
@@ -483,6 +499,7 @@ mod tests {
             session_id: "abc123".into(),
             message: vec!["Check".into(), "CI".into()],
             from: Some("sender-1".into()),
+            allow_command: false,
             json: false,
         })
     )]
@@ -492,6 +509,7 @@ mod tests {
             session_id: "abc123".into(),
             message: vec!["Ping".into()],
             from: Some("sender-1".into()),
+            allow_command: false,
             json: false,
         })
     )]

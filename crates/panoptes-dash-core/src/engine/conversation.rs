@@ -2,7 +2,7 @@
 //! resuming closed ones.
 
 use super::pushed_conversations::PushedConversations;
-use super::send::{self, SendTargets};
+use super::send::{self, CommandPolicy, SendTargets};
 use super::{display, model, restart, resume, start, title};
 use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions};
 use crate::clock::now_ms;
@@ -101,7 +101,8 @@ impl ConversationService {
         session: &SessionSnapshot,
         message: &str,
     ) -> Result<SendMessageResult, SendError> {
-        self.send_message_from(session, message, None).await
+        self.send_message_from(session, message, None, CommandPolicy::Refuse)
+            .await
     }
 
     /// Sends `message` to `session`, optionally attributed to peer session `from`.
@@ -113,12 +114,13 @@ impl ConversationService {
         session: &SessionSnapshot,
         message: &str,
         from: Option<&SessionEndpoint>,
+        commands: CommandPolicy,
     ) -> Result<SendMessageResult, SendError> {
         let endpoint = SessionEndpoint {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
-        self.send_to_from(&endpoint, message, from).await
+        self.send_to_from(&endpoint, message, from, commands).await
     }
 
     /// Sends `message` to `endpoint`.
@@ -130,6 +132,7 @@ impl ConversationService {
     ///
     /// # Errors
     /// - [`SendError::InvalidMessage`]: blank or over-long after sanitizing.
+    /// - [`SendError::Command`]: the session would run the message instead of reading it.
     /// - [`SendError::SelfSend`]: `from` equals `endpoint`.
     /// - [`SendError::Unsupported`]: no registered provider for the agent can send.
     /// - [`SendError::NotFound`]: the provider has not reported this session.
@@ -141,11 +144,13 @@ impl ConversationService {
         endpoint: &SessionEndpoint,
         message: &str,
     ) -> Result<SendMessageResult, SendError> {
-        self.send_to_from(endpoint, message, None).await
+        self.send_to_from(endpoint, message, None, CommandPolicy::Refuse)
+            .await
     }
 
     /// Sends `message` to `endpoint`, wrapping it in the canonical panoptes peer envelope and
     /// recording the directed link in the persisted [`PeerLinkStore`] when `from` is `Some`.
+    /// `commands` says whether the message may be one that the session runs as a command.
     ///
     /// # Errors
     /// As [`Self::send_to`].
@@ -154,9 +159,11 @@ impl ConversationService {
         endpoint: &SessionEndpoint,
         message: &str,
         from: Option<&SessionEndpoint>,
+        commands: CommandPolicy,
     ) -> Result<SendMessageResult, SendError> {
         let targets = Arc::clone(&self.targets.borrow());
-        let result = send::deliver(&self.registry, &targets, endpoint, message, from).await?;
+        let result =
+            send::deliver(&self.registry, &targets, endpoint, message, from, commands).await?;
         if let (Some(source), Some(path)) = (from, &self.link_store_path) {
             let path = path.clone();
             let source = source.clone();

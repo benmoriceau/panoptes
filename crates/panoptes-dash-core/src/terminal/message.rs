@@ -22,6 +22,13 @@ impl SanitizedMessage {
         &self.0
     }
 
+    /// The `!` or `/` that would make an agent run this message as a shell or slash command once
+    /// it is typed. Whitespace before it does not count: agents skip it too.
+    pub fn command_marker(&self) -> Option<char> {
+        let first = self.0.trim_start().chars().next();
+        first.filter(|ch| matches!(ch, '!' | '/'))
+    }
+
     /// The message text, by value.
     pub fn into_string(self) -> String {
         self.0
@@ -121,6 +128,21 @@ mod tests {
     #[case::joiners_are_kept("👩\u{200D}💻 می\u{200C}خواهم", "👩\u{200D}💻 می\u{200C}خواهم")]
     fn cleans_messages(#[case] raw: &str, #[case] expected: &str) {
         assert_eq!(ok(raw), expected);
+    }
+
+    #[rstest]
+    #[case::shell("!rm -rf build", Some('!'))]
+    #[case::slash("/clear", Some('/'))]
+    #[case::after_whitespace(" \t\n\u{a0}\u{3000}!ls", Some('!'))]
+    #[case::after_removed_characters("\x1b\u{200B} \u{FEFF}/model opus", Some('/'))]
+    #[case::text("Run ls!", None)]
+    #[case::on_a_later_line("Try this:\n!ls\n/clear", None)]
+    #[case::envelope("[Panoptes Peer from ag/s1] !ls", None)]
+    fn finds_what_would_make_an_agent_run_the_message(
+        #[case] raw: &str,
+        #[case] expected: Option<char>,
+    ) {
+        assert_eq!(sanitize_message(raw).unwrap().command_marker(), expected);
     }
 
     #[test]

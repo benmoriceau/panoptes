@@ -12,7 +12,7 @@ use common::{ALPHA, DEAD, Fixture, LIVE};
 use predicates::prelude::*;
 use rstest::rstest;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[rstest]
 #[case::closed_session(ALPHA)]
@@ -114,6 +114,71 @@ fn delivered_message_prints_a_receipt() {
     assert_eq!(
         sends[0]["params"],
         json!({ "session_id": PLUGIN_SESSION, "message": "hello there" })
+    );
+}
+
+/// The messages that `agent.send_message` requests to the plugin carried.
+fn delivered_messages(script: &Path) -> Vec<String> {
+    plugin::received_requests(script)
+        .into_iter()
+        .filter(|request| request["method"] == "agent.send_message")
+        .map(|request| request["params"]["message"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[rstest]
+#[case::shell_command(&["!touch", "owned"], '!')]
+#[case::slash_command(&["/clear"], '/')]
+#[case::leading_whitespace(&[" \n!touch owned"], '!')]
+#[case::hidden_behind_an_invisible_character(&["\u{200B}!touch owned"], '!')]
+#[case::json(&["!touch owned", "--json"], '!')]
+fn a_message_the_session_would_run_is_refused(#[case] message: &[&str], #[case] marker: char) {
+    let (fixture, script) = with_plugin(&json!({ "result": { "ok": true } }));
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["send", PLUGIN_SESSION])
+        .args(message)
+        .assert()
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(format!(
+            "Error: the message starts with `{marker}`, so the session could run it as a command \
+             instead of reading it. Reword it, or pass --allow-command if the user asked for this \
+             exact command\n"
+        ));
+    assert_eq!(delivered_messages(&script), Vec::<String>::new());
+}
+
+#[test]
+fn allow_command_sends_a_command_as_it_is() {
+    let (fixture, script) = with_plugin(&json!({ "result": { "ok": true } }));
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["send", "--allow-command", PLUGIN_SESSION, "/compact"])
+        .assert()
+        .success();
+    assert_eq!(delivered_messages(&script), ["/compact"]);
+}
+
+/// With a known sender the envelope comes first, so the session reads the message as text.
+#[test]
+fn a_command_from_a_known_sender_needs_no_flag() {
+    let (fixture, script) = with_plugin(&json!({ "result": { "ok": true } }));
+    fixture
+        .cmd()
+        .arg("--plugin")
+        .arg(&script)
+        .args(["send", "--from", ALPHA, PLUGIN_SESSION, "!ls"])
+        .assert()
+        .success();
+    let agent = common::plugin::FIXTURE_AGENT;
+    assert_eq!(
+        delivered_messages(&script),
+        [format!("[Panoptes Peer from {agent}/{ALPHA}] !ls")]
     );
 }
 

@@ -8,7 +8,7 @@ use crate::group_summaries::{GroupSummaryStore, delete_group_file};
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
-use panoptes_dash_core::engine::ConversationService;
+use panoptes_dash_core::engine::{CommandPolicy, ConversationService};
 use panoptes_dash_core::terminal::focus_session;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use std::future::Future;
@@ -140,8 +140,9 @@ impl EffectRunner {
             } => {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
+                    // A person typed it, so it may be a command, as in the session's own terminal.
                     let result = conversations
-                        .send_to(&target, &message)
+                        .send_to_from(&target, &message, None, CommandPolicy::Allow)
                         .await
                         .map(|sent| sent.delivery)
                         .map_err(|err| err.to_string());

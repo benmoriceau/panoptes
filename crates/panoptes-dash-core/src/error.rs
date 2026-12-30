@@ -43,6 +43,15 @@ pub enum SendError {
     /// The message is empty, or too long, after sanitizing.
     #[error("invalid message: {0}")]
     InvalidMessage(String),
+    /// The typed text would start with a character that agents take as "run this", not as text to
+    /// read. Nothing was typed.
+    #[error(
+        "the message starts with `{marker}`, so the session could run it as a command instead of reading it"
+    )]
+    Command {
+        /// `!` or `/`.
+        marker: char,
+    },
     /// A peer message tried to address the same session that sent it.
     #[error("cannot send a peer message to the same session")]
     SelfSend,
@@ -281,9 +290,10 @@ impl From<SendError> for SetModelError {
             SendError::WaitingForInput { detail } => Self::WaitingForInput { detail },
             SendError::InvalidMessage(reason) => Self::InvalidModel(reason),
             SendError::Unsupported { agent_id } => Self::Unsupported { agent_id },
-            SendError::SelfSend | SendError::Busy | SendError::Unverified(_) => {
-                Self::Failed(err.to_string())
-            }
+            SendError::SelfSend
+            | SendError::Busy
+            | SendError::Unverified(_)
+            | SendError::Command { .. } => Self::Failed(err.to_string()),
             SendError::Delivery(reason) => Self::Failed(reason),
         }
     }

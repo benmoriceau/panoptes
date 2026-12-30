@@ -222,6 +222,17 @@ stderr (nothing on stdout, even with `--json`) when the session is unknown, ambi
 or waiting for input, the message is empty, or the delivery fails, including a provider
 answering `"ok": false`.
 
+A session runs text that starts with `!` (a shell command) or `/` (a slash command) at once
+instead of reading it, so `send` refuses such a message, also with spaces in front, unless you
+pass `--allow-command`:
+
+```bash
+panoptes send --allow-command <session-id> "/compact"
+```
+
+A message from another session needs no flag: it starts with the name of its sender, which makes
+it plain text. Neither does what you type in the dashboard's composer.
+
 Messages sent to one terminal at the same moment, even by separate `panoptes` processes, are
 typed one after the other, in no particular order. `send` waits up to 30 seconds for its turn,
 then fails without typing anything.
@@ -355,6 +366,9 @@ it does:
   only if that provider supports sending, and only after it checks again that the session is
   still live and not waiting on a confirmation prompt. Messages are sanitized and capped in
   length first.
+- `panoptes send` refuses a message that the session would run as a shell or slash command,
+  unless `--allow-command` is given, so an agent that sends messages does not run commands in
+  another session unnoticed.
 - Messages typed in the dashboard reach a plugin session only through the plugin's own
   `agent.send_message` method, and only if its handshake sets `supports_send_message`. The
   dashboard never types into a terminal on a plugin's behalf. Likewise, closed plugin sessions

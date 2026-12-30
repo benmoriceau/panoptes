@@ -153,6 +153,45 @@ fn cli_simulated_claude_lifecycle_list_show_send_waiting_refusal_and_resume() {
     );
 }
 
+/// `send` refuses what the session would run. `model` types such a command itself, so that rule
+/// must not stop it.
+#[test]
+fn a_command_is_refused_by_send_and_typed_by_model() {
+    let mut rig = SimRig::new();
+    let agent = rig.spawn_claude(SimClaudeOpts {
+        session_id: Some("e2e13333-0000-4000-8000-000000000003"),
+        prompt: Some("Command task"),
+        ..Default::default()
+    });
+    let sid = agent.session_id().to_string();
+    let replies = || {
+        let conv = common::json_stdout(rig.panoptes_cmd().args(["show", &sid, "--json"]));
+        let messages = conv["messages"].as_array().cloned().unwrap_or_default();
+        messages
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+            .map(|m| m["content"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    poll_until("first reply", Duration::from_secs(5), || {
+        (replies() == ["echo: Command task"]).then_some(())
+    });
+
+    rig.panoptes_cmd()
+        .args(["send", &sid, "!touch owned"])
+        .assert()
+        .code(1);
+    rig.panoptes_cmd()
+        .args(["model", &sid, "--set", "opus"])
+        .assert()
+        .success();
+
+    let expected = ["echo: Command task", "echo: /model opus"];
+    poll_until("reply to the typed command", Duration::from_secs(5), || {
+        (replies() == expected).then_some(())
+    });
+}
+
 #[test]
 fn cli_simulated_claude_start_spawns_live_session() {
     let rig = SimRig::new();

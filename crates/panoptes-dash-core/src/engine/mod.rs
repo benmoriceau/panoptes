@@ -34,6 +34,7 @@ mod title;
 
 pub use conversation::ConversationService;
 pub use quotas::QUOTA_STALE_AFTER;
+pub use send::CommandPolicy;
 
 use crate::adapter::{AdapterRegistry, PollContext};
 use crate::clock::{Clock, SystemClock};
