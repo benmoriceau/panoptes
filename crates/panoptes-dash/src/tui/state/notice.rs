@@ -6,6 +6,9 @@ pub const NOTICE_SHORT_MS: u64 = 3_000;
 pub const NOTICE_MS: u64 = 4_000;
 /// Lifetime of notices about message delivery.
 pub const NOTICE_LONG_MS: u64 = 5_000;
+/// Lifetime of a failure, whose text can be long (it can also be read later, in the list of
+/// errors).
+pub const NOTICE_FAILURE_MS: u64 = 15_000;
 
 /// Severity of a notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

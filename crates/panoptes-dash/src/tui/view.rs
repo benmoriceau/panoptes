@@ -8,7 +8,7 @@ use super::theme::Theme;
 use super::widgets::control_guard::ControlGuard;
 use super::widgets::detail::DetailModal;
 use super::widgets::empty_state::EmptyState;
-use super::widgets::footer::Footer;
+use super::widgets::footer::{Footer, footer_message};
 use super::widgets::header::HeaderBar;
 use super::widgets::modals::{
     AssignTabGroupModal, ConfirmDeleteTabGroupModal, ConfirmHideModal, HelpModal, NewSessionModal,
@@ -142,14 +142,20 @@ impl Widget for DashboardScreen<'_> {
             DashboardCommand::SwitchTo => selected_resumes,
             _ => false,
         });
+        let error_hints = app.error_hints();
         Footer {
             hints: &footer_hints,
             quotas: &state.quotas,
             quotas_updated_at_ms: state.quotas_updated_at_ms,
             clock,
-            notice: app.notice.as_ref(),
-            errors: &state.errors,
-            startup_warnings: &app.info.startup_warnings,
+            message: footer_message(
+                app.notice.as_ref(),
+                &state.errors,
+                &app.info.startup_warnings,
+                &error_hints,
+                now_ms,
+                theme,
+            ),
             now_ms,
             theme,
         }
@@ -171,6 +177,7 @@ impl Widget for DashboardScreen<'_> {
                         groups: &app.tab_groups,
                         show_tools: view.show_tools,
                         notice: app.notice.as_ref(),
+                        error_hints: &error_hints,
                         now_ms,
                         spinner_frame: app.spinner_idx,
                         clock,
@@ -220,6 +227,7 @@ impl Widget for DashboardScreen<'_> {
         if let (Modal::Help(help), Some(frame)) = (&app.modal, &frame.help) {
             HelpModal {
                 frame,
+                page: help.page,
                 scroll: help.scroll,
                 theme,
             }

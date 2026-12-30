@@ -905,6 +905,103 @@ fn notices_start_at_the_event_time() {
     );
 }
 
+// --- errors ---
+
+/// A failure too long for one row at 80 columns.
+const PANE_GONE: &str = "could not focus the terminal: tmux: can't find pane %31 (tried tmux, \
+                         iTerm2 and Terminal); is the session still attached to a client?";
+
+fn switch_fails(app: &mut App) {
+    let result = Err(PANE_GONE.to_string());
+    let label = "snake-c9".to_string();
+    assert!(handle(app, AppEvent::SwitchDone { label, result }).is_empty());
+}
+
+/// Everything on the screen, without the line breaks and borders.
+fn read_screen(app: &mut App) -> String {
+    let shown = render_screen(app, 80, 24);
+    let words = shown.split([' ', '\n', '│', '║']).filter(|w| !w.is_empty());
+    words.collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_failure_is_shown_in_full_and_can_be_read_again_later() {
+    let mut app = app();
+    switch_fails(&mut app);
+    assert!(read_screen(&mut app).contains(PANE_GONE));
+
+    app.handle_event(AppEvent::Tick, FIXED_NOW_MS + 14_999);
+    assert!(app.notice.is_some(), "still there after 15 s at most");
+    app.handle_event(AppEvent::Tick, FIXED_NOW_MS + 15_000);
+    assert!(app.notice.is_none());
+    assert!(!read_screen(&mut app).contains("can't find pane"));
+
+    press(&mut app, key(KeyCode::Char('e')));
+    assert!(read_screen(&mut app).contains(&format!("Switch failed: {PANE_GONE}")));
+    press(&mut app, key(KeyCode::Esc));
+    assert!(matches!(app.modal, Modal::None));
+}
+
+#[test]
+fn a_failure_in_the_detail_view_is_shown_in_full_there() {
+    let mut app = app();
+    open_detail(&mut app, WORKING_ID);
+    switch_fails(&mut app);
+    insta::assert_snapshot!(render_screen(&mut app, 80, 24));
+
+    press(&mut app, key(KeyCode::Char('e')));
+    assert!(read_screen(&mut app).contains("Errors"));
+    press(&mut app, key(KeyCode::Char('q')));
+    assert_eq!(
+        app.modal.detail().map(|d| d.target.session_id.as_str()),
+        Some(WORKING_ID)
+    );
+}
+
+#[test]
+fn a_provider_error_can_be_read_after_it_is_over() {
+    let mut app = app();
+    let mut failing = sample_dashboard();
+    failing.errors = vec!["ag: permission denied".into(), "beta: timed out".into()];
+    handle(&mut app, AppEvent::StateUpdated(failing.clone()));
+    act(&mut app, Action::OpenErrors);
+    let shown = read_screen(&mut app);
+    assert!(shown.contains("now ag: permission denied now beta: timed out"));
+
+    failing.errors.remove(0);
+    handle(&mut app, AppEvent::StateUpdated(failing));
+    let shown = read_screen(&mut app);
+    assert!(
+        shown.contains("now beta: timed out just now ag: permission denied"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn why_a_key_does_nothing_is_not_kept_as_an_error() {
+    let mut app = app();
+    act(&mut app, Action::RequestDeleteTabGroup);
+    assert!(notice_is_error(&app));
+    assert!(app.error_log.is_empty() && app.error_hints().is_empty());
+    act(&mut app, Action::OpenErrors);
+    assert!(read_screen(&mut app).contains("No errors since the dashboard started"));
+}
+
+#[test]
+fn the_errors_key_is_offered_where_it_works() {
+    let mut app = app();
+    assert!(app.error_hints().is_empty(), "nothing to list");
+    switch_fails(&mut app);
+    assert_eq!(app.error_hints().len(), 1);
+    open_detail(&mut app, WORKING_ID);
+    assert_eq!(app.error_hints().len(), 1);
+    act(&mut app, Action::OpenComposer);
+    assert!(app.error_hints().is_empty(), "`e` is typed");
+    app.modal = Modal::None;
+    act(&mut app, Action::OpenSearch);
+    assert!(app.error_hints().is_empty(), "`e` is typed");
+}
+
 // --- detail view and conversation loads ---
 
 #[test]

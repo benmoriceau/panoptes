@@ -1,9 +1,10 @@
-//! The keyboard help overlay.
+//! The help overlay: the keyboard shortcuts, or the errors of this run.
 
 use crate::text::{display_width, truncate_end};
 use crate::tui::help::{HelpLine, INDENT, KEY_COLUMN};
 use crate::tui::keymap::{HELP, Placement, hints};
 use crate::tui::layout::help::HelpFrame;
+use crate::tui::state::HelpPage;
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
 use crate::tui::widgets::popup::Popup;
@@ -12,11 +13,13 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
-/// Lists every key binding, by view.
+/// Lists every key binding by view, or the errors.
 #[derive(Debug, Clone, Copy)]
 pub struct HelpModal<'a> {
     /// Lines and geometry from the layout step.
     pub frame: &'a HelpFrame,
+    /// What is listed.
+    pub page: HelpPage,
     /// First line shown.
     pub scroll: usize,
     /// Colours.
@@ -29,13 +32,14 @@ impl HelpModal<'_> {
         let total = self.frame.lines.len();
         let viewport = usize::from(self.frame.body.height);
         let last = (self.scroll + viewport).min(total);
+        let name = match self.page {
+            HelpPage::Keys => "Keyboard Shortcuts",
+            HelpPage::Errors => "Errors",
+        };
         if viewport == 0 || viewport >= total {
-            " Keyboard Shortcuts ".to_string()
+            format!(" {name} ")
         } else {
-            format!(
-                " Keyboard Shortcuts · lines {}-{last} of {total} ",
-                self.scroll + 1
-            )
+            format!(" {name} · lines {}-{last} of {total} ", self.scroll + 1)
         }
     }
 
@@ -46,11 +50,11 @@ impl HelpModal<'_> {
             HelpLine::Title(title) => {
                 Line::from(Span::styled(truncate_end(title, width), t.bold(t.accent)))
             }
-            HelpLine::Keys { keys, text } => {
-                let gap = KEY_COLUMN.saturating_sub(INDENT + display_width(keys));
+            HelpLine::Row { label, text } => {
+                let gap = KEY_COLUMN.saturating_sub(INDENT + display_width(label));
                 Line::from(vec![
                     Span::raw(" ".repeat(INDENT)),
-                    Span::styled(keys.clone(), t.bold(t.accent_soft)),
+                    Span::styled(label.clone(), t.bold(t.accent_soft)),
                     Span::raw(" ".repeat(gap)),
                     Span::styled(text.clone(), t.fg(t.text)),
                 ])
@@ -127,6 +131,20 @@ mod tests {
             assert!(seen.contains(title), "missing {title}");
         }
         assert!(seen.ends_with(&render_screen(&mut app, 40, 14)));
+    }
+
+    #[test]
+    fn errors_are_listed_in_full_with_their_age() {
+        let mut app = app();
+        app.state.errors = vec!["ag: session poll failed: permission denied (os error 13)".into()];
+        app.info.startup_warnings = vec!["Plugin `lint` failed to start: no such file".into()];
+        let failure = "Switch failed: could not focus the terminal of snake-c9: can't find pane \
+                       %31 (tried tmux, iTerm2 and Terminal); is the session still attached?";
+        app.error_log
+            .push("Restart failed (audit-7e): timed out", app.now_ms - 180_000);
+        app.error_log.push(failure, app.now_ms - 7_000);
+        act(&mut app, Action::OpenErrors);
+        insta::assert_snapshot!(render_screen(&mut app, 80, 24));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Content of the help overlay: every key of the [`keymap`](super::keymap) tables, grouped by
-//! view, with what it does.
+//! view, with what it does; or the errors of this run ([`error_lines`]).
 //!
 //! The keys are read from the tables and each command describes itself here, so the overlay
 //! cannot drift from what the keys do: a new command does not compile without a description.
@@ -10,6 +10,8 @@ use super::keymap::{
     HelpCommand, KeySpec, ModelActionCommand, NEW_SESSION, NEW_TAB_GROUP, NewSessionCommand,
     NewTabGroupCommand, RESTART_SESSION, SEARCH, SearchCommand, Target, merged_label,
 };
+use super::state::ErrorLog;
+use crate::format::format_relative_age;
 use crate::text::{display_width, wrap_text_lines};
 
 /// Columns before the keys, which sit below the name of their view.
@@ -41,11 +43,11 @@ pub struct HelpSection {
 pub enum HelpLine {
     /// Name of a view.
     Title(&'static str),
-    /// Keys (empty on a continuation line) and what they do.
-    Keys {
-        /// Key label.
-        keys: String,
-        /// What the keys do.
+    /// Keys and what they do, or an error and when it happened.
+    Row {
+        /// Key label or time (empty on a continuation line).
+        label: String,
+        /// The text beside it.
         text: String,
     },
     /// Space between two views.
@@ -80,7 +82,7 @@ pub fn sections(from_detail: bool) -> Vec<HelpSection> {
             ComposerCommand::Edit(command) => Some(edit(command)),
             _ => None,
         }),
-        section("This help", HELP, |c| Some(help(c))),
+        section("This help and the errors", HELP, |c| Some(help(c))),
         section("Everywhere", GLOBAL, |c| Some(global(c))),
     ]);
     out
@@ -96,22 +98,55 @@ pub fn lines(sections: &[HelpSection], width: usize) -> Vec<HelpLine> {
         }
         out.push(HelpLine::Title(section.title));
         for row in &section.rows {
-            let mut keys = row.keys.clone();
-            if INDENT + display_width(&keys) >= KEY_COLUMN {
-                out.push(HelpLine::Keys {
-                    keys: std::mem::take(&mut keys),
-                    text: String::new(),
-                });
-            }
-            for text in wrap_text_lines(row.text, text_width) {
-                out.push(HelpLine::Keys {
-                    keys: std::mem::take(&mut keys),
-                    text,
-                });
-            }
+            push_row(&mut out, &row.keys, row.text, text_width);
         }
     }
     out
+}
+
+/// The errors of this run, one after the other: those that last (`current`), those of `log`,
+/// and the warnings from the start.
+pub fn error_lines(
+    current: &[String],
+    log: &ErrorLog,
+    startup: &[String],
+    now_ms: u64,
+    width: usize,
+) -> Vec<HelpLine> {
+    let text_width = width.saturating_sub(KEY_COLUMN);
+    let mut out = Vec::new();
+    for text in current {
+        push_row(&mut out, "now", text, text_width);
+    }
+    for error in log.iter() {
+        let age = format_relative_age(now_ms, error.at_ms);
+        push_row(&mut out, &age, &error.text, text_width);
+    }
+    for text in startup {
+        push_row(&mut out, "at the start", text, text_width);
+    }
+    if out.is_empty() {
+        out.push(HelpLine::Title("No errors since the dashboard started"));
+    }
+    out
+}
+
+/// Adds `label` with `text` beside it, wrapped to `text_width`. A label that fills its column
+/// gets a line of its own.
+fn push_row(out: &mut Vec<HelpLine>, label: &str, text: &str, text_width: usize) {
+    let mut label = label.to_string();
+    if INDENT + display_width(&label) >= KEY_COLUMN {
+        out.push(HelpLine::Row {
+            label: std::mem::take(&mut label),
+            text: String::new(),
+        });
+    }
+    for text in wrap_text_lines(text, text_width) {
+        out.push(HelpLine::Row {
+            label: std::mem::take(&mut label),
+            text,
+        });
+    }
 }
 
 /// The section of `table`. Consecutive bindings described alike share a row; those without a
@@ -178,6 +213,7 @@ fn dashboard(command: DashboardCommand) -> &'static str {
         C::ToggleAppCreated => "Show only the sessions started here, or all",
         C::Search => "Search by title, folder, id, peer name or agent",
         C::ClearSearch => "Clear the search",
+        C::Errors => "Show the errors since the dashboard started, in full",
         C::Help => "Show this help",
     }
 }
@@ -203,6 +239,7 @@ fn detail(command: DetailCommand) -> &'static str {
         C::SwitchTo => "Switch to the session's terminal, or resume it if it is closed",
         C::RestartSession => "Restart the session",
         C::SelectModel => "Change the model",
+        C::Errors => "Show the errors since the dashboard started, in full",
         C::Help => "Show this help",
         C::Close => "Back to the dashboard",
     }
@@ -295,7 +332,7 @@ fn help(command: HelpCommand) -> &'static str {
         C::PageUp | C::PageDown => "Scroll half a page",
         C::Top => "Go to the first line",
         C::Bottom => "Go to the last line",
-        C::Close => "Close this help",
+        C::Close => "Close it",
     }
 }
 
@@ -398,7 +435,12 @@ mod tests {
             |c| Some(confirm(c)),
             |_| None,
         );
-        assert_covered("This help", HELP, |c| Some(help(c)), |_| None);
+        assert_covered(
+            "This help and the errors",
+            HELP,
+            |c| Some(help(c)),
+            |_| None,
+        );
     }
 
     #[test]
@@ -447,8 +489,8 @@ mod tests {
                 },
             ],
         }];
-        let line = |keys: &str, text: &str| HelpLine::Keys {
-            keys: keys.into(),
+        let line = |label: &str, text: &str| HelpLine::Row {
+            label: label.into(),
             text: text.into(),
         };
         assert_eq!(

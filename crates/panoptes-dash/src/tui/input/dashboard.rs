@@ -37,6 +37,7 @@ pub(super) fn handle_key(key: KeyEvent) -> Option<Action> {
         DashboardCommand::ToggleAppCreated => Action::ToggleAppCreated,
         DashboardCommand::Search => Action::OpenSearch,
         DashboardCommand::ClearSearch => Action::ClearSearch,
+        DashboardCommand::Errors => Action::OpenErrors,
         DashboardCommand::Help => Action::OpenHelp,
     };
     Some(action)
@@ -75,6 +76,7 @@ mod tests {
     #[case::s(KeyCode::Char('s'), Action::SwitchToSelected)]
     #[case::x(KeyCode::Char('x'), Action::RequestHide)]
     #[case::a(KeyCode::Char('a'), Action::ToggleAppCreated)]
+    #[case::e(KeyCode::Char('e'), Action::OpenErrors)]
     #[case::question_mark(KeyCode::Char('?'), Action::OpenHelp)]
     #[case::slash(KeyCode::Char('/'), Action::OpenSearch)]
     #[case::esc(KeyCode::Esc, Action::ClearSearch)]

@@ -1,0 +1,28 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/help.rs
+expression: "render_screen(&mut app, 80, 24)"
+---
+ ⚡ PANOPTES  │ Total: 4  ◆ waiting for input: 1  ⚙ working: 1  ● idle: 1  ○ clo
+ Providers: Agent Alpha, Agent Beta  │  Filter: all  │  Sort: stable  │  Updated
+  1: All (4)   2: Ungrouped (4)   │  S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp
+────────────────────────────────────────────────────────────────────────────────
+╭ Summary ─────────────────────────────────────────────────────────────────────╮
+│ This feature is not available because no orchestrator is present.            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╔ Errors ══════════════════════════════════════════════════════════════════════╗
+║  now           ag: session poll failed: permission denied (os error 13)      ║
+║  7s ago        Switch failed: could not focus the terminal of snake-c9: can't║
+║                find pane %31 (tried tmux, iTerm2 and Terminal); is the       ║
+║                session still attached?                                       ║
+║  3m ago        Restart failed (audit-7e): timed out                          ║
+║  at the start  Plugin `lint` failed to start: no such file                   ║
+║ jk/↓↑: Scroll • ud/PgUp/PgDn: Page • ?/Esc/q: Close                          ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+╭ Agent Alpha (snake-c9) ──────────────────────────────────────────────────────╮
+│⠋ working                                                                     │
+│Snake game CLI tool                                                           │
+│                                                                              │
+│ID: e440dcda-14c0-41ef-8f02-e2a601b17da6                                      │
+│Ctx: 159.4k/1M (16%) • Tok: 5.08M • $5.46                                     │
+ ag: session poll failed: permission denied (os error 13)
+ Enter: Open • m: Msg • s: Switch • n: New • /: Search • q: Quit • ?: Help

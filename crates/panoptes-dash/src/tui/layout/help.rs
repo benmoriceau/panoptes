@@ -2,7 +2,7 @@
 
 use super::centered::centered_fixed;
 use super::detail::inner_of;
-use crate::tui::help::{HelpLine, lines, sections};
+use crate::tui::help::HelpLine;
 use crate::tui::state::HelpState;
 use ratatui::layout::Rect;
 
@@ -16,7 +16,7 @@ const MIN_INNER: (u16, u16) = (24, 2);
 pub struct HelpFrame {
     /// Popup rectangle, borders included.
     pub popup: Rect,
-    /// Lines of help, wrapped to the width of `body`.
+    /// Lines of the page, wrapped to the width of `body`.
     pub lines: Vec<HelpLine>,
     /// Where they are shown (empty when the terminal is too small).
     pub body: Rect,
@@ -24,13 +24,15 @@ pub struct HelpFrame {
     pub hints: Rect,
 }
 
-/// Lays the overlay out over the terminal `area` and clamps its scroll position.
-pub fn update(help: &mut HelpState, area: Rect) -> HelpFrame {
+/// Lays the overlay out over the terminal `area` and clamps its scroll position. `content`
+/// gives the lines of the page for a width.
+pub fn update(
+    help: &mut HelpState,
+    area: Rect,
+    content: impl FnOnce(usize) -> Vec<HelpLine>,
+) -> HelpFrame {
     let width = MAX_WIDTH.min(area.width);
-    let lines = lines(
-        &sections(help.behind.detail().is_some()),
-        usize::from(width.saturating_sub(2)),
-    );
+    let lines = content(usize::from(width.saturating_sub(2)));
     let wanted = u16::try_from(lines.len()).map_or(u16::MAX, |rows| rows.saturating_add(3));
     let popup = centered_fixed(width, wanted, area);
     let inner = inner_of(popup);
@@ -65,7 +67,12 @@ pub fn update(help: &mut HelpState, area: Rect) -> HelpFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::help::{lines, sections};
     use proptest::prelude::*;
+
+    fn keys(width: usize) -> Vec<HelpLine> {
+        lines(&sections(false), width)
+    }
 
     #[test]
     fn a_short_terminal_scrolls_to_the_last_line() {
@@ -73,7 +80,7 @@ mod tests {
             scroll: usize::MAX,
             ..HelpState::default()
         };
-        let frame = update(&mut help, Rect::new(0, 0, 80, 24));
+        let frame = update(&mut help, Rect::new(0, 0, 80, 24), keys);
         assert_eq!(frame.popup, Rect::new(0, 0, 80, 24));
         assert_eq!(frame.body.height, 21);
         assert_eq!(help.scroll + 21, frame.lines.len());
@@ -83,7 +90,7 @@ mod tests {
     #[test]
     fn a_tall_terminal_shows_everything() {
         let mut help = HelpState::default();
-        let frame = update(&mut help, Rect::new(0, 0, 200, 200));
+        let frame = update(&mut help, Rect::new(0, 0, 200, 200), keys);
         assert_eq!(usize::from(frame.body.height), frame.lines.len());
         assert_eq!(help.max_scroll, 0);
         assert_eq!(frame.popup.width, MAX_WIDTH);
@@ -94,7 +101,7 @@ mod tests {
         fn the_overlay_stays_on_the_screen(width in 0_u16..200, height in 0_u16..120, scroll: usize) {
             let area = Rect::new(0, 0, width, height);
             let mut help = HelpState { scroll, ..HelpState::default() };
-            let frame = update(&mut help, area);
+            let frame = update(&mut help, area, keys);
             prop_assert_eq!(area.union(frame.popup), area);
             if frame.body.height > 0 {
                 prop_assert_eq!(frame.popup.union(frame.body), frame.popup);

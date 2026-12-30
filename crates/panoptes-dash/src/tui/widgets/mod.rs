@@ -9,6 +9,7 @@ pub mod detail;
 pub mod empty_state;
 pub mod footer;
 pub mod header;
+pub mod hint_area;
 pub mod key_hints;
 pub mod modals;
 pub mod new_session_tile;

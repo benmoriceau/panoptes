@@ -75,7 +75,9 @@ pub enum Action {
     ClearSearch,
     /// Open the help overlay over the grid or the detail view.
     OpenHelp,
-    /// Close the help overlay, showing again what it covered.
+    /// Open the list of errors over the grid or the detail view.
+    OpenErrors,
+    /// Close the help or the list of errors, showing again what it covered.
     CloseHelp,
     /// Hide the session of the confirmation dialog.
     ConfirmHide,

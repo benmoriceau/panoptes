@@ -2,7 +2,7 @@
 source: crates/panoptes-dash/src/tui/widgets/modals/help.rs
 expression: "render_screen(&mut app, 100, 40)"
 ---
- ⚡ PANO╔ Keyboard Shortcuts · lines 1-37 of 102 ══════════════════════════════════════════╗t: $22.1
+ ⚡ PANO╔ Keyboard Shortcuts · lines 1-37 of 104 ══════════════════════════════════════════╗t: $22.1
  Provide║Conversation window                                                               ║every 1s
   1:╔ Ag║  i/m           Write a message                                                   ║═══╗
 ────║⠋ w║  jk/↓↑         Scroll                                                            ║   ║────
@@ -13,32 +13,32 @@ expression: "render_screen(&mut app, 100, 40)"
 │◆ w║   ║  t             Show or hide tool calls                                           ║   ║   ┃
 │Bui║   ║  R             Restart the session                                               ║   ║   ┃
 │   ║   ║  M             Change the model                                                  ║   ║   ┃
-│ID:║   ║  ?             Show this help                                                    ║   ║   ┃
-│Ctx║   ║  Esc/Enter/q   Back to the dashboard                                             ║   ║   ┃
-│/tm║   ║                                                                                  ║   ║   ┃
-│   ║   ║Message composer                                                                  ║   ║   ┃
-╰───║   ║  Enter         Send the message (after a \ at the end: insert a newline)         ║   ║━━━┛
-╭ Ag║   ║  Ctrl+J/Shift+Enter/Alt+Enter                                                    ║   ║───╮
-│● i║   ║                Insert a newline                                                  ║   ║   │
-│Aud║   ║  Esc           Discard the message                                               ║   ║   │
-│   ║   ║  Tab           Insert four spaces                                                ║   ║   │
-│ID:║   ║                                                                                  ║   ║   │
-│Ctx║   ║Dashboard                                                                         ║   ║   │
-│/tm║   ║  S-Tab/[       Previous tab (S-Tab is Shift+Tab)                                 ║   ║   │
-│   ║   ║  Tab/]         Next tab                                                          ║   ║   │
-╰───║   ║  1-9           Jump to the tab with this number                                  ║   ║───╯
-╭ Ne║   ║  Enter/Space   Open the conversation, or start a session on the + tile           ║   ║
+│ID:║   ║  e             Show the errors since the dashboard started, in full              ║   ║   ┃
+│Ctx║   ║  ?             Show this help                                                    ║   ║   ┃
+│/tm║   ║  Esc/Enter/q   Back to the dashboard                                             ║   ║   ┃
+│   ║   ║                                                                                  ║   ║   ┃
+╰───║   ║Message composer                                                                  ║   ║━━━┛
+╭ Ag║   ║  Enter         Send the message (after a \ at the end: insert a newline)         ║   ║───╮
+│● i║   ║  Ctrl+J/Shift+Enter/Alt+Enter                                                    ║   ║   │
+│Aud║   ║                Insert a newline                                                  ║   ║   │
+│   ║   ║  Esc           Discard the message                                               ║   ║   │
+│ID:║   ║  Tab           Insert four spaces                                                ║   ║   │
+│Ctx║   ║                                                                                  ║   ║   │
+│/tm║   ║Dashboard                                                                         ║   ║   │
+│   ║   ║  S-Tab/[       Previous tab (S-Tab is Shift+Tab)                                 ║   ║   │
+╰───║   ║  Tab/]         Next tab                                                          ║   ║───╯
+╭ Ne║   ║  1-9           Jump to the tab with this number                                  ║   ║
+│   ║   ║  Enter/Space   Open the conversation, or start a session on the + tile           ║   ║
 │   ║   ║  m/i           Write a message to the session                                    ║   ║
 │   ║   ║  s             Switch to the session's terminal, or resume a closed session      ║   ║
 │   ║   ║  n/+           Start a new session                                               ║   ║
 │   ║   ║  /             Search by title, folder, id, peer name or agent                   ║   ║
 │   ║   ║  Esc           Clear the search                                                  ║   ║
 │   ║   ║  hjkl/←↓↑→     Move between tiles                                                ║   ║
-│   ║   ║  Home          Go to the first tile                                              ║   ║
-╰───║   ║  End           Go to the last tile                                               ║   ║
+╰───║   ║  Home          Go to the first tile                                              ║   ║
+    ║   ║  End           Go to the last tile                                               ║   ║
     ║   ║  PgUp/PgDn     Move one screen up or down                                        ║   ║
-    ║   ║  x             Hide the session until the dashboard ends (asks first)            ║   ║
-    ║ i/║  f             Show only one status: next in the list                            ║   ║
-    ╚═══║  o             Sort by status, or keep every session in its place                ║═══╝
+    ║ i/║  x             Hide the session until the dashboard ends (asks first)            ║   ║
+    ╚═══║  f             Show only one status: next in the list                            ║═══╝
         ║ jk/↓↑: Scroll • ud/PgUp/PgDn: Page • ?/Esc/q: Close                              ║
  Enter: ╚══════════════════════════════════════════════════════════════════════════════════╝ Help

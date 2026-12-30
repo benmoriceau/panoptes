@@ -177,6 +177,8 @@ pub enum Placement {
     Both,
     /// The line that shows the active search.
     SearchBar,
+    /// After an error, in the footer or in the detail view.
+    Message,
 }
 
 impl Placement {
@@ -531,6 +533,8 @@ pub enum DashboardCommand {
     Search,
     /// Show all sessions again.
     ClearSearch,
+    /// Show the errors of this run.
+    Errors,
     /// Open the help overlay.
     Help,
 }
@@ -607,6 +611,9 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('D')], C::DeleteTabGroup)
             .hint("Del grp")
             .placement(Placement::TabBar),
+        Binding::new(&[K::ch('e')], C::Errors)
+            .hint("Errors")
+            .placement(Placement::Message),
         // Not `Esc`: it closes dialogs, and one press too many would end the dashboard.
         Binding::new(&[K::ch('q')], C::Quit).hint("Quit").pinned(),
         Binding::new(&[K::ch('?')], C::Help).hint("Help").pinned(),
@@ -638,6 +645,8 @@ pub enum DetailCommand {
     RestartSession,
     /// Select a model for the session.
     SelectModel,
+    /// Show the errors of this run.
+    Errors,
     /// Open the help overlay.
     Help,
     /// Close the detail view.
@@ -674,6 +683,9 @@ pub static DETAIL: &[Binding<DetailCommand>] = {
         Binding::new(&[K::ch('t')], C::ToggleTools).toggle_hint("Tools(on)", "Tools(off)"),
         Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
         Binding::new(&[K::ch('M')], C::SelectModel).hint("Model"),
+        Binding::new(&[K::ch('e')], C::Errors)
+            .hint("Errors")
+            .placement(Placement::Message),
         Binding::new(&[K::ch('?')], C::Help).hint("Help").pinned(),
         Binding::new(
             &[K::key(KeyCode::Esc), K::key(KeyCode::Enter), K::ch('q')],
@@ -736,7 +748,8 @@ pub static COMPOSER: &[Binding<ComposerCommand>] = {
             C::Submit,
         )
         .hint("Send")
-        .tone(HintTone::Primary),
+        .tone(HintTone::Primary)
+        .pinned(),
         Binding::new(
             &[
                 K::ctrl('j'),
@@ -748,7 +761,9 @@ pub static COMPOSER: &[Binding<ComposerCommand>] = {
         .hint("Newline (or \\+Enter)")
         .show_keys(1),
         Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)).hint("Clear"),
-        Binding::new(&[K::edit(KeyCode::Esc)], C::Cancel).hint("Cancel"),
+        Binding::new(&[K::edit(KeyCode::Esc)], C::Cancel)
+            .hint("Cancel")
+            .pinned(),
         Binding::new(&[K::edit(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
         Binding::new(&[K::edit(KeyCode::Delete)], C::Edit(E::DeleteForward)),
         Binding::new(&[K::edit(KeyCode::Left)], C::Edit(E::Left)),

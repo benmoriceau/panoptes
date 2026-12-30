@@ -1,8 +1,8 @@
 //! Bottom bar: optional remaining-quota rows (horizontal bars for session & weekly windows per
 //! available provider, how old they are when they are stale, plus the last refresh time) above
-//! key hints and the current notice (or the first error / startup warning).
+//! the key hints and the current notice (or the first error / startup warning).
 
-use super::key_hints::KeyHints;
+use super::hint_area::{HintArea, Message};
 use crate::format::ClockZone;
 use crate::text::{display_width, truncate_end};
 use crate::tui::keymap::HintEntry;
@@ -17,10 +17,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 use std::time::Duration;
 
-/// Maximum width of a notice in the footer.
-const NOTICE_WIDTH: usize = 48;
-/// Maximum width of an error or warning in the footer.
-const ERROR_WIDTH: usize = 45;
 const SEP: &str = "  │  ";
 const QUOTA_PREFIX: &str = " Quota │ ";
 const QUOTA_CONT_PREFIX: &str = "       │ ";
@@ -45,13 +41,9 @@ pub struct Footer<'a> {
     pub quotas_updated_at_ms: Option<u64>,
     /// Time zone of the quota refresh timestamp.
     pub clock: ClockZone,
-    /// Current notice (an expired notice hides errors until it is cleared).
-    pub notice: Option<&'a Notice>,
-    /// Provider errors of the latest poll.
-    pub errors: &'a [String],
-    /// Warnings collected at startup.
-    pub startup_warnings: &'a [String],
-    /// Current time, for notice expiry and the age of the quotas.
+    /// What [`footer_message`] returns.
+    pub message: Option<Message<'a>>,
+    /// Current time, for the age of the quotas.
     pub now_ms: u64,
     /// Colours.
     pub theme: &'a Theme,
@@ -81,37 +73,28 @@ pub fn quota_row_count(
     .min(MAX_QUOTA_LINES)
 }
 
-impl Footer<'_> {
-    fn message(&self) -> Option<Span<'static>> {
-        let t = self.theme;
-        match self.notice {
-            Some(notice) => notice.is_active(self.now_ms).then(|| {
-                Span::styled(
-                    truncate_end(&notice.text, NOTICE_WIDTH),
-                    t.fg(t.notice_color(notice.is_error())),
-                )
+/// The notice, or else the first error of the latest poll, or else the first startup warning.
+/// An expired notice hides the errors until it is cleared. `more` names the key that lists the
+/// errors.
+pub fn footer_message<'a>(
+    notice: Option<&'a Notice>,
+    errors: &'a [String],
+    startup_warnings: &'a [String],
+    more: &'a [HintEntry],
+    now_ms: u64,
+    theme: &Theme,
+) -> Option<Message<'a>> {
+    match notice {
+        Some(notice) => Message::of_notice(notice, more, now_ms, theme),
+        None => errors
+            .first()
+            .or_else(|| startup_warnings.first())
+            .map(|error| Message {
+                text: error,
+                style: theme.fg(theme.error),
+                more,
+                lasting: true,
             }),
-            None => self
-                .errors
-                .first()
-                .or_else(|| self.startup_warnings.first())
-                .map(|err| Span::styled(truncate_end(err, ERROR_WIDTH), t.fg(t.error))),
-        }
-    }
-
-    fn hints_line(&self, width: usize) -> Line<'static> {
-        let message = self.message();
-        let reserved = message
-            .as_ref()
-            .map_or(0, |m| display_width(SEP) + display_width(&m.content));
-        let mut spans = KeyHints::inline(self.hints, self.theme)
-            .prefix(" ")
-            .spans(width.saturating_sub(reserved));
-        if let Some(message) = message {
-            spans.push(Span::raw(SEP));
-            spans.push(message);
-        }
-        Line::from(spans)
     }
 }
 
@@ -355,8 +338,14 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
 impl Widget for Footer<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = usize::from(area.width);
+        let hint_area = HintArea {
+            hints: self.hints,
+            message: self.message,
+            theme: self.theme,
+        };
+        let hint_lines = hint_area.lines(width, usize::from(area.height));
         let max_quota_rows = usize::from(area.height)
-            .saturating_sub(1)
+            .saturating_sub(hint_lines.len())
             .min(MAX_QUOTA_LINES);
         let mut lines = if max_quota_rows > 0 && !self.quotas.is_empty() {
             let mut rows = build_quota_lines(
@@ -372,7 +361,7 @@ impl Widget for Footer<'_> {
         } else {
             Vec::new()
         };
-        lines.push(self.hints_line(width));
+        lines.extend(hint_lines);
         Paragraph::new(lines)
             .style(self.theme.dim())
             .render(area, buf);
@@ -411,9 +400,7 @@ mod tests {
             quotas,
             quotas_updated_at_ms,
             clock: ClockZone::Utc,
-            notice,
-            errors,
-            startup_warnings: warnings,
+            message: footer_message(notice, errors, warnings, &[], FIXED_NOW_MS, &theme),
             now_ms: FIXED_NOW_MS,
             theme: &theme,
         };

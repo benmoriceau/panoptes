@@ -14,9 +14,11 @@ mod tests;
 mod update;
 
 use super::action::{AppEvent, Effect};
+use super::keymap::{DASHBOARD, DETAIL, HintEntry, Placement, hints};
 use super::state::{
-    ActiveTab, AppInfo, GridView, LoadTicket, Modal, Notice, PendingAttachments, SearchQuery,
-    Selection, TabSummary, ViewOptions, endpoint_of, tab_index, tab_summaries, visible_sessions,
+    ActiveTab, AppInfo, ErrorLog, GridView, LoadTicket, Modal, NOTICE_FAILURE_MS, Notice,
+    PendingAttachments, SearchQuery, Selection, TabSummary, ViewOptions, endpoint_of, tab_index,
+    tab_summaries, visible_sessions,
 };
 use super::theme::SPINNER_FRAMES;
 use crate::group_summaries::GroupSummaryStore;
@@ -48,6 +50,8 @@ pub struct App {
     pub modal: Modal,
     /// Current transient notice.
     pub notice: Option<Notice>,
+    /// The errors of this run.
+    pub error_log: ErrorLog,
     /// Animation frame counter.
     pub spinner_idx: usize,
     /// Header and footer information fixed at startup.
@@ -108,6 +112,7 @@ impl App {
             grid: GridView::default(),
             modal: Modal::None,
             notice: None,
+            error_log: ErrorLog::default(),
             spinner_idx: 0,
             info,
             now_ms: 0,
@@ -337,9 +342,32 @@ impl App {
         self.notice = Some(Notice::info(text, self.now_ms, ttl_ms));
     }
 
-    /// Shows an error notice for `ttl_ms`.
+    /// Says for `ttl_ms` why a key does nothing here.
     fn warn(&mut self, text: impl Into<String>, ttl_ms: u64) {
         self.notice = Some(Notice::error(text, self.now_ms, ttl_ms));
+    }
+
+    /// Reports that something failed, and keeps the error for later.
+    fn fail(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.error_log.push(text.clone(), self.now_ms);
+        self.notice = Some(Notice::error(text, self.now_ms, NOTICE_FAILURE_MS));
+    }
+
+    /// The hint of the key that lists the errors, to show after an error. Empty when none are
+    /// listed, or when the open view does not have the key.
+    pub fn error_hints(&self) -> Vec<HintEntry> {
+        let listed = !(self.state.errors.is_empty()
+            && self.error_log.is_empty()
+            && self.info.startup_warnings.is_empty());
+        match &self.modal {
+            _ if !listed => Vec::new(),
+            Modal::None => hints(DASHBOARD, Placement::Message, |_| false),
+            Modal::Detail(detail) if detail.composer.is_none() => {
+                hints(DETAIL, Placement::Message, |_| false)
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Allocates the ticket of a conversation load.

@@ -5,4 +5,4 @@ pub mod conversation;
 pub mod header;
 pub mod modal;
 
-pub use modal::DetailModal;
+pub use modal::{DetailModal, detail_hints};

@@ -20,6 +20,7 @@ impl DetailState {
             DetailCommand::SwitchTo => return Some(Action::SwitchTo(self.target.clone())),
             DetailCommand::RestartSession => return Some(Action::OpenRestartSession),
             DetailCommand::SelectModel => return Some(Action::OpenSelectModel),
+            DetailCommand::Errors => return Some(Action::OpenErrors),
             DetailCommand::Help => return Some(Action::OpenHelp),
             DetailCommand::ScrollUp => self.scroll_up(1),
             DetailCommand::ScrollDown => self.scroll_down(1),
@@ -76,6 +77,7 @@ mod tests {
     #[case::enter(KeyCode::Enter, Action::CloseModal)]
     #[case::q(KeyCode::Char('q'), Action::CloseModal)]
     #[case::t(KeyCode::Char('t'), Action::ToggleTools)]
+    #[case::e(KeyCode::Char('e'), Action::OpenErrors)]
     #[case::question_mark(KeyCode::Char('?'), Action::OpenHelp)]
     #[case::m(KeyCode::Char('m'), Action::OpenComposer)]
     #[case::i(KeyCode::Char('i'), Action::OpenComposer)]

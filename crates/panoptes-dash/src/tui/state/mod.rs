@@ -4,6 +4,7 @@
 //! cached wraps).
 
 mod detail;
+mod error_log;
 mod filter;
 mod help;
 mod modal;
@@ -15,14 +16,15 @@ mod tabs;
 mod text_area;
 
 pub use detail::{ComposerState, DetailState, LoadAnswer, LoadTicket};
+pub use error_log::ErrorLog;
 pub use filter::{SortMode, StatusFilter};
-pub use help::HelpState;
+pub use help::{HelpPage, HelpState};
 pub use modal::{
     AssignTabGroupState, AssignTarget, ConfirmDeleteTabGroupState, ConfirmHideState, Modal,
     ModelApplyMode, NewSessionField, NewSessionState, NewTabGroupField, NewTabGroupState,
     RestartField, RestartSessionState, SelectModelField, SelectModelState,
 };
-pub use notice::{NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, Notice};
+pub use notice::{NOTICE_FAILURE_MS, NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, Notice};
 #[cfg(test)]
 pub use pending::PENDING_ATTACHMENT_TTL_MS;
 pub use pending::{PendingAttachment, PendingAttachments};

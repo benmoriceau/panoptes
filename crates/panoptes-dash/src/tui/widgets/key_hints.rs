@@ -85,6 +85,25 @@ impl<'a> KeyHints<'a> {
         display_width(self.separator) + display_width(&keys) + display_width(&label)
     }
 
+    /// Columns of all entries, the prefix included (0 without entries).
+    pub fn full_width(&self) -> usize {
+        self.width_of(self.entries.iter())
+    }
+
+    /// Columns of the pinned entries, the prefix included (0 without any).
+    pub fn pinned_width(&self) -> usize {
+        self.width_of(self.entries.iter().filter(|entry| entry.pinned))
+    }
+
+    fn width_of<'e>(&self, entries: impl Iterator<Item = &'e HintEntry>) -> usize {
+        entries
+            .map(|entry| self.width_after_another(entry))
+            .reduce(|sum, width| sum + width)
+            .map_or(0, |sum| {
+                display_width(self.prefix) + sum - display_width(self.separator)
+            })
+    }
+
     /// The hints that fit into `max_width` columns, as spans (empty when none fits).
     pub fn spans(&self, max_width: usize) -> Vec<Span<'static>> {
         let mut spans = vec![Span::raw(self.prefix.to_string())];

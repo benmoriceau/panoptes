@@ -15,8 +15,13 @@ pub mod scene;
 pub mod scroll;
 
 use super::app::App;
-use super::state::{Modal, find_session};
-use super::widgets::footer::quota_row_count;
+use super::help::{error_lines, lines, sections};
+use super::keymap::{DASHBOARD, Placement, hints};
+use super::state::{HelpPage, Modal, find_session};
+use super::theme::Theme;
+use super::widgets::detail::detail_hints;
+use super::widgets::footer::{footer_message, quota_row_count};
+use super::widgets::hint_area::{HintArea, Message};
 use super::widgets::summary_bar::resolved_summary_lines;
 use crate::format::ClockZone;
 use crate::group_summaries::MAX_SUMMARY_LINES;
@@ -25,6 +30,9 @@ use help::HelpFrame;
 use panoptes_dash_protocol::SessionSnapshot;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use scene::{DashboardScene, build_scene, grid_columns};
+
+/// Smallest terminal that still has room for a long message above the key hints.
+const MIN_HEIGHT_FOR_MESSAGE: u16 = 16;
 
 /// The six horizontal regions of the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,16 +52,27 @@ pub struct ScreenAreas {
 }
 
 impl ScreenAreas {
-    /// Splits the terminal area, sizing the summary bar to fit `summary_lines` bullet lines
-    /// giving the search a line when `searching`, and giving the footer extra rows for remaining
-    /// quotas when available.
-    pub fn split(area: Rect, summary_lines: usize, searching: bool, quota_lines: usize) -> Self {
-        let extra_footer = if area.height < 6 {
+    /// Splits the terminal area, sizing the summary bar to fit `summary_lines` bullet lines,
+    /// giving the search a line when `searching`, and giving the footer `hint_rows` for the key
+    /// hints and the current message, and extra rows for remaining quotas when available.
+    pub fn split(
+        area: Rect,
+        summary_lines: usize,
+        searching: bool,
+        quota_lines: usize,
+        hint_rows: u16,
+    ) -> Self {
+        let quota_rows = if area.height < 6 {
             0
         } else {
             u16::try_from(quota_lines).unwrap_or(0)
         };
-        let footer_height = 1u16.saturating_add(extra_footer);
+        let hint_rows = if area.height < MIN_HEIGHT_FOR_MESSAGE {
+            1
+        } else {
+            hint_rows
+        };
+        let footer_height = hint_rows.saturating_add(quota_rows);
         let summary_height = if area.height < 10 {
             0
         } else {
@@ -93,6 +112,26 @@ fn active_summary_lines(app: &App) -> usize {
         &app.state.sessions,
     )
     .map_or(1, |lines| lines.len().max(1))
+}
+
+/// Rows the footer needs for its key hints and the current message.
+fn footer_hint_rows(app: &App, width: u16) -> u16 {
+    let theme = Theme::default();
+    let entries = hints(DASHBOARD, Placement::Footer, |_| false);
+    let more = app.error_hints();
+    HintArea {
+        hints: &entries,
+        message: footer_message(
+            app.notice.as_ref(),
+            &app.state.errors,
+            &app.info.startup_warnings,
+            &more,
+            app.now_ms,
+            &theme,
+        ),
+        theme: &theme,
+    }
+    .height(width)
 }
 
 /// The detail view of one frame.
@@ -138,6 +177,7 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
         active_summary_lines(app),
         app.shows_search(),
         quota_lines,
+        footer_hint_rows(app, area.width),
     );
     let visible = app.visible_sessions();
     let has_new_session = app.has_new_session_tile();
@@ -173,7 +213,20 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
 
     let detail = update_detail(app, area);
     let help = match &mut app.modal {
-        Modal::Help(help) => Some(help::update(help, area)),
+        Modal::Help(help) => {
+            let page = help.page;
+            let from_detail = help.behind.detail().is_some();
+            Some(help::update(help, area, |width| match page {
+                HelpPage::Keys => lines(&sections(from_detail), width),
+                HelpPage::Errors => error_lines(
+                    &app.state.errors,
+                    &app.error_log,
+                    &app.info.startup_warnings,
+                    app.now_ms,
+                    width,
+                ),
+            }))
+        }
         _ => None,
     };
     FrameLayout {
@@ -190,11 +243,32 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
 /// Lays out the detail modal and clamps its scroll position.
 fn update_detail(app: &mut App, area: Rect) -> Option<DetailFrame> {
     let show_tools = app.view.show_tools;
+    let more = app.error_hints();
     let detail = app.modal.detail_mut()?;
     let session = find_session(&app.state, &detail.target)
         .unwrap_or(&detail.last_seen)
         .clone();
-    let layout = DetailLayout::compute(area, &session, &app.state, detail.composer.as_mut());
+    let composing = detail.composer.is_some();
+    let hint_rows = |width| {
+        let theme = Theme::default();
+        let entries = detail_hints(composing, |_| false);
+        HintArea {
+            hints: &entries,
+            message: app
+                .notice
+                .as_ref()
+                .and_then(|n| Message::of_notice(n, &more, app.now_ms, &theme)),
+            theme: &theme,
+        }
+        .height(width)
+    };
+    let layout = DetailLayout::compute(
+        area,
+        &session,
+        &app.state,
+        detail.composer.as_mut(),
+        hint_rows,
+    );
     if let Some(body) = layout.body() {
         let rows = detail.transcript.line_count(
             &session,

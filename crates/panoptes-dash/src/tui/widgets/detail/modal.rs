@@ -5,26 +5,29 @@ use super::conversation::{ConversationView, Transcript};
 use super::header::{DetailHeader, ScrollPosition};
 use crate::format::ClockZone;
 use crate::tab_groups::TabGroupStore;
-use crate::text::truncate_end;
-use crate::tui::keymap::{COMPOSER, DETAIL, DetailCommand, Placement, hints};
+use crate::tui::keymap::{COMPOSER, DETAIL, DetailCommand, HintEntry, Placement, hints};
 use crate::tui::layout::DetailFrame;
 use crate::tui::peers::peer_labels;
 use crate::tui::state::{DetailState, Notice, resumes_on_switch};
 use crate::tui::theme::Theme;
-use crate::tui::widgets::key_hints::KeyHints;
+use crate::tui::widgets::hint_area::{HintArea, Message};
 use crate::tui::widgets::popup::Popup;
 use crate::tui::widgets::session_tile::tab_group_badge;
 use panoptes_dash_protocol::DashboardState;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Widget};
+use ratatui::widgets::Widget;
 use std::collections::HashMap;
 
-/// Columns kept free for hints next to a notice.
-const NOTICE_RESERVED: usize = 18;
-/// Narrowest notice.
-const MIN_NOTICE_WIDTH: usize = 16;
+/// Key hints of the detail view, or of its composer when it is open. `toggle_on` reports the
+/// state of the toggles.
+pub fn detail_hints(composing: bool, toggle_on: impl Fn(DetailCommand) -> bool) -> Vec<HintEntry> {
+    if composing {
+        hints(COMPOSER, Placement::Footer, |_| false)
+    } else {
+        hints(DETAIL, Placement::Footer, toggle_on)
+    }
+}
 
 /// The detail modal, drawn over the dashboard.
 #[derive(Debug, Clone, Copy)]
@@ -41,6 +44,8 @@ pub struct DetailModal<'a> {
     pub show_tools: bool,
     /// Current notice.
     pub notice: Option<&'a Notice>,
+    /// The key that lists the errors, to show after an error.
+    pub error_hints: &'a [HintEntry],
     /// Current time, for notice expiry.
     pub now_ms: u64,
     /// Spinner animation frame.
@@ -49,44 +54,6 @@ pub struct DetailModal<'a> {
     pub clock: ClockZone,
     /// Colours.
     pub theme: &'a Theme,
-}
-
-impl DetailModal<'_> {
-    fn hint_line(&self, width: usize) -> Line<'static> {
-        let t = self.theme;
-        if self.detail.composer.is_some() {
-            let entries = hints(COMPOSER, Placement::Footer, |_| false);
-            return Line::from(KeyHints::inline(&entries, t).prefix(" ").spans(width));
-        }
-        let mut spans = Vec::new();
-        let mut used = 0;
-        if let Some(notice) = self.notice.filter(|n| n.is_active(self.now_ms)) {
-            let text = truncate_end(
-                &notice.text,
-                width.saturating_sub(NOTICE_RESERVED).max(MIN_NOTICE_WIDTH),
-            );
-            used = 1 + crate::text::display_width(&text) + 5;
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(
-                text,
-                t.bold(t.notice_color(notice.is_error())),
-            ));
-            spans.push(Span::raw("  │  "));
-        }
-        let show_tools = self.show_tools;
-        let resumes = resumes_on_switch(self.state, &self.frame.session);
-        let entries = hints(DETAIL, Placement::Footer, |c| match c {
-            DetailCommand::ToggleTools => show_tools,
-            DetailCommand::SwitchTo => resumes,
-            _ => false,
-        });
-        spans.extend(
-            KeyHints::inline(&entries, t)
-                .prefix(" ")
-                .spans(width.saturating_sub(used)),
-        );
-        Line::from(spans)
-    }
 }
 
 impl Widget for DetailModal<'_> {
@@ -153,8 +120,19 @@ impl Widget for DetailModal<'_> {
             .render(area, buf);
         }
 
-        Paragraph::new(self.hint_line(usize::from(sections.hints.width)))
-            .style(t.dim())
-            .render(sections.hints, buf);
+        let resumes = resumes_on_switch(self.state, session);
+        let entries = detail_hints(self.detail.composer.is_some(), |c| match c {
+            DetailCommand::ToggleTools => self.show_tools,
+            DetailCommand::SwitchTo => resumes,
+            _ => false,
+        });
+        HintArea {
+            hints: &entries,
+            message: self
+                .notice
+                .and_then(|n| Message::of_notice(n, self.error_hints, self.now_ms, t)),
+            theme: t,
+        }
+        .render(sections.hints, buf);
     }
 }

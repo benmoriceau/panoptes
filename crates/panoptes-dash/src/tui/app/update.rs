@@ -10,10 +10,10 @@ use crate::tui::layout::scene::{build_scene, grid_columns};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
     ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteTabGroupState,
-    ConfirmHideState, DetailState, HelpState, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS,
-    NOTICE_SHORT_MS, NewSessionState, NewTabGroupState, PendingAttachment, RestartSessionState,
-    SearchState, SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab,
-    numbered_tab, resumes_on_switch,
+    ConfirmHideState, DetailState, HelpPage, HelpState, Modal, ModelApplyMode, NOTICE_LONG_MS,
+    NOTICE_MS, NOTICE_SHORT_MS, NewSessionState, NewTabGroupState, PendingAttachment,
+    RestartSessionState, SearchState, SelectModelState, StatusFilter, endpoint_of, find_session,
+    neighbour_tab, numbered_tab, resumes_on_switch,
 };
 use panoptes_dash_core::error::SendError;
 use panoptes_dash_core::provider_support::process::validate_model_name;
@@ -96,10 +96,8 @@ impl App {
                 self.modal = Modal::None;
                 self.search("");
             }
-            Action::OpenHelp => {
-                let behind = std::mem::take(&mut self.modal);
-                self.modal = Modal::Help(Box::new(HelpState::over(behind)));
-            }
+            Action::OpenHelp => self.open_help(HelpPage::Keys),
+            Action::OpenErrors => self.open_help(HelpPage::Errors),
             Action::CloseHelp => {
                 if let Modal::Help(help) = &mut self.modal {
                     let behind = std::mem::take(&mut help.behind);
@@ -134,6 +132,12 @@ impl App {
             Action::SubmitSelectModel => return self.submit_select_model(),
         }
         Vec::new()
+    }
+
+    /// Opens a page of the help overlay over the grid or the detail view.
+    fn open_help(&mut self, page: HelpPage) {
+        let behind = std::mem::take(&mut self.modal);
+        self.modal = Modal::Help(Box::new(HelpState::over(behind, page)));
     }
 
     /// Moves the selection to the nearest tile in `dir`; left/right fall back to the
@@ -348,7 +352,7 @@ impl App {
                     detail.composer = Some(ComposerState::default());
                 }
             }
-            Err(err) => self.warn(format!("Cannot send message: {err}"), NOTICE_LONG_MS),
+            Err(err) => self.fail(format!("Cannot send message: {err}")),
         }
     }
 
@@ -399,7 +403,7 @@ impl App {
         match find_session(&self.state, endpoint).cloned() {
             Some(session) => self.switch_effect(session),
             None => {
-                self.warn("Switch failed: session not found", NOTICE_MS);
+                self.fail("Switch failed: session not found");
                 Vec::new()
             }
         }
@@ -419,13 +423,10 @@ impl App {
             }];
         }
         if session.status == SessionStatus::Close {
-            self.warn(
-                format!(
-                    "Switch failed: {label} is closed and {} cannot resume sessions",
-                    session.agent_display_name
-                ),
-                NOTICE_MS,
-            );
+            self.fail(format!(
+                "Switch failed: {label} is closed and {} cannot resume sessions",
+                session.agent_display_name
+            ));
             return Vec::new();
         }
         self.inform(format!("Switching to {label}…"), NOTICE_MS);
@@ -549,10 +550,9 @@ impl App {
                 co_locate_with: None,
             });
             if let Some(err) = assign_error {
-                self.warn(
-                    format!("Assign failed: {err}; starting {display_name} control plane…"),
-                    NOTICE_LONG_MS,
-                );
+                self.fail(format!(
+                    "Assign failed: {err}; starting {display_name} control plane…"
+                ));
             } else if let Some(peer_label) = assigned_label {
                 self.inform(
                     format!(
@@ -567,7 +567,7 @@ impl App {
                 );
             }
         } else if let Some(err) = assign_error {
-            self.warn(format!("Assign failed: {err}"), NOTICE_MS);
+            self.fail(format!("Assign failed: {err}"));
         } else if let Some(peer_label) = assigned_label {
             self.inform(
                 format!("Created group '{created}' and assigned {peer_label}"),
@@ -597,11 +597,11 @@ impl App {
             }
             (Ok(()), None) => self.inform(format!("Removed {label} from group"), NOTICE_MS),
             (Err(err), Some(_)) => {
-                self.warn(format!("Assign failed: {err}"), NOTICE_MS);
+                self.fail(format!("Assign failed: {err}"));
                 return Vec::new();
             }
             (Err(err), None) => {
-                self.warn(format!("Unassign failed: {err}"), NOTICE_MS);
+                self.fail(format!("Unassign failed: {err}"));
                 return Vec::new();
             }
         }
@@ -687,7 +687,7 @@ impl App {
                 effects
             }
             Err(err) => {
-                self.warn(format!("Delete group failed: {err}"), NOTICE_MS);
+                self.fail(format!("Delete group failed: {err}"));
                 Vec::new()
             }
         }

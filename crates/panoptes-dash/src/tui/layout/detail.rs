@@ -11,6 +11,9 @@ use std::collections::HashMap;
 /// Smallest inner size that still shows the modal's content.
 const MIN_INNER: (u16, u16) = (12, 6);
 
+/// Smallest inner height that still has room for a long notice above the key hints.
+const MIN_HEIGHT_FOR_MESSAGE: u16 = 14;
+
 /// Areas inside the detail modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetailSections {
@@ -34,12 +37,14 @@ pub struct DetailLayout {
 }
 
 impl DetailLayout {
-    /// Lays the modal out over the full terminal `area`.
+    /// Lays the modal out over the full terminal `area`. `hint_rows` gives the rows that the key
+    /// hints and the notice need at a width.
     pub fn compute(
         area: Rect,
         session: &SessionSnapshot,
         state: &DashboardState,
         composer: Option<&mut ComposerState>,
+        hint_rows: impl FnOnce(u16) -> u16,
     ) -> Self {
         let popup = centered_percent(92, 90, area);
         let inner = inner_of(popup);
@@ -53,7 +58,12 @@ impl DetailLayout {
         let has_peers =
             !peer_labels(session, &state.sessions, &state.links, &HashMap::new()).is_empty();
         let header_h = 3 + u16::from(session.usage.is_some()) + u16::from(has_peers);
-        let composer_h = composer.map(|c| composer_height(c, inner, header_h));
+        let hints_h = if inner.height < MIN_HEIGHT_FOR_MESSAGE {
+            1
+        } else {
+            hint_rows(inner.width)
+        };
+        let composer_h = composer.map(|c| composer_height(c, inner, header_h + hints_h));
 
         let sections = match composer_h {
             Some(box_h) => {
@@ -63,7 +73,7 @@ impl DetailLayout {
                         Constraint::Length(header_h),
                         Constraint::Min(1),
                         Constraint::Length(box_h),
-                        Constraint::Length(1),
+                        Constraint::Length(hints_h),
                     ],
                 );
                 DetailSections {
@@ -79,7 +89,7 @@ impl DetailLayout {
                     &[
                         Constraint::Length(header_h),
                         Constraint::Min(1),
-                        Constraint::Length(1),
+                        Constraint::Length(hints_h),
                     ],
                 );
                 DetailSections {
@@ -122,11 +132,11 @@ fn split(area: Rect, constraints: &[Constraint]) -> Vec<Rect> {
 
 /// Composer box height: 2–5 text rows plus borders, leaving room for the transcript. Wraps
 /// the composer text for the box (the wrap is cached for the widget).
-fn composer_height(composer: &mut ComposerState, inner: Rect, header_h: u16) -> u16 {
+fn composer_height(composer: &mut ComposerState, inner: Rect, other_h: u16) -> u16 {
     let width = composer_text_width(inner.width);
     let rows = composer.wrap(width).rows.len();
     let desired = u16::try_from(rows.clamp(2, 5)).unwrap_or(5) + 2;
-    let max_h = inner.height.saturating_sub(header_h + 4).max(3);
+    let max_h = inner.height.saturating_sub(other_h + 3).max(3);
     desired.min(max_h)
 }
 
@@ -138,8 +148,13 @@ mod tests {
     #[test]
     fn sections_stack_header_body_hints() {
         let state = sample_dashboard();
-        let layout =
-            DetailLayout::compute(Rect::new(0, 0, 120, 36), &state.sessions[0], &state, None);
+        let layout = DetailLayout::compute(
+            Rect::new(0, 0, 120, 36),
+            &state.sessions[0],
+            &state,
+            None,
+            |_| 1,
+        );
         let s = layout.sections.unwrap();
         assert_eq!(s.header.height, 4);
         assert_eq!(s.hints.height, 1);
@@ -156,6 +171,7 @@ mod tests {
             &state.sessions[1],
             &state,
             Some(&mut composer),
+            |_| 1,
         );
         let composer_box = layout.sections.unwrap().composer.unwrap();
         assert_eq!(composer_box.height, 4);
@@ -170,8 +186,13 @@ mod tests {
     #[test]
     fn tiny_terminal_has_no_sections() {
         let state = sample_dashboard();
-        let layout =
-            DetailLayout::compute(Rect::new(0, 0, 12, 6), &state.sessions[0], &state, None);
+        let layout = DetailLayout::compute(
+            Rect::new(0, 0, 12, 6),
+            &state.sessions[0],
+            &state,
+            None,
+            |_| 1,
+        );
         assert!(layout.sections.is_none());
     }
 }

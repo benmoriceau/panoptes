@@ -22,6 +22,12 @@ impl App {
     /// date, and reloads the open conversation (one reload at a time).
     pub(super) fn on_state(&mut self, mut state: DashboardState) -> Vec<Effect> {
         self.session_titles.apply_to_sessions(&mut state.sessions);
+        // A provider error is shown while it lasts; one that was over at once can be read later.
+        for error in &self.state.errors {
+            if !state.errors.contains(error) {
+                self.error_log.push(error.clone(), self.now_ms);
+            }
+        }
         self.state = state;
         self.ensure_valid_active_tab();
         let discovered = self.pending_attachments.apply_discovered(
@@ -71,7 +77,7 @@ impl App {
             Ok(description) => {
                 self.inform(format!("Switched to {label} ({description})"), NOTICE_MS);
             }
-            Err(err) => self.warn(format!("Switch failed: {err}"), NOTICE_MS),
+            Err(err) => self.fail(format!("Switch failed: {err}")),
         }
     }
 
@@ -89,7 +95,7 @@ impl App {
                     .unwrap_or_default();
                 self.inform(format!("Resumed {label}{via}"), NOTICE_LONG_MS);
             }
-            Err(err) => self.warn(format!("Resume failed: {err}"), NOTICE_LONG_MS),
+            Err(err) => self.fail(format!("Resume failed: {err}")),
         }
     }
 
@@ -107,7 +113,7 @@ impl App {
                     .unwrap_or_default();
                 self.inform(format!("Restarted {label}{via}"), NOTICE_LONG_MS);
             }
-            Err(err) => self.warn(format!("Restart failed ({label}): {err}"), NOTICE_LONG_MS),
+            Err(err) => self.fail(format!("Restart failed ({label}): {err}")),
         }
     }
 
@@ -154,17 +160,14 @@ impl App {
                     .unwrap_or_default();
                 self.inform(format!("Switched {label} to {model}{via}"), NOTICE_LONG_MS);
             }
-            Err(err) => self.warn(
-                format!("Model switch failed ({label}): {err}"),
-                NOTICE_LONG_MS,
-            ),
+            Err(err) => self.fail(format!("Model switch failed ({label}): {err}")),
         }
     }
 
     pub(super) fn on_dismiss_done(&mut self, label: &str, result: Result<(), String>) {
         match result {
             Ok(()) => self.inform(format!("{label} is hidden for this run"), NOTICE_MS),
-            Err(err) => self.warn(format!("Could not hide the session: {err}"), NOTICE_MS),
+            Err(err) => self.fail(format!("Could not hide the session: {err}")),
         }
     }
 
@@ -230,7 +233,7 @@ impl App {
                 {
                     detail.composer = Some(ComposerState::with_draft(&draft, Some(err.clone())));
                 }
-                self.warn(format!("Send failed: {err}"), NOTICE_LONG_MS);
+                self.fail(format!("Send failed: {err}"));
                 Vec::new()
             }
         }
@@ -238,7 +241,7 @@ impl App {
 
     pub(super) fn on_tab_groups_saved(&mut self, result: Result<(), String>) {
         if let Err(err) = result {
-            self.warn(format!("Could not save tab groups: {err}"), NOTICE_LONG_MS);
+            self.fail(format!("Could not save tab groups: {err}"));
         }
     }
 
@@ -292,7 +295,7 @@ impl App {
             }
             Err(err) => {
                 self.pending_attachments.take_by_ticket(ticket);
-                self.warn(format!("Start session failed: {err}"), NOTICE_LONG_MS);
+                self.fail(format!("Start session failed: {err}"));
                 Vec::new()
             }
         }
