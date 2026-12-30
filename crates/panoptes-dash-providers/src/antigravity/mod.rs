@@ -13,6 +13,8 @@
 //!   (`panoptes_dash_core::provider_support::jsonl`, `transcript`, `conversation`, `usage`,
 //!   panoptes-protocol `peers`).
 //!
+//! `state` does all the work, keeping what it parsed in `cache`.
+//!
 //! All blocking I/O runs on Tokio's blocking pool (`tokio::task::spawn_blocking`). Message
 //! sending (`send`) is supported strictly for live terminal `agy` CLI sessions after send-time
 //! re-verification of the presence lock, `lsof` owner PID, `ps` command line, and disk status.
@@ -21,6 +23,7 @@
 //! conversation).
 
 mod annotations;
+mod cache;
 mod conversation;
 mod discovery;
 mod peers;

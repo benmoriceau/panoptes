@@ -1,27 +1,25 @@
-//! Synchronous core behind [`super::AntigravityAdapter`]: caching, discovery, snapshot
-//! construction, link building, transcript reading, verified CLI message delivery, and
-//! launching new or resumed CLI sessions.
+//! Synchronous core behind [`super::AntigravityAdapter`]: discovery, snapshot construction,
+//! link building, transcript reading, verified CLI message delivery, and launching new or
+//! resumed CLI sessions.
 
 use super::AGENT_ID;
-use super::annotations::{AnnotationData, parse_annotation_pbtxt};
-use super::conversation::ConversationState;
+use super::cache::{AntigravityCache, CachedDb, CachedLockOwner, refresh_annotation};
 use super::discovery::{
     AppDir, HubDaemonRecord, ProcessKind, discover_app_dirs, inspect_process_kind, is_lock_held,
     is_valid_session_id, list_annotation_files, list_brain_transcripts, list_presence_locks,
     query_lock_owners, read_live_hub_daemons, transcript_path,
 };
-use super::peers::{LinkActivity, build_links};
+use super::peers::build_links;
 use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::verify_send_target;
 use super::snapshot::{CandidateInputs, RankedSnapshot, build_snapshot, deduplicate_snapshots};
 use super::summary_db::{DbStamp, DbSummaryRow, parse_timestamp_ms, read_summary_db};
-use super::transcript::TranscriptMetadata;
 use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
 };
-use panoptes_dash_core::provider_support::jsonl::{IncrementalFile, modified_ms, refresh_cached};
+use panoptes_dash_core::provider_support::jsonl::modified_ms;
 use panoptes_dash_core::provider_support::process::{is_process_alive, validate_model_name};
 use panoptes_dash_core::provider_support::{
     CheckLaunch, Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd,
@@ -72,39 +70,6 @@ impl AntigravityEnv {
     }
 }
 
-#[derive(Default)]
-struct CachedDb {
-    stamp: DbStamp,
-    rows: HashMap<String, DbSummaryRow>,
-}
-
-#[derive(Default)]
-struct CachedAnnotation {
-    len: u64,
-    mtime_ms: u64,
-    data: AnnotationData,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct CachedLockOwner {
-    pid: u32,
-    /// `None` while `ps` has not told what the process is.
-    kind: Option<ProcessKind>,
-}
-
-#[derive(Default)]
-pub(super) struct AntigravityCache {
-    dbs: HashMap<PathBuf, CachedDb>,
-    annotations: HashMap<PathBuf, CachedAnnotation>,
-    lock_owners: HashMap<PathBuf, CachedLockOwner>,
-    /// When a failed lock-owner lookup may run again (ms), per presence lock.
-    probe_retry_at: HashMap<PathBuf, u64>,
-    transcripts: HashMap<PathBuf, IncrementalFile<TranscriptMetadata>>,
-    conversations: HashMap<PathBuf, IncrementalFile<ConversationState>>,
-    session_transcripts: HashMap<String, PathBuf>,
-    link_activities: HashMap<String, LinkActivity>,
-}
-
 /// Shared state behind [`super::AntigravityAdapter`].
 pub(super) struct AntigravityState {
     root_dir: PathBuf,
@@ -141,9 +106,6 @@ impl AntigravityState {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             AdapterError::io(format!("cannot list {}", self.root_dir.display()), err)
         })?;
-        if app_dirs.is_empty() {
-            return Ok(Vec::new());
-        }
         let cutoff_ms = now_ms.saturating_sub(ctx.recent_hours.saturating_mul(MS_PER_HOUR));
 
         let mut raw_dirs = Vec::with_capacity(app_dirs.len());
@@ -177,6 +139,14 @@ impl AntigravityState {
         let live_sessions = compute_live_sessions(&raw_dirs, &lock_owners);
 
         let mut guard = self.lock_cache();
+        guard.forget_gone(
+            &raw_dirs
+                .iter()
+                .flat_map(|scan| scan.annotations.iter().chain(&scan.transcripts))
+                .map(|(_, path)| path.as_path())
+                .collect(),
+        );
+        guard.transcripts.begin_poll();
         let mut candidates: Vec<RankedSnapshot> = Vec::new();
 
         for (app_dir_rank, scan) in raw_dirs.into_iter().enumerate() {
@@ -251,7 +221,7 @@ impl AntigravityState {
                         && db_recent_or_active);
 
                 let tr_meta = if should_read_transcript && tr_path.is_file() {
-                    refresh_cached(&mut guard.transcripts, &tr_path, "Antigravity")
+                    guard.transcripts.refresh(&tr_path, "Antigravity")
                 } else {
                     None
                 };
@@ -317,6 +287,7 @@ impl AntigravityState {
             sessions.push(ranked.snapshot);
         }
         guard.link_activities = link_activities;
+        guard.transcripts.forget_unused();
         Ok(sessions)
     }
 
@@ -468,24 +439,16 @@ impl AntigravityState {
             return Ok(empty());
         };
 
-        let mut guard = self.lock_cache();
-        let file = guard.conversations.entry(path.clone()).or_default();
-        match file.refresh(&path).map(|state| state.messages()) {
-            Ok(messages) => Ok(SessionConversation {
-                messages,
+        match self.lock_cache().conversations.refresh(&path) {
+            Ok(state) => Ok(SessionConversation {
+                messages: state.messages(),
                 ..empty()
             }),
-            Err(err) => {
-                guard.conversations.remove(&path);
-                if err.kind() == io::ErrorKind::NotFound {
-                    Ok(empty())
-                } else {
-                    Err(AdapterError::io(
-                        format!("cannot read {}", path.display()),
-                        err,
-                    ))
-                }
-            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(empty()),
+            Err(err) => Err(AdapterError::io(
+                format!("cannot read {}", path.display()),
+                err,
+            )),
         }
     }
 
@@ -750,31 +713,6 @@ fn compute_live_sessions(
     live
 }
 
-fn refresh_annotation<'a>(
-    cache: &'a mut HashMap<PathBuf, CachedAnnotation>,
-    path: &Path,
-) -> Option<&'a AnnotationData> {
-    let meta = fs::metadata(path).ok()?;
-    let len = meta.len();
-    let mtime_ms = modified_ms(&meta);
-    let stale = cache
-        .get(path)
-        .is_none_or(|entry| entry.len != len || entry.mtime_ms != mtime_ms);
-    if stale {
-        let raw = fs::read_to_string(path).ok()?;
-        let data = parse_annotation_pbtxt(&raw);
-        cache.insert(
-            path.to_path_buf(),
-            CachedAnnotation {
-                len,
-                mtime_ms,
-                data,
-            },
-        );
-    }
-    cache.get(path).map(|entry| &entry.data)
-}
-
 /// Parses `agy models` stdout (`<id>\t<Display Name>` per line), skipping status lines without
 /// a tab separator or with invalid model ids.
 pub(super) fn parse_agy_models_output(stdout: &str) -> Vec<ModelOption> {
@@ -798,3 +736,6 @@ pub(super) fn parse_agy_models_output(stdout: &str) -> Vec<ModelOption> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests;
