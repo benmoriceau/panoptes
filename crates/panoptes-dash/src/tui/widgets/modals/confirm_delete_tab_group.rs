@@ -1,7 +1,7 @@
 //! "Delete Group?" confirmation dialog.
 
 use crate::text::truncate_end;
-use crate::tui::keymap::{CONFIRM_DELETE, Placement, hints};
+use crate::tui::keymap::{CONFIRM, Placement, hints};
 use crate::tui::layout::centered::centered_fixed;
 use crate::tui::state::ConfirmDeleteTabGroupState;
 use crate::tui::theme::Theme;
@@ -34,7 +34,7 @@ impl ConfirmDeleteTabGroupModal<'_> {
             1 => "Tiles:  1 session will move to Ungrouped".to_string(),
             n => format!("Tiles:  {n} sessions will move to Ungrouped"),
         };
-        let entries = hints(CONFIRM_DELETE, Placement::Footer, |_| false);
+        let entries = hints(CONFIRM, Placement::Footer, |_| false);
         vec![
             Line::from(Span::styled(
                 truncate_end("Delete this tab group?", width),

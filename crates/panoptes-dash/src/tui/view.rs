@@ -11,7 +11,7 @@ use super::widgets::empty_state::EmptyState;
 use super::widgets::footer::Footer;
 use super::widgets::header::HeaderBar;
 use super::widgets::modals::{
-    AssignTabGroupModal, ConfirmDeleteModal, ConfirmDeleteTabGroupModal, NewSessionModal,
+    AssignTabGroupModal, ConfirmDeleteTabGroupModal, ConfirmHideModal, NewSessionModal,
     NewTabGroupModal, RestartSessionModal, SelectModelModal,
 };
 use super::widgets::summary_bar::SummaryBar;
@@ -151,7 +151,7 @@ impl Widget for DashboardScreen<'_> {
                     .render(area, buf);
                 }
             }
-            Modal::ConfirmDelete(confirm) => ConfirmDeleteModal {
+            Modal::ConfirmHide(confirm) => ConfirmHideModal {
                 session: &confirm.session,
                 theme,
             }
@@ -198,7 +198,7 @@ mod tests {
     use crate::tab_groups::TabGroupStore;
     use crate::tui::app::App;
     use crate::tui::state::{
-        ActiveTab, AppInfo, ComposerState, ConfirmDeleteState, DetailState, LoadTicket, Modal,
+        ActiveTab, AppInfo, ComposerState, ConfirmHideState, DetailState, LoadTicket, Modal,
         NOTICE_MS, NewTabGroupState, Notice,
     };
     use crate::tui::test_support::{
@@ -246,7 +246,8 @@ mod tests {
                 "s: Switch",
                 "R: Restart",
                 "M: Model",
-                "x: Delete",
+                "x: Hide",
+                "c: Hide closed",
                 "f: Filter",
             ],
         );
@@ -431,9 +432,9 @@ mod tests {
     }
 
     #[test]
-    fn delete_confirmation_at_standard_size() {
+    fn hide_confirmation_at_standard_size() {
         let mut app = app();
-        app.modal = Modal::ConfirmDelete(Box::new(ConfirmDeleteState {
+        app.modal = Modal::ConfirmHide(Box::new(ConfirmHideState {
             session: sample_dashboard().sessions[0].clone(),
         }));
         let rendered = render_screen(&mut app, 120, 32);
@@ -441,8 +442,8 @@ mod tests {
         assert_contains_all(
             &rendered,
             &[
-                "Delete Session?",
-                "Remove this session from the dashboard?",
+                "Hide Session?",
+                "Hide this session from the dashboard?",
                 "Agent Alpha (minesweeper-b0)",
                 "Build minesweeper CLI game",
                 "Non-destructive: files and running processes stay untouched.",
@@ -453,14 +454,14 @@ mod tests {
     }
 
     #[test]
-    fn delete_confirmation_at_compact_size() {
+    fn hide_confirmation_at_compact_size() {
         let mut app = app();
-        app.modal = Modal::ConfirmDelete(Box::new(ConfirmDeleteState {
+        app.modal = Modal::ConfirmHide(Box::new(ConfirmHideState {
             session: sample_dashboard().sessions[0].clone(),
         }));
         let rendered = render_screen(&mut app, 40, 14);
         insta::assert_snapshot!(rendered);
-        assert_contains_all(&rendered, &["Delete Session?", "Confirm", "Cancel"]);
+        assert_contains_all(&rendered, &["Hide Session?", "Confirm", "Cancel"]);
     }
 
     fn empty_app() -> App {

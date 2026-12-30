@@ -26,7 +26,7 @@ pub(super) fn handle_key(key: KeyEvent) -> Option<Action> {
         DashboardCommand::SwitchTo => Action::SwitchToSelected,
         DashboardCommand::RestartSession => Action::OpenRestartSession,
         DashboardCommand::SelectModel => Action::OpenSelectModel,
-        DashboardCommand::Delete => Action::RequestDelete,
+        DashboardCommand::Hide => Action::RequestHide,
         DashboardCommand::ToggleClosed => Action::ToggleClosed,
         DashboardCommand::CycleFilter => Action::CycleFilter,
         DashboardCommand::ToggleSort => Action::ToggleSort,
@@ -62,7 +62,7 @@ mod tests {
     #[case::upper_d(KeyCode::Char('D'), Action::RequestDeleteTabGroup)]
     #[case::plus(KeyCode::Char('+'), Action::OpenNewSession)]
     #[case::s(KeyCode::Char('s'), Action::SwitchToSelected)]
-    #[case::x(KeyCode::Char('x'), Action::RequestDelete)]
+    #[case::x(KeyCode::Char('x'), Action::RequestHide)]
     #[case::a(KeyCode::Char('a'), Action::ToggleAppCreated)]
     #[case::digit(KeyCode::Char('3'), Action::JumpToTab(3))]
     fn keys_map_to_actions(#[case] code: KeyCode, #[case] expected: Action) {

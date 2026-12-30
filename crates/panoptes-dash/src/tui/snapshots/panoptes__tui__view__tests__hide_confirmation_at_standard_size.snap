@@ -12,8 +12,8 @@ expression: rendered
 ┏ ▶ Agent Alpha (minesweeper-b0) ━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Agent Alpha (snake-c9) ──────────────────────────────────╮
 ┃◆ waiting for input · permission prompt                   ┃│⠋ working                                                 │
 ┃Build minesweeper CLI game                                ┃│Snake game CLI tool                                       │
-┃                          ╔ Delete Session? ═══════════════════════════════════════════════╗                          │
-┃ID: b9df1f32-01ad-4527-a43║Remove this session from the dashboard?                         ║01b17da6                  │
+┃                          ╔ Hide Session? ═════════════════════════════════════════════════╗                          │
+┃ID: b9df1f32-01ad-4527-a43║Hide this session from the dashboard?                           ║01b17da6                  │
 ┃Ctx: 175.8k/1M (18%) • Tok║                                                                ║M • $5.46                 │
 ┃/tmp/minesweeper • pid:750║Agent:  Agent Alpha (minesweeper-b0) · waiting for input        ║w                         │
 ┃                          ║Title:  Build minesweeper CLI game                              ║                          │
@@ -33,4 +33,4 @@ expression: rendered
 │                             │                            │
 │                    + Start new session                   │
 │                 Agent Alpha · Agent Beta                 │
- q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Delete • c: Close • f: Filter
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • x: Hide • c: Hide closed • f: Filter

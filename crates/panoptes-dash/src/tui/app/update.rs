@@ -7,8 +7,8 @@ use crate::tui::layout::navigation::{SpatialDir, move_spatial};
 use crate::tui::layout::scene::{build_scene, grid_columns};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
-    ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteState,
-    ConfirmDeleteTabGroupState, DetailState, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS,
+    ActiveTab, AssignTabGroupState, AssignTarget, ComposerState, ConfirmDeleteTabGroupState,
+    ConfirmHideState, DetailState, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS,
     NOTICE_SHORT_MS, NewSessionState, NewTabGroupState, PendingAttachment, RestartSessionState,
     SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab, numbered_tab,
     resumes_on_switch,
@@ -64,12 +64,12 @@ impl App {
             Action::ComposeToSelected => return self.open_detail_on_selection(true),
             Action::SwitchToSelected => return self.switch_to_selection(),
             Action::SwitchTo(endpoint) => return self.switch_to(&endpoint),
-            Action::RequestDelete => {
+            Action::RequestHide => {
                 if let Some(session) = self.selected_session() {
-                    self.modal = Modal::ConfirmDelete(Box::new(ConfirmDeleteState { session }));
+                    self.modal = Modal::ConfirmHide(Box::new(ConfirmHideState { session }));
                 }
             }
-            Action::ConfirmDelete => return self.confirm_delete(),
+            Action::ConfirmHide => return self.confirm_hide(),
             Action::OpenNewTabGroup => self.open_new_tab_group(None),
             Action::OpenNewSession => self.open_new_session(),
             Action::SubmitNewSession => return self.submit_new_session(),
@@ -393,8 +393,8 @@ impl App {
         }]
     }
 
-    fn confirm_delete(&mut self) -> Vec<Effect> {
-        let Modal::ConfirmDelete(confirm) = &self.modal else {
+    fn confirm_hide(&mut self) -> Vec<Effect> {
+        let Modal::ConfirmHide(confirm) = &self.modal else {
             return Vec::new();
         };
         let effect = Effect::DismissSession {

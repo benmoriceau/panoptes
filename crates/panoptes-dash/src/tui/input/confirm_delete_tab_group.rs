@@ -1,14 +1,14 @@
 //! Keys of the delete-tab-group confirmation dialog.
 
 use crate::tui::action::Action;
-use crate::tui::keymap::{CONFIRM_DELETE, ConfirmCommand, resolve};
+use crate::tui::keymap::{CONFIRM, ConfirmCommand, resolve};
 use crate::tui::state::ConfirmDeleteTabGroupState;
 use crossterm::event::KeyEvent;
 
 impl ConfirmDeleteTabGroupState {
     /// Asks the app to delete the tab group, or to close the dialog.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Action> {
-        match resolve(CONFIRM_DELETE, &key)? {
+        match resolve(CONFIRM, &key)? {
             ConfirmCommand::Confirm => Some(Action::ConfirmDeleteTabGroup),
             ConfirmCommand::Cancel => Some(Action::CloseModal),
         }

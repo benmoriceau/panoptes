@@ -407,27 +407,27 @@ fn switch_on_a_closed_session_of_an_unknown_provider_is_refused() {
     assert!(notice_is_error(&app));
 }
 
-// --- delete (dismiss) ---
+// --- hide (dismiss) ---
 
 #[test]
-fn delete_asks_for_confirmation_and_cancel_keeps_the_session() {
+fn hiding_asks_for_confirmation_and_cancel_keeps_the_session() {
     let mut app = app();
     select(&mut app, 2);
     assert!(press(&mut app, key(KeyCode::Char('x'))).is_empty());
     assert!(matches!(
         &app.modal,
-        Modal::ConfirmDelete(confirm) if confirm.session.session_id == IDLE_ID
+        Modal::ConfirmHide(confirm) if confirm.session.session_id == IDLE_ID
     ));
     assert!(press(&mut app, key(KeyCode::Char('n'))).is_empty());
     assert!(matches!(app.modal, Modal::None));
 }
 
 #[test]
-fn confirming_delete_dismisses_the_session_it_was_asked_about() {
+fn confirming_hides_the_session_it_was_asked_about() {
     let mut app = app();
     select(&mut app, 2);
     press(&mut app, key(KeyCode::Char('x')));
-    // The grid changes under the dialog: the dialog's session is still the one removed.
+    // The grid changes under the dialog: the dialog's session is still the one hidden.
     let mut sessions = sample_sessions();
     sessions.reverse();
     handle(&mut app, AppEvent::StateUpdated(state_with(sessions)));
@@ -452,7 +452,7 @@ fn dismiss_result_is_reported() {
             result: Ok(()),
         },
     );
-    assert_eq!(notice_text(&app), "Removed snake-c9 from dashboard");
+    assert_eq!(notice_text(&app), "snake-c9 is hidden for this run");
     handle(
         &mut app,
         AppEvent::DismissDone {
@@ -462,16 +462,16 @@ fn dismiss_result_is_reported() {
     );
     assert_eq!(
         notice_text(&app),
-        "Remove failed: the dashboard engine stopped"
+        "Could not hide the session: the dashboard engine stopped"
     );
     assert!(notice_is_error(&app));
 }
 
 #[test]
-fn delete_without_sessions_opens_nothing() {
+fn hiding_without_sessions_opens_nothing() {
     let mut app = app();
     handle(&mut app, AppEvent::StateUpdated(DashboardState::default()));
-    act(&mut app, Action::RequestDelete);
+    act(&mut app, Action::RequestHide);
     assert!(matches!(app.modal, Modal::None));
 }
 

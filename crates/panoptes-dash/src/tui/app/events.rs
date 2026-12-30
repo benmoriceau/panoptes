@@ -163,8 +163,8 @@ impl App {
 
     pub(super) fn on_dismiss_done(&mut self, label: &str, result: Result<(), String>) {
         match result {
-            Ok(()) => self.inform(format!("Removed {label} from dashboard"), NOTICE_MS),
-            Err(err) => self.warn(format!("Remove failed: {err}"), NOTICE_MS),
+            Ok(()) => self.inform(format!("{label} is hidden for this run"), NOTICE_MS),
+            Err(err) => self.warn(format!("Could not hide the session: {err}"), NOTICE_MS),
         }
     }
 

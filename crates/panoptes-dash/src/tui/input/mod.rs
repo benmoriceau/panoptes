@@ -5,8 +5,8 @@
 
 mod assign_tab_group;
 mod composer;
-mod confirm_delete;
 mod confirm_delete_tab_group;
+mod confirm_hide;
 mod dashboard;
 mod detail;
 mod new_session;
@@ -32,7 +32,7 @@ impl App {
             Modal::NewSession(dialog) => dialog.handle_key(key),
             Modal::NewTabGroup(dialog) => dialog.handle_key(key),
             Modal::AssignTabGroup(picker) => picker.handle_key(key),
-            Modal::ConfirmDelete(confirm) => confirm.handle_key(key),
+            Modal::ConfirmHide(confirm) => confirm.handle_key(key),
             Modal::ConfirmDeleteTabGroup(confirm) => confirm.handle_key(key),
             Modal::RestartSession(dialog) => dialog.handle_key(key),
             Modal::SelectModel(dialog) => dialog.handle_key(key),
@@ -55,7 +55,7 @@ impl App {
             }
             Modal::None
             | Modal::AssignTabGroup(_)
-            | Modal::ConfirmDelete(_)
+            | Modal::ConfirmHide(_)
             | Modal::ConfirmDeleteTabGroup(_) => {}
         }
     }
@@ -65,7 +65,7 @@ impl App {
 mod tests {
     use crate::tui::action::{Action, Effect};
     use crate::tui::app::App;
-    use crate::tui::state::{ConfirmDeleteState, Modal};
+    use crate::tui::state::{ConfirmHideState, Modal};
     use crate::tui::test_support::{WORKING_ID, sample_sessions};
     use crate::tui::test_support::{act, app, ctrl, key, key_with, open_detail, press, select};
     use crossterm::event::{KeyCode, KeyModifiers};
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn ctrl_c_quits_even_with_a_dialog_open() {
         let mut app = app();
-        app.modal = Modal::ConfirmDelete(Box::new(ConfirmDeleteState {
+        app.modal = Modal::ConfirmHide(Box::new(ConfirmHideState {
             session: sample_sessions()[1].clone(),
         }));
         assert_eq!(press(&mut app, ctrl('c')), [Effect::Quit]);
@@ -133,12 +133,12 @@ mod tests {
     fn open_dialog_blocks_grid_navigation() {
         let mut app = app();
         select(&mut app, 1);
-        app.modal = Modal::ConfirmDelete(Box::new(ConfirmDeleteState {
+        app.modal = Modal::ConfirmHide(Box::new(ConfirmHideState {
             session: sample_sessions()[1].clone(),
         }));
         press(&mut app, key(KeyCode::Right));
         assert_eq!(app.selection.index(), 1);
-        assert!(matches!(app.modal, Modal::ConfirmDelete(_)));
+        assert!(matches!(app.modal, Modal::ConfirmHide(_)));
     }
 
     #[test]

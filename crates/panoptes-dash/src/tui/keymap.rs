@@ -488,8 +488,8 @@ pub enum DashboardCommand {
     RestartSession,
     /// Open the select-model dialog (single or all in tab).
     SelectModel,
-    /// Remove the selected session from the dashboard (asks first).
-    Delete,
+    /// Hide the selected session until the dashboard ends (asks first).
+    Hide,
     /// Show or hide closed sessions.
     ToggleClosed,
     /// Cycle the status filter.
@@ -559,8 +559,8 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('s')], C::SwitchTo).toggle_hint("Resume", "Switch"),
         Binding::new(&[K::ch('R')], C::RestartSession).hint("Restart"),
         Binding::new(&[K::ch('M')], C::SelectModel).hint("Model"),
-        Binding::new(&[K::ch('x')], C::Delete).hint("Delete"),
-        Binding::new(&[K::ch('c')], C::ToggleClosed).toggle_hint("Show", "Close"),
+        Binding::new(&[K::ch('x')], C::Hide).hint("Hide"),
+        Binding::new(&[K::ch('c')], C::ToggleClosed).toggle_hint("Show closed", "Hide closed"),
         Binding::new(&[K::ch('f')], C::CycleFilter).hint("Filter"),
         Binding::new(&[K::ch('o')], C::ToggleSort).hint("Sort"),
         Binding::new(&[K::ch('a')], C::ToggleAppCreated).toggle_hint("All", "App-only"),
@@ -712,17 +712,17 @@ pub static COMPOSER: &[Binding<ComposerCommand>] = {
     ]
 };
 
-/// Commands of the delete confirmation dialog.
+/// Commands of the confirmation dialogs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmCommand {
-    /// Remove the session.
+    /// Do what the dialog asks about.
     Confirm,
-    /// Keep the session.
+    /// Leave everything as it is.
     Cancel,
 }
 
-/// Delete confirmation bindings.
-pub static CONFIRM_DELETE: &[Binding<ConfirmCommand>] = {
+/// Bindings of the confirmation dialogs (hiding a session, deleting a tab group).
+pub static CONFIRM: &[Binding<ConfirmCommand>] = {
     use ConfirmCommand as C;
     use KeySpec as K;
     &[
@@ -1090,7 +1090,7 @@ mod tests {
     fn plain_keys_ignore_ctrl_and_alt_outside_text_inputs() {
         assert_plain_keys_ignore_chords(DASHBOARD);
         assert_plain_keys_ignore_chords(DETAIL);
-        assert_plain_keys_ignore_chords(CONFIRM_DELETE);
+        assert_plain_keys_ignore_chords(CONFIRM);
         assert_plain_keys_ignore_chords(ASSIGN_TAB_GROUP);
     }
 
@@ -1103,7 +1103,7 @@ mod tests {
             assert_eq!(press('R'), Some(DashboardCommand::RestartSession));
             assert_eq!(press('+'), Some(DashboardCommand::NewSession));
             assert_eq!(press('4'), Some(DashboardCommand::JumpToTab(4)));
-            let yes = resolve(CONFIRM_DELETE, &ev(KeyCode::Char('Y'), modifiers));
+            let yes = resolve(CONFIRM, &ev(KeyCode::Char('Y'), modifiers));
             assert_eq!(yes, Some(ConfirmCommand::Confirm));
         }
     }
@@ -1154,8 +1154,8 @@ mod tests {
     }
 
     #[test]
-    fn confirm_delete_table_is_unambiguous() {
-        assert_unambiguous(CONFIRM_DELETE);
+    fn confirm_table_is_unambiguous() {
+        assert_unambiguous(CONFIRM);
     }
 
     #[test]
@@ -1193,7 +1193,7 @@ mod tests {
     #[case::arrow_moves(plain(KeyCode::Left), Some(DashboardCommand::MoveLeft))]
     #[case::space_opens(plain(KeyCode::Char(' ')), Some(DashboardCommand::OpenDetail))]
     #[case::i_composes(plain(KeyCode::Char('i')), Some(DashboardCommand::ComposeMessage))]
-    #[case::x_deletes_session(plain(KeyCode::Char('x')), Some(DashboardCommand::Delete))]
+    #[case::x_hides_the_session(plain(KeyCode::Char('x')), Some(DashboardCommand::Hide))]
     #[case::d_is_unbound_on_dashboard(plain(KeyCode::Char('d')), None)]
     #[case::upper_d_deletes_group(
         ev(KeyCode::Char('D'), KeyModifiers::SHIFT),
@@ -1239,7 +1239,7 @@ mod tests {
     #[case::q(plain(KeyCode::Char('q')), Some(ConfirmCommand::Cancel))]
     #[case::other(plain(KeyCode::Right), None)]
     fn confirm_resolution(#[case] key: KeyEvent, #[case] expected: Option<ConfirmCommand>) {
-        assert_eq!(resolve(CONFIRM_DELETE, &key), expected);
+        assert_eq!(resolve(CONFIRM, &key), expected);
     }
 
     #[rstest]
@@ -1256,7 +1256,7 @@ mod tests {
         assert_eq!(
             footer,
             "q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model • \
-             x: Delete • c: Close • f: Filter • o: Sort • a: App-only • +: Start"
+             x: Hide • c: Hide closed • f: Filter • o: Sort • a: App-only • +: Start"
         );
     }
 
@@ -1265,15 +1265,15 @@ mod tests {
         let footer = render(&hints(DASHBOARD, Placement::Footer, |c| {
             c == DashboardCommand::ToggleClosed
         }));
-        assert!(footer.contains("c: Show"));
+        assert!(footer.contains("c: Show closed"));
         let footer = render(&hints(DASHBOARD, Placement::Footer, |c| {
             c == DashboardCommand::ToggleAppCreated
         }));
-        assert!(footer.contains("a: All") && footer.contains("c: Close"));
+        assert!(footer.contains("a: All") && footer.contains("c: Hide closed"));
         let footer = render(&hints(DASHBOARD, Placement::Footer, |c| {
             c == DashboardCommand::SwitchTo
         }));
-        assert!(footer.contains("s: Resume") && footer.contains("c: Close"));
+        assert!(footer.contains("s: Resume") && footer.contains("c: Hide closed"));
     }
 
     #[test]
@@ -1309,7 +1309,7 @@ mod tests {
     #[test]
     fn modal_hints() {
         assert_eq!(
-            render(&hints(CONFIRM_DELETE, Placement::Footer, |_| false)),
+            render(&hints(CONFIRM, Placement::Footer, |_| false)),
             "y/Enter: Confirm • n/Esc/q: Cancel"
         );
         assert_eq!(

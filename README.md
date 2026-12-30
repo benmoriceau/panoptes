@@ -264,8 +264,8 @@ On the dashboard:
 | `s` | Switch to the selected session's terminal tab/window; on a closed session that its provider can resume, resume it in a new tab/window instead (the footer then reads `s: Resume`) |
 | `R` | Open the "Restart Session" dialog (the selected session, which is reopened if it is closed, or all open sessions in the active tab whose provider can restart them, with optional `--model` override) |
 | `M` | Open the "Select Model" dialog (the selected session, or all open sessions in the active tab whose provider supports the chosen mode; live `/model` switch or restart with `--model`) |
-| `x` | Dismiss the selected session tile for this run (asks for confirmation; completely detached from `D` group deletion) |
-| `c` | Hide / show `close` sessions |
+| `x` | Hide the selected session until you close the dashboard (asks for confirmation; its files and its process stay untouched) |
+| `c` | Hide / show all `close` sessions |
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
 | `o` | Toggle the sort order (`stable` or `priority`) |
 | `a` | Toggle app-only mode (show only sessions created through Panoptes during this run) |
@@ -457,7 +457,7 @@ directory, real terminal, or any LLM API (zero tokens consumed):
 - **TUI end-to-end tests** (`crates/panoptes-dash/tests/e2e_tui.rs`, Unix): spawn the real
   `panoptes` TUI attached to a pseudo-terminal (`rustix::pty`), render its output into an
   in-memory VT100 screen buffer, and exercise live status updates, detail-view messaging,
-  starting and resuming simulated sessions, dismissing tiles, and persisting tab groups across
+  starting and resuming simulated sessions, hiding tiles, and persisting tab groups across
   restarts.
 
 Run just the simulated-agent end-to-end suites with:

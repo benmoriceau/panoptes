@@ -49,8 +49,8 @@ pub enum Action {
     ComposeToSelected,
     /// Focus the terminal of the selected session, or resume it if it is closed.
     SwitchToSelected,
-    /// Ask to remove the selected session from the dashboard.
-    RequestDelete,
+    /// Ask to hide the selected session.
+    RequestHide,
     /// Open the "new tab group" dialog.
     OpenNewTabGroup,
     /// Open the "start new session" dialog.
@@ -61,8 +61,8 @@ pub enum Action {
     OpenAssignTabGroup,
     /// Close the open dialog or detail view.
     CloseModal,
-    /// Remove the session of the delete confirmation.
-    ConfirmDelete,
+    /// Hide the session of the confirmation dialog.
+    ConfirmHide,
     /// Create the tab group named in the "new tab group" dialog.
     SubmitNewTabGroup,
     /// From the picker: open the "new tab group" dialog, assigning the picker's tile.

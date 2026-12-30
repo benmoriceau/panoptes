@@ -328,7 +328,7 @@ fn tui_resume_closed_session_reopens_simulated_claude_tile() {
 }
 
 #[test]
-fn tui_dismiss_removes_tile_from_dashboard() {
+fn tui_hide_removes_tile_from_dashboard() {
     let rig = SimRig::new();
     claude::write_transcript(rig.fixture(), rig.project_dir(), rig.project_dir());
 
@@ -336,7 +336,7 @@ fn tui_dismiss_removes_tile_from_dashboard() {
     tui.wait_for_text("Fix the flaky resume test", WAIT);
     wait_for_selected_claude_tile(&tui);
 
-    // Press `d` to open delete confirmation, then `y` to confirm.
+    // Press `x` to ask to hide the session, then `y` to confirm.
     tui.send_key(Key::Char('x'));
     tui.wait_for_text("Confirm", WAIT);
     tui.send_key(Key::Char('y'));

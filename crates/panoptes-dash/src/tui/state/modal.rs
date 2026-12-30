@@ -24,8 +24,8 @@ pub enum Modal {
     NewTabGroup(NewTabGroupState),
     /// The "assign tile to tab group" picker.
     AssignTabGroup(AssignTabGroupState),
-    /// "Remove this session from the dashboard?"
-    ConfirmDelete(Box<ConfirmDeleteState>),
+    /// "Hide this session from the dashboard?"
+    ConfirmHide(Box<ConfirmHideState>),
     /// "Delete this tab group?"
     ConfirmDeleteTabGroup(ConfirmDeleteTabGroupState),
     /// "Restart session(s)" dialog.
@@ -234,10 +234,10 @@ impl AssignTabGroupState {
     }
 }
 
-/// The delete confirmation dialog.
+/// The "hide session" confirmation dialog.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ConfirmDeleteState {
-    /// The session to remove, as it was when the dialog opened.
+pub struct ConfirmHideState {
+    /// The session to hide, as it was when the dialog opened.
     pub session: SessionSnapshot,
 }
 

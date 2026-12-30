@@ -3,8 +3,8 @@ source: crates/panoptes-dash/src/tui/view.rs
 expression: rendered
 ---
  ⚡ PANOPTES  │ Total: 4  ◆ waiting for
-╔ Delete Session? ═════════════════════╗
-║Remove this session from the dashboar…║
+╔ Hide Session? ═══════════════════════╗
+║Hide this session from the dashboard? ║
 ║                                      ║
 ║Agent:  Agent Alpha (minesweeper-b0) …║
 ║Title:  Build minesweeper CLI game    ║

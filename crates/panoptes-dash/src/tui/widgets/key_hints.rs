@@ -123,7 +123,7 @@ impl Widget for KeyHints<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::keymap::{CONFIRM_DELETE, DASHBOARD, Placement, hints};
+    use crate::tui::keymap::{CONFIRM, DASHBOARD, Placement, hints};
     use crate::tui::test_support::{buffer_text, render_widget};
 
     #[test]
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn bracketed_hints() {
         let theme = Theme::default();
-        let entries = hints(CONFIRM_DELETE, Placement::Footer, |_| false);
+        let entries = hints(CONFIRM, Placement::Footer, |_| false);
         let buf = render_widget(KeyHints::bracketed(&entries, &theme), 40, 1);
         insta::assert_snapshot!(buffer_text(&buf));
     }
@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn nothing_fits_yields_no_spans() {
         let theme = Theme::default();
-        let entries = hints(CONFIRM_DELETE, Placement::Footer, |_| false);
+        let entries = hints(CONFIRM, Placement::Footer, |_| false);
         assert!(
             KeyHints::inline(&entries, &theme)
                 .prefix("  │  ")
@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn key_part_uses_tone_colour() {
         let theme = Theme::default();
-        let entries = hints(CONFIRM_DELETE, Placement::Footer, |_| false);
+        let entries = hints(CONFIRM, Placement::Footer, |_| false);
         let spans = KeyHints::inline(&entries, &theme).spans(80);
         assert_eq!(spans[1].style.fg, Some(theme.danger));
         assert_eq!(spans[4].style.fg, Some(theme.accent));
