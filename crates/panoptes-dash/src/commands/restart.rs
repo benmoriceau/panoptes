@@ -28,7 +28,8 @@ pub struct BulkRestartEntry {
 
 /// Restarts one session or all eligible open sessions (filtered by `--agent` / `--group`).
 ///
-/// Exits non-zero if a single restart fails or if any session in `--all` fails.
+/// Exits non-zero if a single restart fails, if any session in `--all` fails, or if there is no
+/// such `--group`.
 pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
     let state = poll_sessions(&mut runtime.engine).await;
@@ -55,6 +56,11 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
     if let Some(warning) = warning {
         print_warnings(&[warning.to_string()]);
     }
+    let group = args
+        .group
+        .as_deref()
+        .map(|name| groups.canonical_group(name))
+        .transpose()?;
     let targets: Vec<&SessionSnapshot> = state
         .sessions
         .iter()
@@ -67,7 +73,7 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
         })
         .filter(|s| args.agent.as_deref().is_none_or(|a| s.agent_id == a))
         .filter(|s| {
-            args.group
+            group
                 .as_deref()
                 .is_none_or(|g| groups.group_for(&s.agent_id, &s.session_id) == Some(g))
         })

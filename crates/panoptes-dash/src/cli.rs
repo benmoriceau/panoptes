@@ -239,7 +239,7 @@ pub struct RestartArgs {
     #[arg(long, value_name = "AGENT_ID", requires = "all")]
     pub agent: Option<String>,
 
-    /// With --all, only restart sessions in this tab group
+    /// With --all, only restart sessions in this tab group (matched ignoring ASCII case)
     #[arg(long, value_name = "GROUP", requires = "all")]
     pub group: Option<String>,
 
@@ -273,7 +273,7 @@ pub struct ModelArgs {
     #[arg(long, value_name = "AGENT_ID", requires = "all")]
     pub agent: Option<String>,
 
-    /// With --all, only update sessions in this tab group
+    /// With --all, only update sessions in this tab group (matched ignoring ASCII case)
     #[arg(long, value_name = "GROUP", requires = "all")]
     pub group: Option<String>,
 

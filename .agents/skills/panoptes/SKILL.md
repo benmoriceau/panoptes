@@ -121,6 +121,8 @@ The provider reopens the session with its agent CLI's own resume command in a ne
 "$BIN" model --all --set <model> [--agent <agent_id>] [--group <group>] [--restart] [--json]
 ```
 
+With `--all`, both commands act on every session they can, print one result per session, and exit with status `1` if any of them failed; having no open session to act on is not an error. `--group` takes a tab group name, matched ignoring ASCII case: an unknown one exits with status `1` (`Error: Group '<name>' does not exist`) and nothing is restarted or switched.
+
 Everything that can refuse a restart is checked before the live process is stopped, so a session that is waiting for input or cannot be reopened (e.g. it has no conversation on disk yet, its workspace no longer exists, it is a subagent or Antigravity IDE conversation, another process also runs it, or there is no supported terminal to launch in) is refused and left running. So is a session whose process cannot be shown to be its own (`ps` or `lsof` fails, or the PID now belongs to another program): no unidentified process is ever stopped. An Antigravity session whose conversation index or transcript cannot be read is refused too, since it may be waiting for input; try again in a moment.
 
 ### Persist & Read Control-Plane Group Summaries

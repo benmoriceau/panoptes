@@ -302,8 +302,11 @@ impl TabGroupStore {
         find_ignoring_case(&self.groups, name)
     }
 
-    /// The stored spelling of the tab group `name` designates.
-    fn canonical_group(&self, name: &str) -> Result<String, TabGroupError> {
+    /// The stored spelling of the tab group `name` designates, matched ignoring ASCII case.
+    ///
+    /// # Errors
+    /// The tab group does not exist.
+    pub fn canonical_group(&self, name: &str) -> Result<String, TabGroupError> {
         self.find_group_ignoring_case(name)
             .cloned()
             .ok_or_else(|| TabGroupError::UnknownGroup {

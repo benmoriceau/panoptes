@@ -428,6 +428,35 @@ fn group_limits_all_to_one_tab_group(
     assert_eq!(rig.plugin.requests(way.method()), [way.params(IDLE)]);
 }
 
+#[rstest]
+fn a_group_is_found_whatever_its_case(
+    #[values(Way::Restart, Way::Switch, Way::RestartWithModel)] way: Way,
+) {
+    let rig = Rig::new(&[(IDLE, "idle"), (WORKING, "working")], &[]);
+    write_groups(&rig.fixture, &[(IDLE, "Backend"), (WORKING, "Web")]);
+
+    rig.cmd(way.args())
+        .args(["--all", "--group", "backend"])
+        .assert()
+        .success();
+
+    assert_eq!(rig.plugin.requests(way.method()), [way.params(IDLE)]);
+}
+
+/// A mistyped group must not look like a group without open sessions.
+#[test]
+fn an_unknown_group_is_refused() {
+    let rig = Rig::new(&[(IDLE, "idle")], &[]);
+    write_groups(&rig.fixture, &[(IDLE, "Backend")]);
+    for way in Way::ALL {
+        rig.assert_refused(
+            way,
+            &["--all", "--group", "Backand"],
+            "Group 'Backand' does not exist",
+        );
+    }
+}
+
 /// One session fails, another waits on a prompt: the others are still acted on, every outcome is
 /// reported, and the exit status says that something went wrong.
 #[rstest]

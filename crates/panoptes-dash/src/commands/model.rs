@@ -75,6 +75,11 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
     if let Some(warning) = warning {
         print_warnings(&[warning.to_string()]);
     }
+    let group = args
+        .group
+        .as_deref()
+        .map(|name| groups.canonical_group(name))
+        .transpose()?;
     let targets: Vec<&SessionSnapshot> = state
         .sessions
         .iter()
@@ -91,7 +96,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
         })
         .filter(|s| args.agent.as_deref().is_none_or(|a| s.agent_id == a))
         .filter(|s| {
-            args.group
+            group
                 .as_deref()
                 .is_none_or(|g| groups.group_for(&s.agent_id, &s.session_id) == Some(g))
         })
