@@ -90,8 +90,8 @@ impl AntigravityState {
         self.env.clock.now_ms()
     }
 
-    pub fn poll_quota(&self) -> Vec<ProviderQuota> {
-        super::quota::poll_quota(self.env.runner.as_ref())
+    pub fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
+        Ok(super::quota::poll_quota(self.env.runner.as_ref())?)
     }
 
     fn lock_cache(&self) -> MutexGuard<'_, AntigravityCache> {

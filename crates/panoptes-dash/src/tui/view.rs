@@ -873,6 +873,7 @@ mod tests {
                     remaining_percent: 74.0,
                     resets_at_ms: None,
                 }),
+                updated_at_ms: Some(FIXED_NOW_MS),
             },
             ProviderQuota {
                 agent_id: "antigravity".into(),
@@ -885,6 +886,7 @@ mod tests {
                     remaining_percent: 95.0,
                     resets_at_ms: None,
                 }),
+                updated_at_ms: Some(FIXED_NOW_MS),
             },
         ];
         let mut app = app_with(state, TabGroupStore::new_in_memory());

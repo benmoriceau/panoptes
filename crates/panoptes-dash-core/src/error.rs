@@ -8,6 +8,7 @@
 //! - [`ResumeSessionError`]: why a closed session could not be resumed.
 //! - [`RestartSessionError`]: why a session could not be restarted.
 //! - [`SetModelError`]: why a session's model could not be changed.
+//! - [`QuotaError`]: why a provider's remaining account quotas could not be read.
 //! - [`AdapterError`]: why an [`AgentAdapter`](crate::adapter::AgentAdapter) call failed.
 //! - [`PluginHostError`](crate::plugin_host::PluginHostError): why a stdio plugin did not
 //!   start.
@@ -17,6 +18,7 @@
 
 use crate::display_text::clean_line_in_place;
 use crate::plugin_host::CallError;
+use crate::terminal::RunError;
 use std::error::Error as StdError;
 use std::fmt::Write as _;
 use std::io;
@@ -219,6 +221,50 @@ pub enum SetTitleError {
     Failed(String),
 }
 
+/// Why the account quotas of a provider could not be read, although its CLI is installed and
+/// has not been logged out of.
+///
+/// These errors are logged, so they never hold a token, a credential, or anything read from
+/// where credentials are stored.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum QuotaError {
+    /// The stored login has expired; the provider's CLI renews it the next time it runs.
+    #[error("the stored login has expired")]
+    LoginExpired,
+    /// A login is stored, but not in a form that can be used.
+    #[error("the stored login cannot be read")]
+    LoginUnreadable,
+    /// The command that looks the quotas up could not be run, or did not finish in time.
+    #[error(transparent)]
+    Command(#[from] RunError),
+    /// The command that looks the quotas up reported failure.
+    #[error("{command} failed{}", reason_suffix(.reason))]
+    CommandFailed {
+        /// The command, e.g. `"agy usage"`.
+        command: &'static str,
+        /// What the command said about it, if that is safe to log (may be empty).
+        reason: String,
+    },
+    /// The answer of the command that looks the quotas up could not be decoded.
+    #[error("unexpected answer from {command}")]
+    InvalidAnswer {
+        /// The command, e.g. `"agy usage"`.
+        command: &'static str,
+        /// The underlying JSON error.
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
+fn reason_suffix(reason: &str) -> String {
+    if reason.is_empty() {
+        String::new()
+    } else {
+        format!(": {reason}")
+    }
+}
+
 impl From<SendError> for SetModelError {
     fn from(err: SendError) -> Self {
         match err {
@@ -269,6 +315,9 @@ pub enum AdapterError {
     /// Updating a session's title was refused or failed.
     #[error(transparent)]
     SetTitle(#[from] SetTitleError),
+    /// The provider's account quotas could not be read.
+    #[error(transparent)]
+    Quota(#[from] QuotaError),
     /// A JSON-RPC call to a stdio plugin failed: the plugin answered with an error, or no
     /// usable answer arrived.
     #[error(transparent)]
@@ -389,6 +438,18 @@ mod tests {
             ResumeSessionError::from(StartSessionError::InvalidPrompt("too long".into())),
             ResumeSessionError::Launch("invalid prompt: too long".into())
         );
+    }
+
+    #[test]
+    fn quota_errors_convert_into_adapter_errors() {
+        let failed = |reason: &str| {
+            AdapterError::from(QuotaError::CommandFailed {
+                command: "agy usage",
+                reason: reason.into(),
+            })
+        };
+        assert_eq!(failed("").to_string(), "agy usage failed");
+        assert_eq!(failed("offline").to_string(), "agy usage failed: offline");
     }
 
     #[test]

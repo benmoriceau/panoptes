@@ -536,6 +536,10 @@ pub struct ProviderQuota {
     /// Weekly (e.g. 7-day rolling window) remaining quota, if available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weekly: Option<QuotaWindow>,
+    /// When these figures were read, in milliseconds since the Unix epoch. Set by the engine,
+    /// which keeps showing the last figures for a while when a later check fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<u64>,
 }
 
 /// Full dashboard snapshot shown by the TUI and printed by `panoptes list --json`.
@@ -558,7 +562,8 @@ pub struct DashboardState {
     /// Remaining account quotas reported by available providers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quotas: Vec<ProviderQuota>,
-    /// When remaining quotas were last refreshed, in milliseconds since the Unix epoch.
+    /// When the most recently read of `quotas` was read, in milliseconds since the Unix epoch.
+    /// The others can be older: see [`ProviderQuota::updated_at_ms`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas_updated_at_ms: Option<u64>,
     /// Errors from the last poll, one per failing provider.
@@ -1759,12 +1764,21 @@ mod tests {
                     remaining_percent: 64.0,
                     resets_at_ms: None,
                 }),
+                updated_at_ms: Some(1_699_999_000_000),
             }],
             ..DashboardState::default()
         };
         let encoded = serde_json::to_string(&populated).unwrap();
         let decoded: DashboardState = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, populated);
+    }
+
+    #[test]
+    fn a_quota_without_a_timestamp_still_parses() {
+        let raw = json!({ "agent_id": "claude-code", "label": "Claude" });
+        let quota: ProviderQuota = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(quota.updated_at_ms, None);
+        assert_eq!(serde_json::to_value(&quota).unwrap(), raw);
     }
 
     #[test]

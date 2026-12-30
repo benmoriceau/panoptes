@@ -126,10 +126,7 @@ impl AgentAdapter for ClaudeAdapter {
 
     async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
         let state = Arc::clone(&self.state);
-        run_blocking(AGENT_DISPLAY_NAME, "quota poll", move || {
-            Ok(state.poll_quota())
-        })
-        .await
+        run_blocking(AGENT_DISPLAY_NAME, "quota poll", move || state.poll_quota()).await
     }
 
     async fn get_conversation(&self, session_id: &str) -> AdapterResult<SessionConversation> {
