@@ -59,7 +59,6 @@ impl App {
                     self.inform("App-only mode off: showing all sessions", NOTICE_SHORT_MS);
                 }
             }
-            Action::Refresh => self.advance_spinner(),
             Action::OpenDetail => return self.open_detail_on_selection(false),
             Action::ComposeToSelected => return self.open_detail_on_selection(true),
             Action::SwitchToSelected => return self.switch_to_selection(),

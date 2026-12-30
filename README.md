@@ -269,7 +269,6 @@ On the dashboard:
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
 | `o` | Toggle the sort order (`stable` or `priority`) |
 | `a` | Toggle app-only mode (show only sessions created through Panoptes during this run) |
-| `r` | Force a redraw |
 | `q` / `Ctrl+C` | Quit |
 
 Quitting closes the dashboard at once and stops whatever only the dashboard needed, such as a

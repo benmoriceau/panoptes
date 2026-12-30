@@ -498,8 +498,6 @@ pub enum DashboardCommand {
     ToggleSort,
     /// Toggle showing only sessions created through the app.
     ToggleAppCreated,
-    /// Advance the animation frame.
-    Refresh,
 }
 
 /// Tile grid bindings; table order is hint order.
@@ -567,7 +565,6 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
         Binding::new(&[K::ch('n'), K::ch('+')], C::NewSession)
             .hint("New")
             .show_keys(1),
-        Binding::new(&[K::ch('r')], C::Refresh),
     ]
 };
 

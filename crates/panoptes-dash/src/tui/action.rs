@@ -41,8 +41,6 @@ pub enum Action {
     ToggleSort,
     /// Toggle showing only sessions created through the app.
     ToggleAppCreated,
-    /// Advance the animation frame.
-    Refresh,
     /// Open the selected session's conversation.
     OpenDetail,
     /// Open the selected session's conversation with the message composer.

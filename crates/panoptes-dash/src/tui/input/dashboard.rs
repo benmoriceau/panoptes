@@ -31,7 +31,6 @@ pub(super) fn handle_key(key: KeyEvent) -> Option<Action> {
         DashboardCommand::CycleFilter => Action::CycleFilter,
         DashboardCommand::ToggleSort => Action::ToggleSort,
         DashboardCommand::ToggleAppCreated => Action::ToggleAppCreated,
-        DashboardCommand::Refresh => Action::Refresh,
     };
     Some(action)
 }
@@ -70,9 +69,11 @@ mod tests {
         assert_eq!(handle_key(key(code)), Some(expected));
     }
 
-    #[test]
-    fn unbound_keys_do_nothing() {
-        assert_eq!(handle_key(key(KeyCode::Char('z'))), None);
+    #[rstest]
+    #[case::z(KeyCode::Char('z'))]
+    #[case::lowercase_r_is_not_restart(KeyCode::Char('r'))]
+    fn unbound_keys_do_nothing(#[case] code: KeyCode) {
+        assert_eq!(handle_key(key(code)), None);
     }
 
     #[test]
@@ -156,13 +157,6 @@ mod tests {
         assert!(!app.view.hide_closed);
         press(&mut app, key(KeyCode::Char('f')));
         assert_eq!(app.view.filter, StatusFilter::All);
-    }
-
-    #[test]
-    fn r_advances_the_spinner() {
-        let mut app = app();
-        press(&mut app, key(KeyCode::Char('r')));
-        assert_eq!(app.spinner_idx, 1);
     }
 
     #[test]
