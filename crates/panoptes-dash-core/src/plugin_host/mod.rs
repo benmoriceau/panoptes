@@ -12,6 +12,9 @@
 //! * **Malformed output is skipped.** Lines on the plugin's stdout that are not JSON-RPC
 //!   replies or known notifications are logged at `warn` level and ignored; they never stop
 //!   the plugin or fail a call. Replies that arrive after their call timed out are dropped.
+//! * **Output is bounded.** A line of more than 64 MiB is skipped without being held in memory.
+//!   The call it answers fails with [`TransportError::ReplyTooLong`], or times out when the
+//!   start of the line does not tell which call that is.
 //! * **Missing methods are features turned off.** A `-32601` (*Method not found*) reply to
 //!   `agent.list_links` or `agent.get_conversation` yields no links or an empty transcript.
 //! * **Messages go through the plugin only.** `agent.send_message` is called only when the
@@ -39,6 +42,7 @@
 
 mod discovery;
 mod error;
+mod lines;
 mod process;
 mod rpc;
 

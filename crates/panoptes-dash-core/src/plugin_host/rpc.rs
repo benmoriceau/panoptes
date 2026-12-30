@@ -2,7 +2,8 @@
 //!
 //! [`RpcClient`] writes one request per line and matches replies to waiting calls by id. A
 //! background task reads the plugin's stdout: replies go to their callers, notifications go to
-//! the event channel, and anything else is logged and skipped (see [`parse_inbound`]).
+//! the event channel, and anything else is logged and skipped (see [`parse_inbound`]), as is a
+//! line longer than [`MAX_LINE_BYTES`].
 //!
 //! Another background task owns the plugin's stdin (see [`write_loop`]). Calls hand it complete
 //! lines over a bounded queue, and a call's timeout covers queueing, writing and waiting for the
@@ -15,19 +16,23 @@
 //! behind the notification wait too, until the engine (which keeps consuming the channel while
 //! it waits on adapters) makes room or stops.
 
+use super::lines::{BoundedLines, Line, MAX_LINE_BYTES};
 use crate::display_text::{clean_line, clean_text};
 use panoptes_dash_protocol::{
     JsonRpcError, JsonRpcNotificationEnvelope, JsonRpcRequest, JsonRpcResponse, PluginNotification,
     error_codes, methods,
 };
+use serde::Deserializer as _;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tracing::{debug, warn};
@@ -83,6 +88,15 @@ pub enum TransportError {
         /// How long the host waited.
         timeout: Duration,
     },
+    /// The reply was longer than the host accepts, so it was skipped. Only reported when the
+    /// reply starts with its `id`; otherwise the call ends with [`Self::TimedOut`].
+    #[error("plugin reply to `{method}` is longer than {limit} bytes")]
+    ReplyTooLong {
+        /// The method that was called.
+        method: String,
+        /// The longest line the host accepts, in bytes.
+        limit: usize,
+    },
     /// The reply had neither `result` nor `error`.
     #[error("plugin RPC `{method}` returned neither result nor error")]
     EmptyResponse {
@@ -128,7 +142,15 @@ impl CallError {
     }
 }
 
-type ReplySender = oneshot::Sender<JsonRpcResponse>;
+/// What the reader found in answer to a call.
+#[derive(Debug)]
+enum Reply {
+    Response(JsonRpcResponse),
+    /// The reply was longer than this many bytes and was skipped.
+    TooLong(usize),
+}
+
+type ReplySender = oneshot::Sender<Reply>;
 
 /// Calls awaiting a reply, by request id; `None` once the plugin's stdout has closed.
 struct Pending(std::sync::Mutex<Option<HashMap<u64, ReplySender>>>);
@@ -177,7 +199,7 @@ impl Pending {
 struct PendingCall<'a> {
     pending: &'a Pending,
     id: u64,
-    reply: oneshot::Receiver<JsonRpcResponse>,
+    reply: oneshot::Receiver<Reply>,
 }
 
 impl Drop for PendingCall<'_> {
@@ -219,11 +241,27 @@ impl RpcClient {
         W: AsyncWrite + Send + Unpin + 'static,
         R: AsyncRead + Send + Unpin + 'static,
     {
+        Self::start_with_line_limit(writer, reader, events, label, MAX_LINE_BYTES)
+    }
+
+    /// [`Self::start`], skipping lines of more than `max_line_bytes`.
+    fn start_with_line_limit<W, R>(
+        writer: W,
+        reader: R,
+        events: mpsc::Sender<PluginNotification>,
+        label: String,
+        max_line_bytes: usize,
+    ) -> Self
+    where
+        W: AsyncWrite + Send + Unpin + 'static,
+        R: AsyncRead + Send + Unpin + 'static,
+    {
         let pending = Arc::new(Pending::open());
         let close_stdin = Arc::new(Notify::new());
         let (outbox, requests) = mpsc::channel(OUTBOX_CAPACITY);
         let writer = write_loop(writer, requests, Arc::clone(&close_stdin), label.clone());
-        let reader = read_loop(reader, Arc::clone(&pending), events, label);
+        let lines = BoundedLines::new(reader, max_line_bytes);
+        let reader = read_loop(lines, Arc::clone(&pending), events, label);
         Self {
             outbox,
             close_stdin,
@@ -265,14 +303,14 @@ impl RpcClient {
         let exchange = async {
             tokio::select! {
                 biased;
-                response = &mut waiting.reply => response.map_err(|_| closed()),
+                reply = &mut waiting.reply => reply.map_err(|_| closed()),
                 source = self.write_failure(id, line) => Err(TransportError::Write {
                     method: method.to_string(),
                     source,
                 }),
             }
         };
-        let response = tokio::time::timeout(timeout, exchange)
+        let reply = tokio::time::timeout(timeout, exchange)
             .await
             .unwrap_or_else(|_| {
                 Err(TransportError::TimedOut {
@@ -280,7 +318,14 @@ impl RpcClient {
                     timeout,
                 })
             })?;
-        into_result(method, response)
+        match reply {
+            Reply::Response(response) => into_result(method, response),
+            Reply::TooLong(limit) => Err(TransportError::ReplyTooLong {
+                method: method.to_string(),
+                limit,
+            }
+            .into()),
+        }
     }
 
     /// Hands `line` to the writer task. Resolves only if the line cannot be written, so that a
@@ -397,15 +442,17 @@ async fn write_rest<W: AsyncWrite + Unpin>(writer: &mut W, rest: &[u8]) -> io::R
 }
 
 async fn read_loop<R: AsyncRead + Unpin>(
-    reader: R,
+    mut lines: BoundedLines<R>,
     pending: Arc<Pending>,
     events: mpsc::Sender<PluginNotification>,
     label: String,
 ) {
-    let mut lines = BufReader::new(reader).split(b'\n');
     loop {
-        match lines.next_segment().await {
-            Ok(Some(line)) => route_line(&line, &pending, &events, &label).await,
+        match lines.next_line().await {
+            Ok(Some(Line::Whole(line))) => route_line(&line, &pending, &events, &label).await,
+            Ok(Some(Line::TooLong(start))) => {
+                skip_long_line(&start, lines.max_bytes(), &pending, &label);
+            }
             Ok(None) => break,
             Err(err) => {
                 warn!(plugin = %label, error = %err, "failed to read plugin stdout");
@@ -415,6 +462,53 @@ async fn read_loop<R: AsyncRead + Unpin>(
     }
     debug!(plugin = %label, "plugin stdout closed");
     pending.close();
+}
+
+/// Logs a line that is too long to read, and fails the call it answers if `start` tells which
+/// one that is.
+///
+/// Replies usually put `id` before `result`, where it can be read without looking at the rest.
+/// Finding it anywhere else would mean parsing the whole line, so the call times out instead.
+fn skip_long_line(start: &[u8], limit: usize, pending: &Pending, label: &str) {
+    let id = leading_id(start);
+    warn!(plugin = %label, id, limit, "skipping a line from plugin stdout that is too long");
+    if let Some(reply) = id.and_then(|id| pending.take(id)) {
+        // The caller may have just stopped waiting.
+        let _ = reply.send(Reply::TooLong(limit));
+    }
+}
+
+/// The `id` of the JSON-RPC message that `start` is the beginning of, if it is there whole.
+fn leading_id(start: &[u8]) -> Option<u64> {
+    struct FindId<'a>(&'a mut Option<u64>);
+
+    impl<'de> Visitor<'de> for FindId<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON-RPC message")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<(), A::Error> {
+            while let Some(name) = fields.next_key::<String>()? {
+                if name == "id" {
+                    let id = fields.next_value()?;
+                    // The cut can fall inside the number, which then reads as a shorter one.
+                    // Once the next field starts, it is known to be complete.
+                    fields.next_key::<IgnoredAny>()?;
+                    *self.0 = Some(id);
+                    return Ok(());
+                }
+                fields.next_value::<IgnoredAny>()?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut id = None;
+    // Always an error, because the message is cut: only what was found before it counts.
+    let _ = serde_json::Deserializer::from_slice(start).deserialize_map(FindId(&mut id));
+    id
 }
 
 /// Routes one line: a reply to its caller, a notification to `events` (waiting for room).
@@ -448,7 +542,7 @@ fn deliver_reply(response: JsonRpcResponse, pending: &Pending, label: &str) {
     };
     match pending.take(id) {
         Some(reply) => {
-            if reply.send(response).is_err() {
+            if reply.send(Reply::Response(response)).is_err() {
                 debug!(plugin = %label, id, "caller stopped waiting for plugin reply");
             }
         }
@@ -516,7 +610,7 @@ mod tests {
     use super::*;
     use rstest::rstest;
     use serde_json::json;
-    use tokio::io::{AsyncBufReadExt, DuplexStream, Lines};
+    use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream, Lines};
     use tokio::time::Instant;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
@@ -564,14 +658,35 @@ mod tests {
         connect_with(bytes, 64)
     }
 
+    /// Like [`connect`], skipping lines of more than `bytes`.
+    fn connect_with_line_limit(
+        bytes: usize,
+    ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
+        connect_to(64 * 1024, 64, bytes)
+    }
+
     fn connect_with(
         stdin_buffer: usize,
         event_capacity: usize,
     ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
+        connect_to(stdin_buffer, event_capacity, MAX_LINE_BYTES)
+    }
+
+    fn connect_to(
+        stdin_buffer: usize,
+        event_capacity: usize,
+        max_line_bytes: usize,
+    ) -> (RpcClient, FakePeer, mpsc::Receiver<PluginNotification>) {
         let (host_writer, peer_reader) = tokio::io::duplex(stdin_buffer);
         let (peer_writer, host_reader) = tokio::io::duplex(64 * 1024);
         let (events_tx, events_rx) = mpsc::channel(event_capacity);
-        let client = RpcClient::start(host_writer, host_reader, events_tx, "fake".into());
+        let client = RpcClient::start_with_line_limit(
+            host_writer,
+            host_reader,
+            events_tx,
+            "fake".into(),
+            max_line_bytes,
+        );
         let peer = FakePeer {
             requests: BufReader::new(peer_reader).lines(),
             replies: peer_writer,
@@ -720,6 +835,96 @@ mod tests {
         };
         let (result, ()) = tokio::join!(call, answer);
         assert_eq!(result.unwrap(), json!("ok"));
+    }
+
+    /// A line limit that every message of these tests fits in, except the deliberately long ones.
+    const SMALL_LIMIT: usize = 10_000;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_that_is_too_long_fails_its_call_at_once_even_if_it_never_ends() {
+        let (client, mut peer, _events) = connect_with_line_limit(SMALL_LIMIT);
+        let started = Instant::now();
+        let call = client.call("agent.get_conversation", None, TIMEOUT);
+        let answer = async {
+            let (id, _) = peer.next_request().await;
+            let start = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":""#);
+            peer.send_raw(&start).await;
+            peer.send_raw(&"x".repeat(SMALL_LIMIT)).await;
+        };
+        let (result, ()) = tokio::join!(call, answer);
+        assert!(
+            matches!(
+                result,
+                Err(CallError::Transport(TransportError::ReplyTooLong { ref method, limit }))
+                    if method == "agent.get_conversation" && limit == SMALL_LIMIT
+            ),
+            "{result:?}"
+        );
+        assert_eq!(started.elapsed(), Duration::ZERO);
+
+        // Once the long line ends, later lines are read as usual.
+        let call = client.call("agent.list_sessions", None, TIMEOUT);
+        let answer = async {
+            let (id, _) = peer.next_request().await;
+            peer.send_raw(&"x".repeat(10 * SMALL_LIMIT)).await;
+            peer.send_raw("\"}\n").await;
+            peer.send(&result_reply(id, json!("sessions"))).await;
+        };
+        let (result, ()) = tokio::join!(call, answer);
+        assert_eq!(result.unwrap(), json!("sessions"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_reply_that_does_not_start_with_its_id_ends_in_a_timeout() {
+        let (client, mut peer, _events) = connect_with_line_limit(SMALL_LIMIT);
+        let call = client.call("agent.get_conversation", None, TIMEOUT);
+        let answer = async {
+            let (id, _) = peer.next_request().await;
+            let filler = "x".repeat(SMALL_LIMIT);
+            let line = format!("{{\"result\":\"{filler}\",\"jsonrpc\":\"2.0\",\"id\":{id}}}\n");
+            peer.send_raw(&line).await;
+        };
+        let (result, ()) = tokio::join!(call, answer);
+        assert!(is_timeout(&result), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_long_notification_is_skipped_and_the_next_one_forwarded() {
+        let (_client, mut peer, mut events) = connect_with_line_limit(SMALL_LIMIT);
+        peer.send(&remove(&"x".repeat(SMALL_LIMIT))).await;
+        peer.send(&remove("next")).await;
+        assert_eq!(events.recv().await, Some(removed("next")));
+    }
+
+    #[tokio::test]
+    async fn a_transcript_of_tens_of_megabytes_is_accepted() {
+        let (client, mut peer, _events) = connect();
+        let transcript = "x".repeat(40 * 1024 * 1024);
+        let call = client.call("agent.get_conversation", None, TIMEOUT * 12);
+        let answer = async {
+            let (id, _) = peer.next_request().await;
+            peer.send(&result_reply(id, json!(transcript))).await;
+        };
+        let (result, ()) = tokio::join!(call, answer);
+        assert!(result.unwrap().as_str() == Some(transcript.as_str()));
+    }
+
+    #[rstest]
+    #[case::before_the_result(r#"{"jsonrpc":"2.0","id":42,"result":{"a"#, Some(42))]
+    #[case::before_the_error(r#"{"id":7,"error":{"code":1,"mess"#, Some(7))]
+    #[case::after_a_nested_value(r#"{"meta":{"id":1,"x":[2]},"id":3,"result":"#, Some(3))]
+    #[case::after_the_result(r#"{"jsonrpc":"2.0","result":{"id":5,"a":"#, None)]
+    #[case::cut_inside_the_number(r#"{"jsonrpc":"2.0","id":4"#, None)]
+    #[case::null(r#"{"jsonrpc":"2.0","id":null,"error":{"#, None)]
+    #[case::notification(r#"{"jsonrpc":"2.0","method":"agent.x","params":{"id":3"#, None)]
+    #[case::not_json("xxxxxxxxx", None)]
+    #[case::not_an_object(r#"["id",3,"#, None)]
+    #[case::empty("", None)]
+    fn the_id_of_a_cut_reply_is_read_only_from_its_start(
+        #[case] start: &str,
+        #[case] expected: Option<u64>,
+    ) {
+        assert_eq!(leading_id(start.as_bytes()), expected);
     }
 
     #[tokio::test]

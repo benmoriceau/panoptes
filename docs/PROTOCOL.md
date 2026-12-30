@@ -263,7 +263,7 @@ Plugins that fail to spawn or fail `agent.handshake` produce a startup warning a
 ### 3.2 Transport, Framing & Envelopes
 
 - **Streams**: `stdin` (core → plugin) and `stdout` (plugin → core). The plugin's `stderr` is redirected to `/dev/null` so plugin logs never corrupt TUI raw mode; plugins must log to `stderr` or a file, never `stdout`.
-- **Framing**: UTF-8, newline-delimited JSON (`\n`-terminated, one JSON object per line).
+- **Framing**: UTF-8, newline-delimited JSON (`\n`-terminated, one JSON object per line). A line from the plugin may be at most 64 MiB long, newline excluded; see [Section 3.6](#36-error-codes--host-resilience).
 - **Blank lines & notifications**: blank lines are ignored; JSON-RPC notifications sent to a plugin (messages without `id` and with string `method`) must not be answered. Batch arrays are not supported (`-32600`).
 
 #### Request (`JsonRpcRequest`, Core → Plugin)
@@ -411,6 +411,7 @@ Standard JSON-RPC 2.0 error codes (`panoptes_dash_protocol::error_codes`):
 
 Host behavior on plugin input and output:
 - **Malformed lines**: non-UTF-8, non-JSON, invalid response objects, or unknown notifications written to `stdout` are logged at `warn` level and skipped without crashing the plugin.
+- **Over-long lines**: a line of more than 64 MiB is logged at `warn` level and skipped up to its newline; the lines after it are read as usual. If it is a reply with its `id` before `result` or `error`, as in the examples above, its call fails at once with `TransportError::ReplyTooLong`. Otherwise the core cannot tell which call it answers, and that call times out.
 - **Late replies**: responses arriving after their call timed out or was cancelled are dropped.
 - **Slow readers**: requests always arrive as whole lines. If the plugin stops reading `stdin`, calls time out as usual. When it reads again it gets what was already in the pipe, but not the requests that were still waiting in the core when their call timed out or was cancelled, so request `id`s can skip numbers.
 - **Backpressure**: notifications go through a bounded channel (`INGEST_CAPACITY = 1024`). When full, `RpcClient` pauses reading `stdout` until the engine drains room (notifications are never dropped, and the engine continues draining `ingest_rx` during polls so replies are not deadlocked).

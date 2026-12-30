@@ -1,9 +1,10 @@
-//! Running external commands with a hard timeout, behind a trait tests can fake, and stopping
-//! them all when the process exits ([`cancel_commands`]).
+//! Running external commands with a hard timeout and a limit on their output, behind a trait
+//! tests can fake, and stopping them all when the process exits ([`cancel_commands`]).
 
 use crate::display_text::clean_text;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -15,6 +16,14 @@ use thiserror::Error;
 /// `osascript` can block indefinitely while macOS shows its Automation permission prompt;
 /// without a limit the UI would show "Sending…" forever.
 pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Most bytes accepted from a command on each of stdout and stderr.
+///
+/// Most commands print a few lines (`ps`, `osascript`) or up to some hundred kilobytes
+/// (`tmux list-panes`, `lsof`, `kitty @ ls`, the usage lookups). The largest output is
+/// `sqlite3 -json` listing every Antigravity conversation, at about a kilobyte each: this is
+/// room for some thirty thousand of them.
+pub const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
 /// One external command invocation: program, argv, optional stdin, and a timeout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +159,14 @@ pub enum RunError {
         /// The program that was stopped.
         program: String,
     },
+    /// The program printed more than is accepted and was killed.
+    #[error("{program} printed more than {limit} bytes and was stopped")]
+    OutputTooLarge {
+        /// The program that was killed.
+        program: String,
+        /// The most it may print on stdout or on stderr, in bytes.
+        limit: usize,
+    },
     /// Talking to the running program failed.
     #[error("I/O error while running {program}: {source}")]
     Io {
@@ -190,11 +207,12 @@ pub fn cancel_commands() {
     CANCELLED.store(true, Ordering::Relaxed);
 }
 
-/// The production [`CommandRunner`]: spawns real processes, and kills them on timeout or on
-/// [`cancel_commands`].
+/// The production [`CommandRunner`]: spawns real processes, and kills them on timeout, when they
+/// print more than [`MAX_OUTPUT_BYTES`], or on [`cancel_commands`].
 #[derive(Debug, Clone, Copy)]
 pub struct SystemRunner {
     poll_interval: Duration,
+    max_output_bytes: usize,
     cancelled: &'static AtomicBool,
 }
 
@@ -208,6 +226,7 @@ impl SystemRunner {
     const fn cancelled_by(cancelled: &'static AtomicBool) -> Self {
         Self {
             poll_interval: Duration::from_millis(10),
+            max_output_bytes: MAX_OUTPUT_BYTES,
             cancelled,
         }
     }
@@ -220,6 +239,7 @@ impl SystemRunner {
 /// How waiting for a command ended.
 enum Waited {
     Exited(ExitStatus),
+    OverLimit,
     TimedOut,
     Cancelled,
 }
@@ -261,12 +281,28 @@ impl CommandRunner for SystemRunner {
             (Some(bytes), Some(mut pipe)) => Some(spawn_io(move || pipe.write_all(&bytes))),
             _ => None,
         };
-        let stdout = child.stdout.take().map(|pipe| spawn_io(|| read_all(pipe)));
-        let stderr = child.stderr.take().map(|pipe| spawn_io(|| read_all(pipe)));
+        let limit = self.max_output_bytes;
+        let over_limit = Arc::new(AtomicBool::new(false));
+        let too_large = || RunError::OutputTooLarge {
+            program: program.clone(),
+            limit,
+        };
+        let stdout = child.stdout.take().map(|pipe| {
+            let over_limit = Arc::clone(&over_limit);
+            spawn_io(move || read_all(pipe, limit, &over_limit))
+        });
+        let stderr = child.stderr.take().map(|pipe| {
+            let over_limit = Arc::clone(&over_limit);
+            spawn_io(move || read_all(pipe, limit, &over_limit))
+        });
 
         let deadline = Instant::now() + spec.timeout;
-        let status = match self.wait_until(&mut child, deadline) {
+        let status = match self.wait_until(&mut child, deadline, &over_limit) {
             Ok(Waited::Exited(status)) => status,
+            Ok(Waited::OverLimit) => {
+                kill_and_reap(&mut child);
+                return Err(too_large());
+            }
             Ok(Waited::TimedOut) => {
                 kill_and_reap(&mut child);
                 return Err(RunError::TimedOut {
@@ -308,6 +344,10 @@ impl CommandRunner for SystemRunner {
                 .map_err(io_err)?,
             None => Vec::new(),
         };
+        // The command may have exited before the readers got to the end of its output.
+        if over_limit.load(Ordering::Relaxed) {
+            return Err(too_large());
+        }
         Ok(CommandOutput {
             success: status.success(),
             stdout,
@@ -317,14 +357,23 @@ impl CommandRunner for SystemRunner {
 }
 
 impl SystemRunner {
-    /// Polls `child` until it exits, `deadline` passes or the runner is cancelled.
-    fn wait_until(&self, child: &mut Child, deadline: Instant) -> io::Result<Waited> {
+    /// Polls `child` until it exits, has printed too much (`over_limit`), `deadline` passes or the
+    /// runner is cancelled.
+    fn wait_until(
+        &self,
+        child: &mut Child,
+        deadline: Instant,
+        over_limit: &AtomicBool,
+    ) -> io::Result<Waited> {
         loop {
             if let Some(status) = child.try_wait()? {
                 return Ok(Waited::Exited(status));
             }
             if self.is_cancelled() {
                 return Ok(Waited::Cancelled);
+            }
+            if over_limit.load(Ordering::Relaxed) {
+                return Ok(Waited::OverLimit);
             }
             let now = Instant::now();
             if now >= deadline {
@@ -335,9 +384,15 @@ impl SystemRunner {
     }
 }
 
-fn read_all(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+/// Reads `pipe` to its end. Past `limit` bytes it sets `over_limit` and stops, which closes the
+/// pipe and gives up on what was read.
+fn read_all(pipe: impl Read, limit: usize, over_limit: &AtomicBool) -> io::Result<Vec<u8>> {
     let mut buf = Vec::new();
-    pipe.read_to_end(&mut buf)?;
+    pipe.take(limit as u64 + 1).read_to_end(&mut buf)?;
+    if buf.len() > limit {
+        over_limit.store(true, Ordering::Relaxed);
+        return Ok(Vec::new());
+    }
     Ok(buf)
 }
 
@@ -425,6 +480,60 @@ mod tests {
             "{err}"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A runner that accepts at most `bytes` of output.
+    fn runner_with_limit(bytes: usize) -> SystemRunner {
+        SystemRunner {
+            max_output_bytes: bytes,
+            ..SystemRunner::new()
+        }
+    }
+
+    fn is_too_large(result: &Result<CommandOutput, RunError>, expected: usize) -> bool {
+        matches!(result, Err(RunError::OutputTooLarge { limit, .. }) if *limit == expected)
+    }
+
+    #[test]
+    fn accepts_output_of_exactly_the_limit() {
+        let out = runner_with_limit(1000)
+            .run(&sh("printf %1000s; printf %1000s >&2"))
+            .unwrap();
+        assert_eq!((out.stdout.len(), out.stderr.len()), (1000, 1000));
+    }
+
+    #[test]
+    fn refuses_output_one_byte_over_the_limit_even_after_the_command_exits() {
+        for script in ["printf %1001s", "printf %1001s >&2"] {
+            let result = runner_with_limit(1000).run(&sh(script));
+            assert!(is_too_large(&result, 1000), "{script}");
+        }
+    }
+
+    #[test]
+    fn kills_a_command_that_never_stops_printing() {
+        let started = Instant::now();
+        let result = runner_with_limit(100_000).run(&CommandSpec::new("yes"));
+        assert!(is_too_large(&result, 100_000), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Closing its pipe would not end this command: it has nothing more to print.
+    #[test]
+    fn kills_a_command_that_lingers_after_printing_too_much() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = r#"echo $$ > "$1"; printf %2000s; exec sleep 30"#;
+        let spec = sh(script).arg("sh").arg(pid_file.to_str().unwrap());
+
+        let started = Instant::now();
+        let result = runner_with_limit(1000).run(&spec);
+
+        assert!(is_too_large(&result, 1000), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let pid = pid.trim().parse().unwrap();
+        assert!(!crate::provider_support::process::is_process_alive(pid));
     }
 
     #[test]
