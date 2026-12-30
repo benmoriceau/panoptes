@@ -16,7 +16,7 @@ mod tabs;
 mod text_area;
 
 pub use detail::{ComposerState, DetailState, LoadAnswer, LoadTicket};
-pub use error_log::ErrorLog;
+pub use error_log::{ErrorLog, failures};
 pub use filter::{SortMode, StatusFilter};
 pub use help::{HelpPage, HelpState};
 pub use modal::{

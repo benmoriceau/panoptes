@@ -4,7 +4,7 @@
 use super::App;
 use crate::tui::action::Effect;
 use crate::tui::state::{
-    ComposerState, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, find_session,
+    ComposerState, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, failures, find_session,
 };
 use panoptes_dash_protocol::{
     DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
@@ -23,7 +23,7 @@ impl App {
     pub(super) fn on_state(&mut self, mut state: DashboardState) -> Vec<Effect> {
         self.session_titles.apply_to_sessions(&mut state.sessions);
         // A provider error is shown while it lasts; one that was over at once can be read later.
-        for error in &self.state.errors {
+        for error in failures(&self.state.errors) {
             if !state.errors.contains(error) {
                 self.error_log.push(error.clone(), self.now_ms);
             }

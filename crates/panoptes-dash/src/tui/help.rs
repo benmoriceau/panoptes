@@ -10,7 +10,7 @@ use super::keymap::{
     HelpCommand, KeySpec, ModelActionCommand, NEW_SESSION, NEW_TAB_GROUP, NewSessionCommand,
     NewTabGroupCommand, RESTART_SESSION, SEARCH, SearchCommand, Target, merged_label,
 };
-use super::state::ErrorLog;
+use super::state::{ErrorLog, failures};
 use crate::format::format_relative_age;
 use crate::text::{display_width, wrap_text_lines};
 
@@ -104,8 +104,8 @@ pub fn lines(sections: &[HelpSection], width: usize) -> Vec<HelpLine> {
     out
 }
 
-/// The errors of this run, one after the other: those that last (`current`), those of `log`,
-/// and the warnings from the start.
+/// The errors of this run, one after the other: the failures among `current`, which last, those
+/// of `log`, and the warnings from the start.
 pub fn error_lines(
     current: &[String],
     log: &ErrorLog,
@@ -115,7 +115,7 @@ pub fn error_lines(
 ) -> Vec<HelpLine> {
     let text_width = width.saturating_sub(KEY_COLUMN);
     let mut out = Vec::new();
-    for text in current {
+    for text in failures(current) {
         push_row(&mut out, "now", text, text_width);
     }
     for error in log.iter() {

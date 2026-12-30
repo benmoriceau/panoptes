@@ -33,6 +33,7 @@ mod store;
 mod title;
 
 pub use conversation::ConversationService;
+pub use poll::is_loading_message;
 pub use quotas::QUOTA_STALE_AFTER;
 pub use send::CommandPolicy;
 

@@ -978,6 +978,44 @@ fn a_provider_error_can_be_read_after_it_is_over() {
 }
 
 #[test]
+fn a_provider_that_is_still_loading_is_not_an_error() {
+    let mut app = app();
+    let mut loading = sample_dashboard();
+    loading.errors = vec![
+        "claude-code: still loading sessions".into(),
+        "ag: still loading links".into(),
+    ];
+    handle(&mut app, AppEvent::StateUpdated(loading));
+    let footer = read_screen(&mut app);
+    assert!(footer.contains("claude-code: still loading sessions"));
+    assert!(!footer.contains("e: Errors"), "there is nothing to list");
+    act(&mut app, Action::OpenErrors);
+    let none = "No errors since the dashboard started";
+    assert!(read_screen(&mut app).contains(none));
+
+    handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
+    assert!(app.error_log.is_empty());
+    assert!(read_screen(&mut app).contains(none));
+}
+
+#[test]
+fn a_loading_provider_does_not_hide_the_failure_of_another() {
+    let mut app = app();
+    let mut state = sample_dashboard();
+    state.errors = vec![
+        "claude-code: still loading sessions".into(),
+        "ag: permission denied".into(),
+    ];
+    handle(&mut app, AppEvent::StateUpdated(state));
+    assert_eq!(app.error_hints().len(), 1);
+    act(&mut app, Action::OpenErrors);
+    assert!(read_screen(&mut app).contains("now ag: permission denied"));
+    handle(&mut app, AppEvent::StateUpdated(sample_dashboard()));
+    let logged: Vec<&str> = app.error_log.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(logged, ["ag: permission denied"]);
+}
+
+#[test]
 fn why_a_key_does_nothing_is_not_kept_as_an_error() {
     let mut app = app();
     act(&mut app, Action::RequestDeleteTabGroup);

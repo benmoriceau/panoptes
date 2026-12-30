@@ -15,6 +15,19 @@ use std::time::Duration;
 use tokio::task::{self, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
+/// What [`AdapterPolls::problems`] says, after the agent id, of a poll that has outlasted its
+/// round.
+const LOADING_SESSIONS: &str = "still loading sessions";
+const LOADING_LINKS: &str = "still loading links";
+
+/// Whether an entry of `DashboardState::errors` only says that a provider has not answered yet
+/// (`"<agent_id>: still loading sessions"`, or `links`). All the others report a failure.
+pub fn is_loading_message(entry: &str) -> bool {
+    entry
+        .split_once(": ")
+        .is_some_and(|(_, text)| [LOADING_SESSIONS, LOADING_LINKS].contains(&text))
+}
+
 /// The polls of every registered adapter.
 ///
 /// Dropping it gives up on the running polls without waiting for them.
@@ -120,12 +133,12 @@ impl AdapterPolls {
         self.adapters.iter().zip(slots).flat_map(
             |(PolledAdapter { agent_id, .. }, (sessions, links))| {
                 let sessions = match &sessions.failure {
-                    _ if sessions.late => Some(format!("{agent_id}: still loading sessions")),
+                    _ if sessions.late => Some(format!("{agent_id}: {LOADING_SESSIONS}")),
                     Some(failure) => Some(format!("{agent_id}: {failure}")),
                     None => None,
                 };
                 let links = match &links.failure {
-                    _ if links.late => Some(format!("{agent_id}: still loading links")),
+                    _ if links.late => Some(format!("{agent_id}: {LOADING_LINKS}")),
                     Some(failure) => Some(format!("{agent_id}: link poll failed: {failure}")),
                     None => None,
                 };
@@ -265,11 +278,12 @@ impl<T: Send + 'static> InFlight<T> {
 #[cfg(test)]
 mod tests {
     use crate::adapter::{AdapterRegistry, PollContext};
-    use crate::engine::{DashboardEngine, ONE_SHOT_POLL_TIMEOUT};
+    use crate::engine::{DashboardEngine, ONE_SHOT_POLL_TIMEOUT, is_loading_message};
     use crate::test_support::{FakeAdapter, link, lock, session};
     use panoptes_dash_protocol::{
         DashboardState, LinkDirection, PluginNotification, SessionStatus,
     };
+    use rstest::rstest;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -337,6 +351,16 @@ mod tests {
         agents
     }
 
+    #[rstest]
+    #[case::failure("ag: io failure")]
+    #[case::link_failure("ag: link poll failed: links offline")]
+    #[case::failure_about_loading("ag: io failure: still loading sessions")]
+    #[case::no_agent("still loading sessions")]
+    #[case::empty("")]
+    fn failures_are_not_loading_messages(#[case] entry: &str) {
+        assert!(!is_loading_message(entry));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_adapter_never_has_two_session_polls_running() {
         let slow = slow_adapter("slow", Duration::from_millis(2_500));
@@ -363,6 +387,7 @@ mod tests {
             let loading = dashboard.at(ms).await;
             assert_eq!(agents(&loading), ["fast"], "at {ms} ms");
             assert_eq!(loading.errors, ["slow: still loading sessions"]);
+            assert!(is_loading_message(&loading.errors[0]));
         }
         let loaded = dashboard.at(2_600).await;
         assert_eq!(agents(&loaded), ["fast", "slow"]);
@@ -411,6 +436,7 @@ mod tests {
         assert_eq!((loading.counts.total, loading.counts.working), (3, 1));
         assert_eq!(loading.links.len(), 1);
         assert_eq!(loading.errors, ["ag: still loading links"]);
+        assert!(is_loading_message(&loading.errors[0]));
 
         assert!(dashboard.at(6_100).await.links.is_empty());
         dashboard.stop().await;

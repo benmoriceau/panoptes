@@ -17,8 +17,8 @@ use super::action::{AppEvent, Effect};
 use super::keymap::{DASHBOARD, DETAIL, HintEntry, Placement, hints};
 use super::state::{
     ActiveTab, AppInfo, ErrorLog, GridView, LoadTicket, Modal, NOTICE_FAILURE_MS, Notice,
-    PendingAttachments, SearchQuery, Selection, TabSummary, ViewOptions, endpoint_of, tab_index,
-    tab_summaries, visible_sessions,
+    PendingAttachments, SearchQuery, Selection, TabSummary, ViewOptions, endpoint_of, failures,
+    tab_index, tab_summaries, visible_sessions,
 };
 use super::theme::SPINNER_FRAMES;
 use crate::group_summaries::GroupSummaryStore;
@@ -357,7 +357,7 @@ impl App {
     /// The hint of the key that lists the errors, to show after an error. Empty when none are
     /// listed, or when the open view does not have the key.
     pub fn error_hints(&self) -> Vec<HintEntry> {
-        let listed = !(self.state.errors.is_empty()
+        let listed = !(failures(&self.state.errors).next().is_none()
             && self.error_log.is_empty()
             && self.info.startup_warnings.is_empty());
         match &self.modal {

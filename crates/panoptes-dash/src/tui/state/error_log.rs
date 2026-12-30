@@ -1,5 +1,6 @@
 //! The errors of this run, kept after their notice is gone.
 
+use panoptes_dash_core::engine::is_loading_message;
 use std::collections::VecDeque;
 
 /// Errors kept; the oldest go first.
@@ -12,6 +13,12 @@ pub struct LoggedError {
     pub text: String,
     /// Unix time (ms) of the last time it was.
     pub at_ms: u64,
+}
+
+/// The entries of `DashboardState::errors` that report a failure; the others say that a provider
+/// is still loading.
+pub fn failures(errors: &[String]) -> impl Iterator<Item = &String> {
+    errors.iter().filter(|entry| !is_loading_message(entry))
 }
 
 /// The latest errors, newest first, each text once.
