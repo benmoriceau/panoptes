@@ -241,21 +241,25 @@ impl Widget for DashboardScreen<'_> {
 #[cfg(test)]
 mod tests {
     use crate::tab_groups::TabGroupStore;
+    use crate::tui::action::Action;
     use crate::tui::app::App;
     use crate::tui::state::{
         ActiveTab, AppInfo, ComposerState, ConfirmHideState, DetailState, LoadTicket, Modal,
         NOTICE_MS, NewTabGroupState, Notice,
     };
     use crate::tui::test_support::{
-        FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, app, app_with,
+        FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, act, app, app_with,
         app_with_groups, conversation, dashboard, endpoint, key, link, message, open_detail, press,
-        render_screen, sample_dashboard, select, selected_id, type_text,
+        render_screen, render_screen_buffer, sample_dashboard, select, selected_id, type_text,
     };
+    use crate::tui::theme::Theme;
     use crossterm::event::KeyCode;
     use panoptes_dash_core::display_text::is_unsafe_char;
     use panoptes_dash_protocol::{
         ConversationMessage, DashboardState, LinkDirection, MessageRole, SessionGroup,
     };
+
+    use ratatui::style::Color;
 
     fn assert_contains_all(rendered: &str, needles: &[&str]) {
         for needle in needles {
@@ -298,6 +302,51 @@ mod tests {
                 "?: Help",
             ],
         );
+    }
+
+    /// The terminal can be dark or light, so text has to be readable on both.
+    #[test]
+    fn no_screen_assumes_a_dark_or_a_light_background() {
+        let theme = Theme::default();
+        let on = |action| {
+            let mut app = app_with(linked_triangle(), TabGroupStore::new_in_memory());
+            act(&mut app, action);
+            app
+        };
+        let mut conversing = on(Action::ComposeToSelected);
+        type_text(&mut conversing, "hi");
+        if let Some(detail) = conversing.modal.detail_mut() {
+            let said = [
+                MessageRole::User,
+                MessageRole::Assistant,
+                MessageRole::System,
+            ]
+            .map(|role| message(role, "Said something"));
+            detail.conversation = Some(conversation(WAITING_ID, said.to_vec()));
+        }
+        for (screen, mut app) in [
+            (
+                "grid",
+                app_with(linked_triangle(), TabGroupStore::new_in_memory()),
+            ),
+            ("conversation", conversing),
+            ("help", on(Action::OpenHelp)),
+            ("search", on(Action::OpenSearch)),
+            ("group picker", on(Action::OpenAssignTabGroup)),
+            ("new group", on(Action::OpenNewTabGroup)),
+            ("new session", on(Action::OpenNewSession)),
+            ("restart", on(Action::OpenRestartSession)),
+            ("model", on(Action::OpenSelectModel)),
+            ("hide", on(Action::RequestHide)),
+        ] {
+            for cell in &render_screen_buffer(&mut app, 120, 40).content {
+                let highlighted = cell.bg == theme.accent;
+                assert!(highlighted || cell.bg == Color::Reset, "{screen}: {cell:?}");
+                let fixed = [Color::White, Color::Gray, Color::DarkGray, Color::Black];
+                let readable = highlighted || cell.symbol() == " " || !fixed.contains(&cell.fg);
+                assert!(readable, "{screen}: {cell:?}");
+            }
+        }
     }
 
     #[test]

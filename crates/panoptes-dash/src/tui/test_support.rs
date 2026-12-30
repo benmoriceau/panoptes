@@ -393,6 +393,11 @@ pub fn open_detail(app: &mut App, session_id: &str) -> Vec<Effect> {
 /// Runs the layout step and renders the whole screen at `width` x `height`, with the fixed
 /// clock in UTC.
 pub fn render_screen(app: &mut App, width: u16, height: u16) -> String {
+    buffer_text(&render_screen_buffer(app, width, height))
+}
+
+/// Like [`render_screen`], with the colours.
+pub fn render_screen_buffer(app: &mut App, width: u16, height: u16) -> Buffer {
     let area = Rect::new(0, 0, width, height);
     let frame = layout::update(app, area);
     let theme = Theme::default();
@@ -405,7 +410,7 @@ pub fn render_screen(app: &mut App, width: u16, height: u16) -> String {
         clock: ClockZone::Utc,
     }
     .render(area, &mut buf);
-    buffer_text(&buf)
+    buf
 }
 
 /// A [`SessionFocus`] that records the sessions it was asked to focus and always succeeds

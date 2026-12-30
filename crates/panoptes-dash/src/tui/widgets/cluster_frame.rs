@@ -51,6 +51,7 @@ impl Widget for ClusterFrame<'_> {
             area.x.saturating_add(1),
             i32::from(area.y) + 1 - i32::from(self.first_row),
             color,
+            self.theme.text_dim,
         );
     }
 }

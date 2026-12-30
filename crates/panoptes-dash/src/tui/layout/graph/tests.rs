@@ -257,7 +257,7 @@ fn render(cells: Vec<((u16, u16), WireCell)>) -> Buffer {
         wire_cells: cells.into_iter().collect(),
     };
     let mut buf = Buffer::empty(Rect::new(0, 0, 12, 10));
-    layout.render_wires(&mut buf, 0, 0, Color::Magenta);
+    layout.render_wires(&mut buf, 0, 0, Color::Magenta, Color::Blue);
     buf
 }
 
@@ -283,10 +283,10 @@ fn arrows_render_over_wires_in_the_base_colour() {
 }
 
 #[test]
-fn bare_labels_render_gray() {
+fn bare_labels_render_in_the_label_colour() {
     let buf = render(vec![((10, 2), cell(0, None, Some('3'), false))]);
     assert_eq!(buf[(10, 2)].symbol(), "3");
-    assert_eq!(buf[(10, 2)].fg, Color::Gray);
+    assert_eq!(buf[(10, 2)].fg, Color::Blue);
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn wires_are_drawn_relative_to_the_origin() {
         wire_cells: HashMap::from([((0, 0), cell(0, Some('▲'), None, false))]),
     };
     let mut buf = Buffer::empty(Rect::new(0, 0, 12, 10));
-    layout.render_wires(&mut buf, 5, 3, Color::Magenta);
+    layout.render_wires(&mut buf, 5, 3, Color::Magenta, Color::Blue);
     assert_eq!(buf[(5, 3)].symbol(), "▲");
 }
 

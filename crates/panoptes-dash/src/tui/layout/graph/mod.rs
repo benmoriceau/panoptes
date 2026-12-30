@@ -138,8 +138,16 @@ impl ClusterLayout {
 
     /// Draws the wiring into `buf` with the inside of the cluster box at
     /// `(origin_x, origin_y)`, which can lie above the buffer, clipped to the buffer.
-    /// Highlighted cells are bold light magenta, bare labels gray, everything else `base_color`.
-    pub fn render_wires(&self, buf: &mut Buffer, origin_x: u16, origin_y: i32, base_color: Color) {
+    /// Highlighted cells are bold light magenta, bare labels `label_color`, everything else
+    /// `base_color`.
+    pub fn render_wires(
+        &self,
+        buf: &mut Buffer,
+        origin_x: u16,
+        origin_y: i32,
+        base_color: Color,
+        label_color: Color,
+    ) {
         for (&(x, y), cell) in &self.wire_cells {
             let bx = origin_x.saturating_add(x);
             let Ok(by) = u16::try_from(origin_y.saturating_add(i32::from(y))) else {
@@ -154,7 +162,7 @@ impl ClusterLayout {
             let mut utf8 = [0u8; 4];
             buf[(bx, by)]
                 .set_symbol(ch.encode_utf8(&mut utf8))
-                .set_style(cell_style(cell, base_color));
+                .set_style(cell_style(cell, base_color, label_color));
         }
     }
 }
@@ -170,13 +178,13 @@ fn cell_glyph(cell: &WireCell) -> Option<char> {
     }
 }
 
-fn cell_style(cell: &WireCell, base_color: Color) -> Style {
+fn cell_style(cell: &WireCell, base_color: Color, label_color: Color) -> Style {
     if cell.highlighted {
         Style::default()
             .fg(Color::LightMagenta)
             .add_modifier(Modifier::BOLD)
     } else if cell.label_ch.is_some() && cell.mask == 0 && cell.arrow.is_none() {
-        Style::default().fg(Color::Gray)
+        Style::default().fg(label_color)
     } else {
         Style::default().fg(base_color)
     }

@@ -3,6 +3,10 @@
 //! Widgets never name a [`Color`] directly: they ask the [`Theme`] for a semantic colour
 //! (`accent`, `danger`, a status colour, a group badge colour…), so the whole look can be
 //! changed in one place.
+//!
+//! The terminal can have a dark or a light background, and does not say which. So text uses the
+//! terminal's own foreground ([`Color::Reset`]), and grey is one that is readable on both
+//! ([`MUTED`]), never white, black or an ANSI grey.
 
 use crate::format::StatusKind;
 use panoptes_dash_protocol::SessionStatus;
@@ -10,6 +14,11 @@ use ratatui::style::{Color, Modifier, Style};
 
 /// Braille spinner frames used to animate `working` sessions.
 pub const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// The grey `#767676` of the 256-colour palette, as far from black as from white: a contrast of
+/// 4.5 : 1 on either. The ANSI greys (7 and 8) are no use here, as each terminal theme has its
+/// own: they are near white in most, and the background itself in some.
+const MUTED: Color = Color::Indexed(243);
 
 /// Returns the spinner glyph for an animation frame counter (wraps around).
 pub fn spinner(frame: usize) -> &'static str {
@@ -46,7 +55,7 @@ pub struct Theme {
     pub accent_soft: Color,
     /// Primary text.
     pub text: Color,
-    /// Secondary text.
+    /// Secondary text: as readable as primary text, which stands out by being bold.
     pub text_dim: Color,
     /// De-emphasised text, separators and borders.
     pub text_muted: Color,
@@ -84,9 +93,9 @@ impl Default for Theme {
         Self {
             accent: Color::Cyan,
             accent_soft: Color::LightCyan,
-            text: Color::White,
-            text_dim: Color::Gray,
-            text_muted: Color::DarkGray,
+            text: Color::Reset,
+            text_dim: Color::Reset,
+            text_muted: MUTED,
             on_accent: Color::Black,
             success: Color::LightGreen,
             danger: Color::LightRed,
@@ -101,8 +110,8 @@ impl Default for Theme {
                 (StatusKind::WaitingForInput, Color::LightRed),
                 (StatusKind::Working, Color::Yellow),
                 (StatusKind::Idle, Color::Green),
-                (StatusKind::Close, Color::DarkGray),
-                (StatusKind::Unknown, Color::Gray),
+                (StatusKind::Close, MUTED),
+                (StatusKind::Unknown, Color::Reset),
             ]
             .map(|(kind, color)| StatusStyle {
                 color,
@@ -172,12 +181,12 @@ impl Theme {
         Style::default().fg(color).add_modifier(Modifier::BOLD)
     }
 
-    /// Muted (dark grey) text style.
+    /// Muted (grey) text style.
     pub fn muted(&self) -> Style {
         self.fg(self.text_muted)
     }
 
-    /// Secondary (grey) text style.
+    /// Secondary text style.
     pub fn dim(&self) -> Style {
         self.fg(self.text_dim)
     }
@@ -190,12 +199,12 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 
-    /// Block cursor drawn inside text inputs.
+    /// Block cursor drawn inside text inputs: the terminal's own colours, swapped.
     pub fn cursor(&self) -> Style {
         Style::default()
-            .fg(self.on_accent)
-            .bg(self.text)
-            .add_modifier(Modifier::BOLD)
+            .fg(Color::Reset)
+            .bg(Color::Reset)
+            .add_modifier(Modifier::BOLD | Modifier::REVERSED)
     }
 
     /// Style of the key part of a key hint.
@@ -237,6 +246,35 @@ mod tests {
         let theme = Theme::default();
         let colors: std::collections::HashSet<_> = theme.statuses.iter().map(|s| s.color).collect();
         assert_eq!(colors.len(), theme.statuses.len());
+    }
+
+    /// Contrast of two greys, from their sRGB level (WCAG 2).
+    fn contrast(a: u8, b: u8) -> f64 {
+        let luminance = |level: u8| {
+            let c = f64::from(level) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_is_readable_on_dark_and_light_backgrounds() {
+        let theme = Theme::default();
+        assert_eq!((theme.text, theme.text_dim), (Color::Reset, Color::Reset));
+        let Color::Indexed(index @ 232..) = theme.text_muted else {
+            panic!("{:?} depends on the terminal's palette", theme.text_muted);
+        };
+        // The palette's greys: 24 steps of 10, from 8.
+        let level = 8 + 10 * (index - 232);
+        for background in [0, 255] {
+            let ratio = contrast(level, background);
+            assert!(ratio >= 4.5, "{ratio:.2} on {background}");
+        }
     }
 
     #[test]
