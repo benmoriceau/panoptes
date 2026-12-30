@@ -3,8 +3,9 @@
 This crate defines how the `panoptes` dashboard talks to the coding agents it monitors. The
 dashboard knows nothing about any specific agent: it only asks questions defined here. Which
 sessions do you have? Which of them talk to each other? What was said in this one? It can
-also ask an agent to send a message to a session, start a new one, or resume a closed one.
-The agent answers with the types this crate defines.
+also ask an agent to send a message to a session, start a new one, resume a closed one,
+restart one, change its model or set its title. The agent answers with the types this crate
+defines.
 
 It is the contract between `panoptes` and every agent integration: the built-in providers
 (Claude Code, Antigravity) and third-party plugins built outside this repository. That is why
@@ -20,6 +21,7 @@ grows in backward-compatible ways.
 
 Every capability is a JSON-RPC method. The agent declares in its `ProviderManifest` which
 optional methods it supports, and the dashboard never calls a method whose flag is off.
+`agent.list_models` has no flag.
 
 | Capability | JSON-RPC method | Returns | Manifest flag |
 |---|---|---|---|
@@ -30,6 +32,10 @@ optional methods it supports, and the dashboard never calls a method whose flag 
 | Send a message to a live session | `agent.send_message` | `SendMessageResult` | `supports_send_message` |
 | Start a new session | `agent.start_session` | `StartSessionResult` | `supports_start_session` |
 | Resume a closed session | `agent.resume_session` | `ResumeSessionResult` | `supports_resume_session` |
+| Restart a session, optionally with another model | `agent.restart_session` | `RestartSessionResult` | `supports_restart_session` |
+| List the models a session can use | `agent.list_models` | `{ models: ModelOption[] }` | none: also called without `supports_model_selection` |
+| Change the model of a live session | `agent.set_model` | `SetModelResult` | `supports_model_selection` |
+| Set a session's title (at most 5 words) | `agent.set_title` | `SetTitleResult` | `supports_set_title` |
 | Shut down | `agent.shutdown` | `{ ok: true }` | always called |
 
 An agent with `supports_push` can also push updates without being asked:
@@ -97,14 +103,33 @@ pub trait PluginHandler {
         -> Result<SendMessageResult, PluginError>;
 
     /// agent.start_session: launch a new session in `params.cwd`, optionally with
-    /// `params.prompt`. Default: Method not found.
+    /// `params.prompt` and `params.model`. Default: Method not found.
     fn start_session(&mut self, params: StartSessionParams)
         -> Result<StartSessionResult, PluginError>;
 
-    /// agent.resume_session: reopen a session you last reported as closed.
-    /// Default: Method not found.
+    /// agent.resume_session: reopen a session you last reported as closed, optionally
+    /// with `params.model`. Default: Method not found.
     fn resume_session(&mut self, params: ResumeSessionParams)
         -> Result<ResumeSessionResult, PluginError>;
+
+    /// agent.restart_session: stop the session's process, if it runs, and reopen the
+    /// session, optionally with `params.model`. Check first everything that could keep it
+    /// from being reopened. Default: Method not found.
+    fn restart_session(&mut self, params: RestartSessionParams)
+        -> Result<RestartSessionResult, PluginError>;
+
+    /// agent.list_models: the models a session can use, in display order. Default: none.
+    fn list_models(&mut self) -> Result<Vec<ModelOption>, PluginError>;
+
+    /// agent.set_model: switch a live session to `params.model`.
+    /// Default: Method not found.
+    fn set_model(&mut self, params: SetModelParams)
+        -> Result<SetModelResult, PluginError>;
+
+    /// agent.set_title: name a session `params.title` (at most 5 words).
+    /// Default: Method not found.
+    fn set_title(&mut self, params: SetTitleParams)
+        -> Result<SetTitleResult, PluginError>;
 
     /// agent.shutdown: called before the reply is sent and the loop returns.
     fn on_shutdown(&mut self) {}
@@ -137,6 +162,9 @@ impl PluginHandler for MyAgent {
             supports_send_message: false,
             supports_start_session: false,
             supports_resume_session: false,
+            supports_restart_session: false,
+            supports_model_selection: false,
+            supports_set_title: false,
         }
     }
 
@@ -175,8 +203,8 @@ Attach it with `panoptes --plugin ./target/release/my-agent`, or drop the execut
 print to it: log to stderr or a file. You can unit-test a handler without a process by passing
 a `JsonRpcRequest` to `sdk::handle_request`.
 
-[`examples/mock_custom_agent.rs`][example] is a complete reference plugin. It implements every
-method: links, transcripts, send, start and resume.
+[`examples/mock_custom_agent.rs`][example] is a complete reference plugin. It implements links,
+transcripts, send, start, resume and titles.
 
 ### Without Rust
 
@@ -207,7 +235,8 @@ All types are in [`src/lib.rs`][lib]. Field-by-field tables are in
 | `SessionUsage` | Context tokens and limit, cumulative tokens (input, output, cache), `model`, estimated `cost_usd` |
 | `SessionEndpoint`, `SessionLink`, `LinkDirection` | Who talked to whom (`agent_id` + `session_id`), in which direction, how often, and when |
 | `SessionConversation`, `ConversationMessage`, `MessageRole` | A transcript as `user` / `assistant` / `tool` / `peer` / `system` messages |
-| `SendMessageResult`, `StartSessionParams`/`Result`, `ResumeSessionParams`/`Result` | The actions |
+| `SendMessageParams`/`Result`, `StartSessionParams`/`Result`, `ResumeSessionParams`/`Result`, `RestartSessionParams`/`Result`, `SetModelParams`/`Result`, `SetTitleParams`/`Result` | The actions |
+| `ModelOption` | A model that a session can use: `id` and `display_name` |
 | `DashboardState`, `StatusCounts`, `SessionGroup` | What `panoptes list --json` prints. Groups are computed by the dashboard, not by agents |
 | `JsonRpcRequest`, `JsonRpcResponse`, `JsonRpcError`, `PluginNotification` | The JSON-RPC envelopes |
 
@@ -230,21 +259,33 @@ pub trait AgentAdapter: Send + Sync {
     async fn poll_sessions(&self, ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>>;
     async fn poll_links(&self, ctx: &PollContext, sessions: &[SessionSnapshot])
         -> AdapterResult<Vec<SessionLink>>;                                 // default: none
+    async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>>;        // default: none
     async fn get_conversation(&self, session_id: &str)
         -> AdapterResult<SessionConversation>;                              // default: empty
     async fn send_message(&self, session: &SessionSnapshot, message: &SanitizedMessage,
         from: Option<&SessionEndpoint>) -> AdapterResult<SendMessageResult>; // default: unsupported
-    async fn start_session(&self, params: &StartSessionParams)
+    async fn start_session(&self, params: &StartSessionParams, options: &LaunchOptions)
         -> AdapterResult<StartSessionResult>;                               // default: unsupported
-    async fn resume_session(&self, session: &SessionSnapshot)
-        -> AdapterResult<ResumeSessionResult>;                              // default: unsupported
+    async fn resume_session(&self, session: &SessionSnapshot, model: Option<&str>,
+        options: &LaunchOptions) -> AdapterResult<ResumeSessionResult>;     // default: unsupported
+    async fn restart_session(&self, session: &SessionSnapshot, model: Option<&str>,
+        options: &LaunchOptions) -> AdapterResult<RestartSessionResult>;    // default: unsupported
+    async fn list_models(&self) -> AdapterResult<Vec<ModelOption>>;         // default: none
+    async fn set_model(&self, session: &SessionSnapshot, model: &str)
+        -> AdapterResult<SetModelResult>;                                   // default: unsupported
+    async fn set_title(&self, session: &SessionSnapshot, title: &str)
+        -> AdapterResult<SetTitleResult>;                                   // default: unsupported
+    fn not_running(&self) -> Option<String>;                                // default: None
     async fn shutdown(&self) {}
 }
 ```
 
-It differs from `PluginHandler` in three ways. It is `async`. `poll_links` receives the
-sessions found by the same poll. `send_message` and `resume_session` receive the engine's own
-copy of the session, as this adapter last reported it, instead of a bare id.
+It differs from `PluginHandler` in four ways. It is `async`. `poll_links` receives the
+sessions found by the same poll. The methods that act on a session receive the engine's own
+copy of it, as this adapter last reported it, instead of a bare id. Three things have no
+counterpart in the protocol: `poll_quota` (what is left of the account's usage limits),
+`LaunchOptions` (which terminal to open the session next to), and `not_running` (why a plugin
+that has stopped cannot answer).
 
 ### One shape for both providers
 
@@ -267,6 +308,9 @@ impl AgentAdapter for ClaudeAdapter {
             supports_send_message: true,
             supports_start_session: true,
             supports_resume_session: true,
+            supports_restart_session: true,
+            supports_model_selection: true,
+            supports_set_title: false,
         }
     }
 
@@ -279,8 +323,8 @@ impl AgentAdapter for ClaudeAdapter {
         .await
     }
 
-    // poll_links, get_conversation, send_message, start_session and resume_session
-    // follow the same pattern: clone the state, run it on the blocking pool.
+    // The other methods follow the same pattern: clone the state, run it on the
+    // blocking pool.
 }
 ```
 
@@ -301,6 +345,10 @@ impl AgentAdapter for ClaudeAdapter {
 | `send_message` | Re-reads the pid file and refuses a closed session, a session waiting on a prompt, or a reused PID (process start time later than the pid file). Then types into the terminal | CLI (`agy`) sessions only, never the IDE. Re-checks the presence lock, the `lsof` owner PID, the `ps` command line and the disk state. Then types into the terminal |
 | `start_session` | `claude [<prompt>]` in a new terminal tab (a prompt starting with `-` goes after `--`) | `agy [--prompt-interactive <prompt>]` in a new terminal tab |
 | `resume_session` | Checks that no live process runs the session and that its transcript still exists. Then runs `claude --resume=<id>` in the directory Claude Code filed the session under | CLI conversations only. Checks that no presence lock is held and that the conversation is still on disk. Then runs `agy --conversation=<id>` in its workspace, and refuses if that workspace is gone |
+| `restart_session` | Checks everything that can refuse the restart, proves that the PID is still the session's own `claude`, stops it with `SIGTERM`, then runs `claude --resume=<id> [--model=<model>]` as `resume_session` does. A closed session is only reopened | The same with the `agy` process that holds the presence lock, then `agy --conversation=<id> [--model=<model>]`. CLI conversations only |
+| `list_models` | From the model catalog on disk | From `agy models` |
+| `set_model` | Types `/model <model>` into the terminal, after the checks of `send_message` | Same |
+| `set_title` | Not supported (`supports_set_title: false`). The dashboard keeps the titles that `panoptes title set` gives a session itself | Same |
 
 Both providers return `session_id: None` from `start_session`: the new session shows up on the
 next poll.
