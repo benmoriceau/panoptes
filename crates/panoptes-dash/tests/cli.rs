@@ -21,6 +21,7 @@ fn help_lists_subcommands_and_global_options() {
         "--recent-hours <RECENT_HOURS>",
         "--plugin <PLUGINS>",
         "--provider-dir <AGENT_ID=DIR>",
+        "--no-quota",
         "--log-file <PATH>",
     ] {
         assert!(
@@ -37,6 +38,7 @@ fn help_lists_subcommands_and_global_options() {
 #[case::start("start", "<AGENT_ID>")]
 #[case::resume("resume", "<SESSION_ID>")]
 #[case::list_log_file("list", "--log-file <PATH>")]
+#[case::list_no_quota("list", "--no-quota")]
 fn subcommand_help(#[case] subcommand: &str, #[case] expected: &str) {
     Fixture::empty()
         .cmd()

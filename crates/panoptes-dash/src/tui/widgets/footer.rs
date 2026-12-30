@@ -474,6 +474,14 @@ mod tests {
     }
 
     #[test]
+    fn without_quotas_the_footer_is_one_row_of_key_hints() {
+        assert_eq!(quota_row_count(&[], None, ClockZone::Utc, 160), 0);
+        let out = render_with_quotas(&[], None, None, &[], &[], 160, 1);
+        assert!(out.contains("q: Quit"));
+        assert!(!out.contains("Quota") && !out.contains("Updated"));
+    }
+
+    #[test]
     fn wraps_multiple_providers_onto_a_second_row_when_narrower() {
         let quotas = sample_quotas();
         let rows = quota_row_count(&quotas, Some(FIXED_NOW_MS), ClockZone::Utc, 100);

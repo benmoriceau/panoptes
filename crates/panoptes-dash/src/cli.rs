@@ -53,6 +53,10 @@ pub struct GlobalArgs {
     )]
     pub provider_dirs: Vec<(String, PathBuf)>,
 
+    /// Don't check remaining account quotas (the dashboard otherwise asks each provider's usage service at launch, then every 30s)
+    #[arg(long, global = true)]
+    pub no_quota: bool,
+
     /// Append logs to this file (default: panoptes.log in the per-user state directory for the dashboard, stderr for subcommands)
     #[arg(long, global = true, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
@@ -444,6 +448,7 @@ mod tests {
                 recent_hours: 24,
                 plugins: Vec::new(),
                 provider_dirs: Vec::new(),
+                no_quota: false,
                 log_file: None,
             }
         );
@@ -641,6 +646,7 @@ mod tests {
     #[case::removed_no_server_option(&["--no-server"])]
     #[case::removed_api_send_option(&["--allow-api-send"])]
     #[case::negative_interval(&["--interval-ms", "-5"])]
+    #[case::no_quota_takes_no_value(&["--no-quota=false"])]
     #[case::provider_dir_missing_eq(&["--provider-dir", "agent-a"])]
     #[case::provider_dir_empty_id(&["--provider-dir", "=/tmp/a"])]
     #[case::provider_dir_empty_path(&["--provider-dir", "agent-a="])]
@@ -664,6 +670,7 @@ mod tests {
             "agent-a=/tmp/a",
             "--provider-dir",
             "agent-b=/tmp/b",
+            "--no-quota",
             "--log-file",
             "/tmp/c.log",
         ]);
@@ -684,6 +691,7 @@ mod tests {
                     ("agent-a".into(), PathBuf::from("/tmp/a")),
                     ("agent-b".into(), PathBuf::from("/tmp/b")),
                 ],
+                no_quota: true,
                 log_file: Some(PathBuf::from("/tmp/c.log")),
             }
         );
@@ -701,6 +709,13 @@ mod tests {
         let cli = parse(&["--recent-hours", "3", "--log-file", "/tmp/c.log", "list"]);
         assert_eq!(cli.global.recent_hours, 3);
         assert_eq!(cli.global.log_file, Some(PathBuf::from("/tmp/c.log")));
+    }
+
+    #[test]
+    fn no_quota_applies_to_the_dashboard_without_a_subcommand() {
+        let cli = parse(&["--no-quota"]);
+        assert_eq!(cli.command, None);
+        assert!(cli.global.no_quota);
     }
 
     #[rstest]

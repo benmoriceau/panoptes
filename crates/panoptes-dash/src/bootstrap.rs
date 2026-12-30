@@ -43,11 +43,8 @@ impl Runtime {
         let sources = plugin_sources(default_plugin_dir().as_deref(), &args.plugins);
         let warnings = start_plugins(&mut registry, sources, &plugin_tx).await;
 
-        let poll_ctx = PollContext {
-            recent_hours: args.recent_hours,
-        };
-        let engine = DashboardEngine::new(registry, poll_ctx, args.poll_interval())
-            .with_link_store(PeerLinkStore::default_path());
+        let engine =
+            configure_engine(registry, args).with_link_store(PeerLinkStore::default_path());
         let ingest = engine.ingest_sender();
         forward_notifications(plugin_rx, move |msg| {
             let ingest = ingest.clone();
@@ -56,6 +53,15 @@ impl Runtime {
 
         Self { engine, warnings }
     }
+}
+
+/// An engine over `registry` with the polling options of `args`.
+fn configure_engine(registry: AdapterRegistry, args: &GlobalArgs) -> DashboardEngine {
+    let poll_ctx = PollContext {
+        recent_hours: args.recent_hours,
+    };
+    DashboardEngine::new(registry, poll_ctx, args.poll_interval())
+        .with_quota_polling(!args.no_quota)
 }
 
 /// A plugin to start at launch.
@@ -184,8 +190,17 @@ impl EngineTask {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::Cli;
     #[cfg(unix)]
     use crate::test_support::write_executable;
+    use clap::Parser;
+    use panoptes_dash_core::adapter::AdapterResult;
+    use panoptes_dash_protocol::{
+        PROTOCOL_VERSION, ProviderManifest, ProviderQuota, SessionSnapshot,
+    };
+    use rstest::rstest;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::TempDir;
 
     fn remove_notification(session_id: &str) -> PluginNotification {
@@ -429,6 +444,86 @@ done
         task.await.unwrap();
 
         assert!(in_tx.is_closed());
+    }
+
+    /// A provider without sessions that counts its quota lookups.
+    #[derive(Default)]
+    struct QuotaCounter {
+        polls: AtomicUsize,
+    }
+
+    impl AgentAdapter for QuotaCounter {
+        fn manifest(&self) -> ProviderManifest {
+            ProviderManifest {
+                agent_id: "quota-counter".into(),
+                display_name: "Quota Counter".into(),
+                protocol_version: PROTOCOL_VERSION.into(),
+                supports_poll: true,
+                supports_push: false,
+                supports_send_message: false,
+                supports_start_session: false,
+                supports_resume_session: false,
+                supports_restart_session: false,
+                supports_model_selection: false,
+                supports_set_title: false,
+            }
+        }
+
+        fn poll_sessions<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _ctx: &'life1 PollContext,
+        ) -> Pin<Box<dyn Future<Output = AdapterResult<Vec<SessionSnapshot>>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn poll_quota<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> Pin<Box<dyn Future<Output = AdapterResult<Vec<ProviderQuota>>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[rstest]
+    #[case::default(&["panoptes"], true)]
+    #[case::no_quota(&["panoptes", "--no-quota"], false)]
+    #[tokio::test(start_paused = true)]
+    async fn dashboard_checks_quotas_unless_told_not_to(
+        #[case] argv: &[&str],
+        #[case] checks_quotas: bool,
+    ) {
+        let global = Cli::try_parse_from(argv).unwrap().global;
+        let provider = Arc::new(QuotaCounter::default());
+        let mut registry = AdapterRegistry::new();
+        registry.register(provider.clone());
+
+        let task = EngineTask::spawn(configure_engine(registry, &global));
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        task.stop().await.unwrap();
+
+        assert_eq!(provider.polls.load(Ordering::SeqCst) > 0, checks_quotas);
+    }
+
+    #[tokio::test]
+    async fn one_shot_poll_never_checks_quotas() {
+        let global = Cli::try_parse_from(["panoptes", "list"]).unwrap().global;
+        let provider = Arc::new(QuotaCounter::default());
+        let mut registry = AdapterRegistry::new();
+        registry.register(provider.clone());
+
+        let state = configure_engine(registry, &global).tick_once().await;
+
+        assert_eq!(provider.polls.load(Ordering::SeqCst), 0);
+        assert_eq!(state.quotas, Vec::new());
     }
 
     #[tokio::test]

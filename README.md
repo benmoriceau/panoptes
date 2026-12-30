@@ -58,7 +58,8 @@ them working together from one place.
   including tool calls and the messages it exchanged with its peers.
 - **Context, tokens and cost.** Context window usage (`Ctx: 175.8k/1M (18%)`), total tokens
   (`Tok: 3.96M`) and estimated spend in USD (`$4.34`) on each tile, with a total for the
-  dashboard.
+  dashboard. The footer shows what is left of your Claude Code and Antigravity session (5-hour)
+  and weekly quotas (see [Quota check](#quota-check)).
 - **Act without hunting for the right tab.** Jump to a session's terminal, send it a follow-up
   instruction, start a new session in a chosen folder, or resume a closed one. Works with
   `tmux`, WezTerm, kitty, iTerm2 and Terminal.app.
@@ -66,9 +67,10 @@ them working together from one place.
   filter and sort by status.
 - **Scriptable.** Everything the dashboard shows is also available from the CLI, with
   `--json` output. An [agent skill](#agent-skill) lets your agents query Panoptes themselves.
-- **Local and private.** Panoptes only reads the session files your agents already write. It
-  opens no port, sends nothing over the network, and types into a terminal only when you ask
-  it to (see [Security](#security)).
+- **Local and private.** Panoptes works from the session files your agents already write. It
+  opens no port, and types into a terminal only when you ask it to (see [Security](#security)).
+  The one network request it makes itself is the dashboard's [quota check](#quota-check), which
+  uses your Claude Code login and which `--no-quota` turns off.
 - **Extensible.** Claude Code and Antigravity are built in. Any other agent can be added as a
   plugin that speaks JSON-RPC over stdin/stdout.
 
@@ -81,7 +83,9 @@ them working together from one place.
 | Any other agent | A [plugin](#plugins) you write or install | Whatever the plugin reports |
 
 Both built-in providers can send messages to a session, start new sessions and resume closed
-ones. Override where a provider reads its state with `--provider-dir <AGENT_ID=DIR>`.
+ones. Override where a provider reads its state with `--provider-dir <AGENT_ID=DIR>`. The
+dashboard's [quota check](#quota-check) can also read the Claude Code login from the macOS
+Keychain.
 
 ## Quick start
 
@@ -194,6 +198,7 @@ Resuming runs the agent CLI's own resume command in a new tab, pane or window of
 | `--recent-hours <N>` | all | `24` | Include sessions closed within N hours (`0` disables the history scan) |
 | `--provider-dir <AGENT_ID=DIR>` | all | provider default | Override a built-in provider's state directory (repeatable) |
 | `--plugin <VALUE>` | all | none | Start a stdio plugin (repeatable, see [Plugins](#plugins)) |
+| `--no-quota` | dashboard | off | Turn the [quota check](#quota-check) off. Subcommands accept the flag, but never check quotas |
 | `--log-file <PATH>` | all | see [Logging](#logging) | Append logs to this file |
 
 ### Exit codes
@@ -297,7 +302,8 @@ To build a plugin or a new built-in provider step by step, follow
 Panoptes types text into real terminals and launches agent CLIs, so it is careful about when
 it does:
 
-- It opens no listening socket and makes no network requests.
+- It opens no listening socket. The only network request it makes itself is the dashboard's
+  [quota check](#quota-check).
 - A message is typed into a session only through the provider that discovered that session,
   only if that provider supports sending, and only after it checks again that the session is
   still live and not waiting on a confirmation prompt. Messages are sanitized and capped in
@@ -313,6 +319,27 @@ it does:
 
 The full set of rules is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#7-security-boundaries-runtime-files--logging).
+
+### Quota check
+
+To show your remaining quotas in the footer, the dashboard does this when it opens, then every
+30 seconds:
+
+- **Claude Code**, if `claude` is on your `PATH`: it reads your Claude Code OAuth token from
+  `~/.claude/.credentials.json` (or the directory set with `--provider-dir claude-code=DIR`). On
+  macOS, if it can't read that file, it reads the `Claude Code-credentials` Keychain item
+  instead. It then has `curl` request `https://api.anthropic.com/api/oauth/usage` with that
+  token. The token is passed to `curl` over stdin, so it never shows up in the process list, and
+  it is never logged or saved. Without a token, or with an expired one, no request is made.
+- **Antigravity**: it runs `agy usage --json`, which may contact Antigravity's own service.
+
+Nothing about your sessions is sent, and Panoptes makes no other network request itself. The
+agent CLIs it runs for you (to start or resume a session, or to list models with `agy models`)
+and the plugins you install do their own networking.
+
+To turn the check off, start the dashboard with `panoptes --no-quota`. It then reads no
+credentials, runs neither `curl` nor `agy usage`, and leaves the quotas out of the footer.
+`list`, `show` and the other subcommands never check quotas.
 
 ## Agent Skill
 

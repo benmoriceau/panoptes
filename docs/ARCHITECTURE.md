@@ -34,7 +34,7 @@ flowchart LR
 `panoptes` is built in Rust (`tokio` + `ratatui` + `crossterm`):
 
 - **Sub-second TUI responsiveness**: immediate-mode rendering with negligible CPU/RAM overhead, no GC pauses, and single-binary distribution.
-- **No server**: the TUI, the polling engine and the plugin host share one Tokio runtime and talk over in-process channels; `panoptes` opens no network port.
+- **No server**: the TUI, the polling engine and the plugin host share one Tokio runtime and talk over in-process channels; `panoptes` opens no network port. Its only outgoing request is the dashboard's quota check (see [Security Summary](#security-summary)).
 - **Shared typed schema**: `panoptes-dash-protocol` guarantees that the TUI, CLI `--json` output, built-in providers, and Rust plugins speak identical wire types.
 
 ---
@@ -51,6 +51,7 @@ flowchart TD
         Terminals["Host Terminals (tmux, Terminal.app, iTerm2, WezTerm, kitty)"]
         UserTTY["User TTY (crossterm input / ratatui frames)"]
         GroupsFile["groups.json"]
+        Usage["Usage lookups (curl to api.anthropic.com, agy usage)"]
     end
 
     subgraph Providers["Providers & Plugin Host"]
@@ -74,6 +75,7 @@ flowchart TD
 
     ProviderFiles <-->|"spawn_blocking file/DB reads"| Builtins
     Builtins -->|"spawn_blocking ps + paste + launch"| Terminals
+    Builtins -->|"poll_quota every 30s, unless --no-quota"| Usage
     Plugin <-->|"NDJSON stdin/stdout pipes"| PluginProc
     Plugin -->|"plugin_tx mpsc(1024)"| Relay
     Relay -->|"ingest_tx mpsc(1024)"| Store
@@ -109,6 +111,7 @@ flowchart TD
 | `plugin_tx` / `plugin_rx` | `tokio::sync::mpsc` (`1024`) | `StdioPluginAdapter` (`read_loop`) → `forward_notifications` | Awaits room when full; stalls `read_loop` rather than dropping plugin notifications. |
 | `ingest_tx` / `ingest_rx` | `tokio::sync::mpsc` (`1024`, `INGEST_CAPACITY`) | `forward_notifications` → `DashboardEngine` | Relay awaits room (`send`), which pauses the plugin's `read_loop`. Engine also drains `ingest_rx` during `poll_while_ingesting()`. |
 | `dismiss_tx` / `dismiss_rx` | `tokio::sync::mpsc::unbounded` | TUI `EffectRunner` → `DashboardEngine` | Drained immediately after `ingest_rx` so user dismissals win over simultaneous pushes. |
+| `quota_tx` / `quota_rx` | `tokio::sync::mpsc` (`2`) | quota poller task → `DashboardEngine::run` | Hands over each background quota refresh. The poller is not spawned when quota polling is off. |
 | `shutdown_tx` / `shutdown_rx` | `tokio::sync::watch<bool>` | `EngineTask::stop` → `DashboardEngine::run` | Triggers clean shutdown: closes `ingest_rx` first, then calls `shutdown()` on every registered adapter. |
 | `targets_tx` / `targets_rx` | `tokio::sync::watch<Arc<SendTargets>>` | `DashboardEngine` → `ConversationService` | Provider-verified polled session snapshots (send and resume targets). Updated **before** `state_tx` on every publish so clients reacting to state can immediately send or resume. |
 | `state_tx` / `state_rx` | `tokio::sync::watch<DashboardState>` | `DashboardEngine` → TUI event loop | Latest snapshot; coalesces intermediate states if a consumer is busy. |
@@ -305,7 +308,7 @@ sequenceDiagram
 
 | Mode | Engine Lifecycle | Primary I/O |
 |---|---|---|
-| **Dashboard** (no subcommand) | `EngineTask::spawn` background loop | Full-screen `ratatui` TUI on TTY; logs to `panoptes.log` (`info` default) |
+| **Dashboard** (no subcommand) | `EngineTask::spawn` background loop, plus the quota poller unless `--no-quota` is given | Full-screen `ratatui` TUI on TTY; logs to `panoptes.log` (`info` default) |
 | **`list`** | Single `engine.tick_once().await` | Table or `DashboardState` JSON on stdout; warnings/logs on stderr |
 | **`show`** | Single `engine.tick_once().await` + `get_conversation` | Transcript or `SessionConversation` JSON on stdout; warnings/logs on stderr |
 | **`send`** | Single `engine.tick_once().await` + `send_message` | Receipt or `SendMessageResult` JSON on stdout; errors on stderr, exit `1` on failure |
@@ -338,6 +341,10 @@ Startup order in `Runtime::start`:
 - **Peer Link Store (`peer_links.rs`)**:
   - Confirmed sends with a sender endpoint (`panoptes send --from ...` / `PANOPTES_SESSION_ID` / ancestor-PID auto-detection) are wrapped in `[Panoptes Peer from <agent_id>/<session_id>]` and persisted atomically to `<config_dir>/panoptes/links.json` (guarded on Unix by `flock` on `links.json.lock`).
   - `DashboardEngine::tick_once` reloads `links.json` off the Tokio runtime (cached by `(len, mtime_ms)`) so cross-agent links between built-in providers and plugins appear live without polling agent-specific transports.
+- **Quota Polling (`mod.rs`)**:
+  - `DashboardEngine::run` spawns a background task that calls `AgentAdapter::poll_quota` on every adapter when the engine starts, then every 30 s (`QUOTA_POLL_INTERVAL`, with a 12 s timeout per adapter), in a task of its own rather than as part of the session polls. Results are published as `DashboardState::quotas` and shown in the TUI footer. Failures are logged at `debug` level only.
+  - `DashboardEngine::with_quota_polling(false)` (the CLI's `--no-quota`) leaves that task out, so `poll_quota` is never called: no credential is read and no lookup command runs. The one-shot subcommands use `tick_once` or no poll at all, and never look quotas up.
+  - The built-in lookups are `claude/quota.rs` and `antigravity/quota.rs` in `crates/panoptes-dash-providers/src/`. Plugins have no quota method.
 - **Link Merging (`links.rs`)**:
   - Collects raw links from all polled sources, pushed sources, and the persisted `PeerLinkStore`, drops self-loops and links referencing unknown sessions, treats `LinkDirection::Unknown` as `Bidirectional`, and collapses each unordered endpoint pair into a single `SessionLink` (upgrading opposite or bidirectional observations to `Bidirectional` with normalized `(low, high)` endpoints, keeping max `message_count` and `last_activity_ms`, and preserving the most recent non-empty summary). Sorted by `last_activity_ms` descending.
   - Built-in providers (`claude`, `antigravity`) share `panoptes_peers.rs` and track only panoptes-protocol transcript evidence (`panoptes send` commands and `[Panoptes Peer from ...]` envelopes), ignoring agent-specific transports (`SendMessage`, `/tmp/cc-socks`, `<cross-session-message>`, native `send_message`, `parent_conversation_id`).
@@ -462,7 +469,11 @@ For the complete end-to-end playbook (discovery, protocol mapping, templates, te
 
 ### Security Summary
 
-- **No network surface**: `panoptes` opens no listening socket; the only inputs are the user's keys and CLI arguments, provider state files, and the stdout of plugins the user installed or named.
+- **No listening socket**: `panoptes` accepts no connections. Its inputs are the user's keys and CLI arguments, its own config files, provider state files, the output of the local commands it runs (including the quota check below), and the stdout of plugins the user installed or named.
+- **One outgoing request, the quota check**: the running dashboard looks up the remaining account quotas when it starts, then every 30 s. The one-shot subcommands never do. `--no-quota` turns the check off: no credential is read and neither command below runs.
+  - **Claude Code** (only if `claude` is on `PATH`): reads the OAuth access token from `<claude_dir>/.credentials.json` or, on macOS when that file cannot be read, from the `Claude Code-credentials` Keychain item (through `security find-generic-password`). It then runs `curl` for a single GET of `https://api.anthropic.com/api/oauth/usage`. The request carries the token and two fixed headers (`anthropic-beta: oauth-2025-04-20` and `User-Agent: claude-code/2.0`), and nothing about the user's sessions. The token goes to `curl` over stdin (`-K -`), never in argv, and is never logged or written to disk. `curl` runs with `-q`, so the user's `~/.curlrc` cannot change how the token is handled; proxy environment variables such as `HTTPS_PROXY` still apply. Without a token, or with an expired one, no request is made.
+  - **Antigravity**: runs `agy usage --json`. `agy` does its own lookup and may contact its own service; `panoptes` passes it nothing else.
+  - `panoptes` makes no other network request itself. The agent CLIs it runs on the user's behalf (starting or resuming a session, or `agy models` to list models) and plugins do their own networking.
 - **No unverified terminal injection**: messages sent via the TUI or CLI only reach sessions reported by a `supports_send_message` provider's own poll. Pushed sessions are display-only, and plugin sessions are never typed into by the core. Session launches validate working directories against control characters, sanitize prompts, and route strictly through providers declaring `supports_start_session`.
 - **Verified resumes**: only closed sessions reported by a `supports_resume_session` provider's own poll can be resumed, through that provider, which re-checks the session on disk before launching anything. Pushed sessions are never resumed.
 - **Restarts never lose a session to a refusal**: the same rules apply to restarts through a `supports_restart_session` provider, which stops a live process only after checking that the session can be reopened.

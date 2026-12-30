@@ -10,7 +10,7 @@ use panoptes_dash_protocol::{
     SessionLink, SessionSnapshot, SessionStatus, StartSessionParams, StartSessionResult,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -208,6 +208,8 @@ pub(crate) struct FakeAdapter {
     pub(crate) links: Mutex<Vec<SessionLink>>,
     pub(crate) quotas: Mutex<Vec<ProviderQuota>>,
     pub(crate) quota_error: Mutex<Option<String>>,
+    /// How many times `poll_quota` was called.
+    pub(crate) quota_polls: AtomicUsize,
     pub(crate) conversations: Mutex<HashMap<String, SessionConversation>>,
     pub(crate) poll_error: Mutex<Option<String>>,
     pub(crate) links_error: Mutex<Option<String>>,
@@ -249,6 +251,7 @@ impl FakeAdapter {
             links: Mutex::new(Vec::new()),
             quotas: Mutex::new(Vec::new()),
             quota_error: Mutex::new(None),
+            quota_polls: AtomicUsize::new(0),
             conversations: Mutex::new(HashMap::new()),
             poll_error: Mutex::new(None),
             links_error: Mutex::new(None),
@@ -439,6 +442,7 @@ impl AgentAdapter for FakeAdapter {
     }
 
     async fn poll_quota(&self) -> AdapterResult<Vec<ProviderQuota>> {
+        self.quota_polls.fetch_add(1, Ordering::SeqCst);
         if let Some(err) = lock(&self.quota_error).clone() {
             return Err(AdapterError::other(err));
         }
