@@ -200,12 +200,18 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
 ```json
 {
   "cwd": "/path/to/repo",
-  "prompt": "Add unit tests for the new endpoint"
+  "prompt": "Add unit tests for the new endpoint",
+  "title": "Backend API",
+  "allow_subagents": false,
+  "context_files": ["/docs/api.md"]
 }
 ```
 
   - `cwd` (`string?`, optional, omitted when `null`): working directory for the new session. Must not contain control characters; blank strings normalize to `null` (provider default).
   - `prompt` (`string?`, optional, omitted when `null`): initial prompt to pass when starting the session. Blank strings normalize to `null`; non-empty prompts are sanitized with the same rules as `agent.send_message` (max `16_000` chars).
+  - `title` (`string?`, optional, omitted when `null`): display name / tile title to pass when starting the session (for Claude Code, `--name=<title>`). Must not contain control characters; blank strings normalize to `null`.
+  - `allow_subagents` (`bool?`, optional, omitted when `null`): enables (`true`) or disables (`false`) sub-agents in the launched session (for Claude Code, `false` passes `--disallowed-tools=Agent,Task`).
+  - `context_files` (`string[]`, optional, omitted when empty): file paths attached to the session as extra context (for Claude Code, deduplicated `--add-dir=<parent_dir>` flags excluding `cwd`). Must not contain control characters.
 
 - **`StartSessionResult`**:
 

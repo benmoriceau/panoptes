@@ -183,6 +183,16 @@ panoptes summary set <group> [--action "<ongoing action>"]... [--idle "<idle ses
 panoptes summary get [<group>] [--json]
 panoptes summary clear <group> [--json]
 
+# Create, inspect, start, and message factories (blueprints, restricted Manager, and Units)
+panoptes factory create <name> [--cwd <dir>] [--json]
+panoptes factory add-unit <factory> --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--json]
+panoptes factory remove-unit <factory> "<unit title>" [--json]
+panoptes factory list [--json]
+panoptes factory show <name> [--json]
+panoptes factory delete <name> [--json]
+panoptes factory start <name> [--json]
+panoptes factory ask <name> "<request>" [--json]
+
 # Attach a third-party stdio plugin (see "Plugins" below)
 panoptes --plugin ./target/release/examples/mock_custom_agent
 ```
@@ -241,6 +251,7 @@ On the dashboard:
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `n` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
+| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, and start a factory with its fixed dispatch-only **Factory Manager**). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to the factory, and direct messaging to individual Units is blocked |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |
@@ -275,7 +286,8 @@ In the conversation window:
 | `M` | Open the "Select Model" dialog |
 | `Esc` / `Enter` / `q` | Close the window |
 
-Tab groups are saved in `groups.json` (and control-plane status summaries in `summaries/`) in the platform config directory:
+Tab groups are saved in `groups.json`, factory blueprints and active instances in `factories.json`,
+and control-plane status summaries in `summaries/` in the platform config directory:
 `~/Library/Application Support/panoptes/` on macOS, `$XDG_CONFIG_HOME/panoptes/` or
 `~/.config/panoptes/` on Linux.
 
@@ -293,7 +305,7 @@ Empty lock files in `locks/`, in the per-user state directory that also holds th
 | Mode | Destination | Default level |
 |---|---|---|
 | Dashboard (no subcommand) | `--log-file`, else `panoptes.log` in the per-user state directory: `~/Library/Caches/panoptes/` (macOS), `$XDG_STATE_HOME/panoptes/` or `~/.local/state/panoptes/` (Linux), `%LOCALAPPDATA%\panoptes\` (Windows) | `info` |
-| `list`, `show`, `send`, `start`, `resume`, `restart`, `model`, `summary` | stderr, or `--log-file` | `warn` |
+| `list`, `show`, `send`, `start`, `resume`, `restart`, `model`, `summary`, `title`, `factory` | stderr, or `--log-file` | `warn` |
 
 Set the level with `PANOPTES_LOG` (falls back to `RUST_LOG`), using
 [`tracing` filter directives](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives):

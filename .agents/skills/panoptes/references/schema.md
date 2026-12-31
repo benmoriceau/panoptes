@@ -140,12 +140,15 @@ Failures print `Error: <reason>` on stderr instead, and exit with status `1`.
 
 ## `StartSessionParams` & `StartSessionResult` (`start --json`)
 
-Parameters built from `--cwd` and `--prompt` (`StartSessionParams`, both fields optional; this is also the `agent.start_session` params object sent to plugins):
+Parameters built from `--cwd`, `--prompt`, `--model`, and optional factory launch fields (`StartSessionParams`, all fields optional; this is also the `agent.start_session` params object sent to plugins):
 
 ```json
 {
   "cwd": "/path/to/repo",
-  "prompt": "Audit the API routes"
+  "prompt": "Audit the API routes",
+  "title": "Backend API",
+  "allow_subagents": false,
+  "context_files": ["/docs/api.md"]
 }
 ```
 

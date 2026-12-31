@@ -150,6 +150,25 @@ Everything that can refuse a restart is checked before the live process is stopp
 "$BIN" title clear <session-id-or-prefix> [--json]
 ```
 
+### Manage Factories (Blueprints, Manager & Units)
+
+```bash
+# Create, inspect, and update saved factory blueprints (stored in factories.json)
+"$BIN" factory create "<name>" [--cwd <dir>] [--json]
+"$BIN" factory add-unit "<factory>" --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--json]
+"$BIN" factory remove-unit "<factory>" "<unit title>" [--json]
+"$BIN" factory list [--json]
+"$BIN" factory show "<name>" [--json]
+"$BIN" factory delete "<name>" [--json]
+
+# Start a factory (launches its restricted Factory Manager and all defined Units)
+"$BIN" factory start "<name>" [--json]
+
+# Send work to a running factory's Factory Manager (dispatches to Units or refuses if no Unit matches)
+"$BIN" factory ask "<name>" "<request>" [--json]
+```
+```
+
 `title set` validates the 5-word functional title limit, calls `agent.set_title` when the provider declares `supports_set_title`, and persists the title atomically under `<config_dir>/panoptes/titles.json` so `list` and the dashboard update live across all coding agents.
 
 If a file under `<config_dir>/panoptes/` is damaged, commands treat it as empty and print a warning on stderr. The next save (`summary set`, `title set`, …) first moves it to the `<file>.corrupt-<unix ms>` backup named in that warning; report the backup to the user rather than deleting it. Saving fails with exit status `1` if the file cannot be read or backed up.
