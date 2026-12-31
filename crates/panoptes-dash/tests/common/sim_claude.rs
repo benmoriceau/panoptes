@@ -313,8 +313,14 @@ json_escape() {{
 }}
 
 is_resume=0
+name_from_flag=0
 session_id=""
 initial_prompt=""
+args_log="$SIM_STATE/args_$PID"
+: > "$args_log"
+for raw_arg in "$@"; do
+  printf '%s\n' "$raw_arg" >> "$args_log"
+done
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --resume=*)
@@ -325,6 +331,22 @@ while [ "$#" -gt 0 ]; do
     --resume)
       is_resume=1
       session_id="$2"
+      shift 2
+      ;;
+    --name=*)
+      SIM_PEER_NAME="${{1#--name=}}"
+      name_from_flag=1
+      shift
+      ;;
+    --name)
+      SIM_PEER_NAME="$2"
+      name_from_flag=1
+      shift 2
+      ;;
+    --disallowed-tools=*|--disallowedTools=*|--add-dir=*|--model=*)
+      shift
+      ;;
+    --disallowed-tools|--disallowedTools|--add-dir|--model)
       shift 2
       ;;
     --)
@@ -372,7 +394,11 @@ write_status() {{
   fi
   if [ -n "$SIM_PEER_NAME" ]; then
     pn_esc=$(json_escape "$SIM_PEER_NAME")
-    extra="$extra,\"name\":\"$pn_esc\""
+    if [ "$name_from_flag" -eq 1 ]; then
+      extra="$extra,\"name\":\"$pn_esc\",\"nameSource\":\"user\""
+    else
+      extra="$extra,\"name\":\"$pn_esc\""
+    fi
   fi
   printf '{{"pid":%s,"sessionId":"%s","cwd":"%s","startedAt":%s,"kind":"interactive","status":"%s"%s}}\n' \
     "$PID" "$session_id" "$CWD_ESC" "$STARTED_AT" "$st" "$extra" > "$PID_FILE.tmp"

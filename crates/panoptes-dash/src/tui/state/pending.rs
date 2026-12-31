@@ -15,6 +15,10 @@ use std::collections::HashSet;
 /// How long a pending launch waits for its session to appear before expiring (2 minutes).
 pub const PENDING_ATTACHMENT_TTL_MS: u64 = 120_000;
 
+/// Grace period during which a pending launch with an `expected_title` only matches a session
+/// carrying that title or peer name, before falling back to `cwd` + `started_at_ms` ranking.
+pub const EXPECTED_TITLE_FALLBACK_MS: u64 = 10_000;
+
 /// A session launch started through the app, optionally targeting a tab group once discovered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAttachment {
@@ -33,15 +37,23 @@ pub struct PendingAttachment {
     pub created_ms: u64,
     /// Whether this launched session should also be recorded as the group's control plane.
     pub is_control_plane: bool,
+    /// Expected session title or peer name (from `--name`) for deterministic matching.
+    pub expected_title: Option<String>,
+    /// Factory unit title to bind this session to in `FactoryStore`, if any.
+    pub factory_unit: Option<String>,
 }
 
 /// Outcome of matching pending launches against newly discovered sessions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiscoveryOutcome {
     /// Whether at least one session was newly recorded as app-created.
     pub recorded_any: bool,
     /// Whether at least one session was assigned to a tab group (requiring a save).
     pub assigned_any: bool,
+    /// Factory unit bindings discovered during this pass: `(group, unit_title, endpoint)`.
+    pub matched_units: Vec<(String, String, SessionEndpoint)>,
+    /// Expected titles discovered for matched sessions: `(endpoint, expected_title)`.
+    pub matched_titles: Vec<(SessionEndpoint, String)>,
 }
 
 /// FIFO queue of recently launched sessions waiting to be discovered.
@@ -87,9 +99,17 @@ impl PendingAttachments {
         }
     }
 
-    /// Matches pending launches (FIFO) against newly-appeared open sessions in `sessions`,
-    /// recording each match in `app_created` and assigning it to its target group (if any) in
+    /// Matches pending launches against newly-appeared open sessions in `sessions`, recording
+    /// each match in `app_created` and assigning it to its target group (if any) in
     /// `tab_groups`.
+    ///
+    /// Uses three deterministic passes so concurrent factory launches in the same `cwd` never
+    /// steal each other's sessions:
+    /// 1. Entries with `expected_title` match sessions whose `title` or `peer_name` equals it
+    ///    (ignoring ASCII case).
+    /// 2. Entries without `expected_title` match by `cwd` + `started_at_ms` ranking.
+    /// 3. Entries with `expected_title` older than [`EXPECTED_TITLE_FALLBACK_MS`] fall back to
+    ///    `cwd` + `started_at_ms` ranking for providers that do not echo `--name`.
     pub fn apply_discovered(
         &mut self,
         sessions: &[SessionSnapshot],
@@ -103,47 +123,129 @@ impl PendingAttachments {
         }
 
         let mut outcome = DiscoveryOutcome::default();
-        let mut remaining = Vec::with_capacity(self.entries.len());
-        for pending in self.entries.drain(..) {
+        let mut claimed: HashSet<SessionEndpoint> = HashSet::new();
+        let drained: Vec<PendingAttachment> = std::mem::take(&mut self.entries);
+
+        let try_match = |pending: &PendingAttachment,
+                         require_title: bool,
+                         claimed: &mut HashSet<SessionEndpoint>,
+                         tab_groups: &mut TabGroupStore,
+                         app_created: &mut HashSet<SessionEndpoint>,
+                         outcome: &mut DiscoveryOutcome|
+         -> bool {
             let best = sessions
                 .iter()
                 .filter(|s| {
+                    let ep = SessionEndpoint {
+                        agent_id: s.agent_id.clone(),
+                        session_id: s.session_id.clone(),
+                    };
                     s.agent_id == pending.agent_id
                         && s.status.is_open()
                         && !pending.known.contains(&s.session_id)
-                        && !app_created.contains(&SessionEndpoint {
-                            agent_id: s.agent_id.clone(),
-                            session_id: s.session_id.clone(),
-                        })
+                        && !app_created.contains(&ep)
+                        && !claimed.contains(&ep)
                         && (pending.group.is_none()
                             || tab_groups.group_for(&s.agent_id, &s.session_id).is_none())
+                        && (!require_title || title_matches(s, pending.expected_title.as_deref()))
                 })
                 .max_by(|a, b| compare_candidates(a, b, pending.cwd.as_deref()));
 
-            if let Some(matched) = best {
-                let ep = SessionEndpoint {
-                    agent_id: matched.agent_id.clone(),
-                    session_id: matched.session_id.clone(),
-                };
-                if app_created.insert(ep.clone()) {
-                    outcome.recorded_any = true;
-                }
-                if let Some(group) = pending.group.as_deref() {
-                    let assigned = if pending.is_control_plane {
-                        tab_groups.set_control_plane(group, Some(ep)).is_ok()
-                    } else {
-                        tab_groups
-                            .assign_session(&matched.agent_id, &matched.session_id, Some(group))
-                            .is_ok()
-                    };
-                    if assigned {
-                        outcome.assigned_any = true;
-                    }
-                }
-            } else {
-                remaining.push(pending);
+            let Some(matched) = best else {
+                return false;
+            };
+            let ep = SessionEndpoint {
+                agent_id: matched.agent_id.clone(),
+                session_id: matched.session_id.clone(),
+            };
+            claimed.insert(ep.clone());
+            if app_created.insert(ep.clone()) {
+                outcome.recorded_any = true;
             }
+            if let Some(group) = pending.group.as_deref() {
+                let assigned = if pending.is_control_plane {
+                    tab_groups
+                        .set_control_plane(group, Some(ep.clone()))
+                        .is_ok()
+                } else {
+                    tab_groups
+                        .assign_session(&matched.agent_id, &matched.session_id, Some(group))
+                        .is_ok()
+                };
+                if assigned {
+                    outcome.assigned_any = true;
+                }
+                if let Some(unit_title) = pending.factory_unit.as_deref() {
+                    outcome.matched_units.push((
+                        group.to_string(),
+                        unit_title.to_string(),
+                        ep.clone(),
+                    ));
+                }
+            }
+            if let Some(expected_title) = pending.expected_title.as_deref() {
+                outcome
+                    .matched_titles
+                    .push((ep, expected_title.to_string()));
+            }
+            true
+        };
+
+        // Pass 1: exact title/peer_name matches.
+        let mut after_pass1 = Vec::with_capacity(drained.len());
+        for pending in drained {
+            if pending.expected_title.is_some()
+                && try_match(
+                    &pending,
+                    true,
+                    &mut claimed,
+                    tab_groups,
+                    app_created,
+                    &mut outcome,
+                )
+            {
+                continue;
+            }
+            after_pass1.push(pending);
         }
+
+        // Pass 2: untitled launches match by cwd + recency.
+        let mut after_pass2 = Vec::with_capacity(after_pass1.len());
+        for pending in after_pass1 {
+            if pending.expected_title.is_none()
+                && try_match(
+                    &pending,
+                    false,
+                    &mut claimed,
+                    tab_groups,
+                    app_created,
+                    &mut outcome,
+                )
+            {
+                continue;
+            }
+            after_pass2.push(pending);
+        }
+
+        // Pass 3: expired expected_title grace window falls back to cwd + recency.
+        let mut remaining = Vec::with_capacity(after_pass2.len());
+        for pending in after_pass2 {
+            let aged = now_ms.saturating_sub(pending.created_ms) >= EXPECTED_TITLE_FALLBACK_MS;
+            if aged
+                && try_match(
+                    &pending,
+                    false,
+                    &mut claimed,
+                    tab_groups,
+                    app_created,
+                    &mut outcome,
+                )
+            {
+                continue;
+            }
+            remaining.push(pending);
+        }
+
         self.entries = remaining;
         outcome
     }
@@ -182,6 +284,17 @@ fn compare_candidates(
         .cmp(&b_cwd)
         .then_with(|| a.started_at_ms.cmp(&b.started_at_ms))
         .then_with(|| a.session_id.cmp(&b.session_id))
+}
+
+fn title_matches(session: &SessionSnapshot, expected: Option<&str>) -> bool {
+    let Some(expected) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    session.title.eq_ignore_ascii_case(expected)
+        || session
+            .peer_name
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(expected))
 }
 
 fn cwd_matches(session_cwd: Option<&str>, requested_cwd: Option<&str>) -> bool {
@@ -229,7 +342,135 @@ mod tests {
             known: known.iter().map(|s| (*s).to_string()).collect(),
             created_ms,
             is_control_plane: false,
+            expected_title: None,
+            factory_unit: None,
         }
+    }
+
+    #[test]
+    fn expected_title_matches_out_of_order_factory_sessions_without_swapping() {
+        let mut store = store_with(&["Acme"]);
+        let mut app_created = HashSet::new();
+        let mut queue = PendingAttachments::default();
+        queue.push(PendingAttachment {
+            ticket: 1,
+            agent_id: AGENT_ID.into(),
+            group: Some("Acme".into()),
+            cwd: Some("/tmp/acme".into()),
+            known: HashSet::new(),
+            created_ms: FIXED_NOW_MS,
+            is_control_plane: true,
+            expected_title: Some("Factory Manager".into()),
+            factory_unit: None,
+        });
+        queue.push(PendingAttachment {
+            ticket: 2,
+            agent_id: AGENT_ID.into(),
+            group: Some("Acme".into()),
+            cwd: Some("/tmp/acme".into()),
+            known: HashSet::new(),
+            created_ms: FIXED_NOW_MS,
+            is_control_plane: false,
+            expected_title: Some("Backend API".into()),
+            factory_unit: Some("Backend API".into()),
+        });
+        queue.push(PendingAttachment {
+            ticket: 3,
+            agent_id: AGENT_ID.into(),
+            group: Some("Acme".into()),
+            cwd: Some("/tmp/acme".into()),
+            known: HashSet::new(),
+            created_ms: FIXED_NOW_MS,
+            is_control_plane: false,
+            expected_title: Some("Frontend UI".into()),
+            factory_unit: Some("Frontend UI".into()),
+        });
+
+        // First poll sees only Frontend UI — Manager must NOT steal it!
+        let front = SessionBuilder::new("s-front")
+            .cwd("/tmp/acme")
+            .title("Frontend UI")
+            .build();
+        let out = queue.apply_discovered(
+            std::slice::from_ref(&front),
+            &mut store,
+            &mut app_created,
+            FIXED_NOW_MS + 1_000,
+        );
+        assert!(out.assigned_any);
+        assert!(store.control_plane_for("Acme").is_none());
+        assert_eq!(out.matched_units.len(), 1);
+        assert_eq!(out.matched_units[0].1, "Frontend UI");
+        assert_eq!(queue.len(), 2);
+
+        // Next poll sees Backend API and Factory Manager (by peer_name).
+        let back = SessionBuilder::new("s-back")
+            .cwd("/tmp/acme")
+            .title("Backend API")
+            .build();
+        let mgr = SessionBuilder::new("s-mgr")
+            .cwd("/tmp/acme")
+            .title("Control plane prompt")
+            .peer("Factory Manager")
+            .build();
+        let out = queue.apply_discovered(
+            &[front, back, mgr],
+            &mut store,
+            &mut app_created,
+            FIXED_NOW_MS + 2_000,
+        );
+        assert!(queue.is_empty());
+        assert_eq!(
+            store
+                .control_plane_for("Acme")
+                .map(|e| e.session_id.as_str()),
+            Some("s-mgr")
+        );
+        assert_eq!(out.matched_units[0].1, "Backend API");
+        assert_eq!(out.matched_units[0].2.session_id, "s-back");
+    }
+
+    #[test]
+    fn expected_title_falls_back_to_cwd_after_grace_period() {
+        let mut store = store_with(&["Acme"]);
+        let mut app_created = HashSet::new();
+        let mut queue = PendingAttachments::default();
+        queue.push(PendingAttachment {
+            ticket: 1,
+            agent_id: AGENT_ID.into(),
+            group: Some("Acme".into()),
+            cwd: Some("/tmp/acme".into()),
+            known: HashSet::new(),
+            created_ms: FIXED_NOW_MS,
+            is_control_plane: false,
+            expected_title: Some("Backend API".into()),
+            factory_unit: Some("Backend API".into()),
+        });
+        let untitled = SessionBuilder::new("s-1")
+            .cwd("/tmp/acme")
+            .title("Some provider auto title")
+            .build();
+
+        // Within grace window: waits for exact title.
+        let out = queue.apply_discovered(
+            std::slice::from_ref(&untitled),
+            &mut store,
+            &mut app_created,
+            FIXED_NOW_MS + EXPECTED_TITLE_FALLBACK_MS - 1,
+        );
+        assert!(!out.assigned_any);
+        assert_eq!(queue.len(), 1);
+
+        // After grace window: attaches by cwd fallback.
+        let out = queue.apply_discovered(
+            &[untitled],
+            &mut store,
+            &mut app_created,
+            FIXED_NOW_MS + EXPECTED_TITLE_FALLBACK_MS,
+        );
+        assert!(out.assigned_any);
+        assert!(queue.is_empty());
+        assert_eq!(out.matched_units[0].1, "Backend API");
     }
 
     #[test]

@@ -9,6 +9,8 @@ mod confirm_delete;
 mod confirm_delete_tab_group;
 mod dashboard;
 mod detail;
+mod factory_input;
+mod factory_modal;
 mod new_session;
 mod new_tab_group;
 mod restart_session;
@@ -28,7 +30,13 @@ impl App {
             return Some(Action::Quit);
         }
         match &mut self.modal {
-            Modal::None => dashboard::handle_key(key),
+            Modal::None => {
+                if self.factory_input.focused && self.active_factory_name().is_some() {
+                    self.factory_input.handle_key(key)
+                } else {
+                    dashboard::handle_key(key)
+                }
+            }
             Modal::NewSession(dialog) => dialog.handle_key(key),
             Modal::NewTabGroup(dialog) => dialog.handle_key(key),
             Modal::AssignTabGroup(picker) => picker.handle_key(key),
@@ -36,25 +44,34 @@ impl App {
             Modal::ConfirmDeleteTabGroup(confirm) => confirm.handle_key(key),
             Modal::RestartSession(dialog) => dialog.handle_key(key),
             Modal::SelectModel(dialog) => dialog.handle_key(key),
+            Modal::Factory(modal) => {
+                modal.handle_key(key, &self.factories, self.info.default_cwd.as_deref())
+            }
             Modal::Detail(detail) => detail.handle_key(key),
         }
     }
 
     /// Inserts pasted text into the focused text input (the tab group name, the new-session
-    /// dialog, or the message composer); ignored when no text input has the focus.
+    /// dialog, factory editor, manager input bar, or the message composer); ignored when no text
+    /// input has the focus.
     pub fn paste(&mut self, text: &str) {
         match &mut self.modal {
+            Modal::None => {
+                if self.factory_input.focused && self.active_factory_name().is_some() {
+                    self.factory_input.paste(text);
+                }
+            }
             Modal::NewSession(dialog) => dialog.paste(text),
             Modal::NewTabGroup(dialog) => dialog.paste(text),
             Modal::RestartSession(dialog) => dialog.paste(text),
             Modal::SelectModel(dialog) => dialog.paste(text),
+            Modal::Factory(modal) => modal.paste(text),
             Modal::Detail(detail) => {
                 if let Some(composer) = detail.composer.as_mut() {
                     composer.paste(text);
                 }
             }
-            Modal::None
-            | Modal::AssignTabGroup(_)
+            Modal::AssignTabGroup(_)
             | Modal::ConfirmDelete(_)
             | Modal::ConfirmDeleteTabGroup(_) => {}
         }

@@ -906,7 +906,7 @@ fn plus_key_opens_new_session_modal_and_submits_selected_agent() {
             params: panoptes_dash_protocol::StartSessionParams {
                 cwd: Some("/tmp/minesweeper".into()),
                 prompt: Some("Audit docs".into()),
-                model: None,
+                ..Default::default()
             },
             co_locate_with: None,
         }]
@@ -1872,4 +1872,323 @@ fn group_session_start_resume_and_restart_co_locate_with_open_control_plane_excl
             ..
         }]
     ));
+}
+
+// --- factories ---
+
+fn factory_ready_app() -> App {
+    let mut state = sample_dashboard();
+    state
+        .providers
+        .push(panoptes_dash_protocol::ProviderManifest {
+            agent_id: "claude-code".into(),
+            display_name: "Claude Code".into(),
+            protocol_version: panoptes_dash_protocol::PROTOCOL_VERSION.into(),
+            supports_poll: true,
+            supports_push: false,
+            supports_send_message: true,
+            supports_start_session: true,
+            supports_resume_session: true,
+            supports_restart_session: true,
+            supports_model_selection: true,
+            supports_set_title: false,
+        });
+    let mut app = App::new(
+        crate::tui::state::AppInfo {
+            interval_ms: 1000,
+            startup_warnings: Vec::new(),
+            default_cwd: Some("/tmp/acme".into()),
+        },
+        state,
+        TabGroupStore::new_in_memory(),
+    );
+    app.now_ms = FIXED_NOW_MS;
+    app
+}
+
+#[test]
+fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
+    let mut app = factory_ready_app();
+
+    // Open Factories modal -> New Blueprint.
+    press(&mut app, key(KeyCode::Char('F')));
+    assert!(matches!(app.modal, Modal::Factory(_)));
+    press(&mut app, key(KeyCode::Char('n')));
+
+    // Enter name "Acme" and folder stays "/tmp/acme".
+    type_text(&mut app, "Acme");
+    // Open Add Unit with Ctrl+A.
+    press(&mut app, ctrl('a'));
+    type_text(&mut app, "Backend API");
+    press(&mut app, key(KeyCode::Tab)); // Role
+    type_text(&mut app, "Builds HTTP endpoints");
+    press(&mut app, key(KeyCode::Tab)); // DocumentInput
+    type_text(&mut app, "/docs/api.md");
+    press(&mut app, key(KeyCode::Enter)); // attach doc
+    press(&mut app, key(KeyCode::Tab)); // DocumentList
+    press(&mut app, key(KeyCode::Tab)); // WorkInSubUnit
+    press(&mut app, key(KeyCode::Char(' '))); // toggle on
+    press(&mut app, ctrl('s')); // save unit back to blueprint
+
+    // Save blueprint (Ctrl+S).
+    let effects = press(&mut app, ctrl('s'));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::SaveFactories(_)))
+    );
+    let saved = app.factories.blueprint("Acme").expect("blueprint saved");
+    assert_eq!(saved.units.len(), 1);
+    assert_eq!(saved.units[0].title, "Backend API");
+    assert_eq!(saved.units[0].attached_documents, ["/docs/api.md"]);
+    assert!(saved.units[0].work_in_sub_unit);
+
+    // Start factory from the list (Enter).
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(app.active_tab, ActiveTab::TabGroup("Acme".into()));
+    assert_eq!(app.active_factory_name(), Some("Acme"));
+
+    let starts: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::StartSession {
+                agent_id, params, ..
+            } => Some((agent_id.as_str(), params)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[0].0, "claude-code");
+    assert_eq!(starts[0].1.title.as_deref(), Some("Factory Manager"));
+    assert_eq!(starts[0].1.allow_subagents, Some(false));
+    assert!(
+        starts[0]
+            .1
+            .prompt
+            .as_deref()
+            .unwrap()
+            .contains("this factory is not able to perform it")
+    );
+    assert_eq!(starts[1].0, "claude-code");
+    assert_eq!(starts[1].1.title.as_deref(), Some("Backend API"));
+    assert_eq!(starts[1].1.allow_subagents, Some(true));
+    assert_eq!(starts[1].1.context_files, ["/docs/api.md"]);
+
+    // Simulate out-of-order discovery: unit appears first, then manager.
+    let unit_sess = SessionBuilder::new("u-backend-1")
+        .agent("claude-code", "Claude Code")
+        .cwd("/tmp/acme")
+        .title("Backend API")
+        .status(SessionStatus::Idle)
+        .build();
+    let mgr_sess = SessionBuilder::new("mgr-acme-1")
+        .agent("claude-code", "Claude Code")
+        .cwd("/tmp/acme")
+        .title("Auto prompt title")
+        .peer("Factory Manager")
+        .status(SessionStatus::Idle)
+        .build();
+    let mut state = app.state.clone();
+    state.sessions.push(unit_sess);
+    handle(&mut app, AppEvent::StateUpdated(state.clone()));
+    assert!(app.tab_groups.control_plane_for("Acme").is_none());
+    assert!(
+        app.factories
+            .open_unit_session("Acme", "Backend API", &app.state.sessions)
+            .is_some()
+    );
+
+    state.sessions.push(mgr_sess);
+    handle(&mut app, AppEvent::StateUpdated(state));
+    assert_eq!(
+        app.tab_groups
+            .control_plane_for("Acme")
+            .map(|e| e.session_id.as_str()),
+        Some("mgr-acme-1")
+    );
+
+    // Direct messaging to a non-manager factory unit from detail modal is refused.
+    open_detail(&mut app, "u-backend-1");
+    press(&mut app, key(KeyCode::Char('m')));
+    assert!(app.modal.detail().unwrap().composer.is_none());
+    assert!(notice_text(&app).contains("Factory Manager"));
+    press(&mut app, key(KeyCode::Esc));
+
+    // Pressing `m` on the Factory tab focuses the inline Manager input bar.
+    press(&mut app, key(KeyCode::Char('m')));
+    assert!(app.factory_input.focused);
+    type_text(&mut app, "Build login route");
+    let send_effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        send_effects,
+        [Effect::SendMessage {
+            target: SessionEndpoint {
+                agent_id: "claude-code".into(),
+                session_id: "mgr-acme-1".into(),
+            },
+            label: "Factory Manager".into(),
+            message: "Build login route".into(),
+        }]
+    );
+
+    // Send failure restores draft and error into the Manager input bar.
+    handle(
+        &mut app,
+        AppEvent::MessageSent {
+            target: SessionEndpoint {
+                agent_id: "claude-code".into(),
+                session_id: "mgr-acme-1".into(),
+            },
+            label: "Factory Manager".into(),
+            result: Err("tmux unavailable".into()),
+        },
+    );
+    assert_eq!(app.factory_input.editor.text(), "Build login route");
+    assert_eq!(app.factory_input.error.as_deref(), Some("tmux unavailable"));
+    assert!(app.factory_input.focused);
+
+    // Deleting the factory tab group removes the active instance while keeping the blueprint.
+    press(&mut app, key(KeyCode::Esc)); // unfocus input
+    press(&mut app, key(KeyCode::Char('D')));
+    press(&mut app, key(KeyCode::Char('y')));
+    assert!(!app.factories.is_factory("Acme"));
+    assert!(app.factories.blueprint("Acme").is_some());
+}
+
+#[test]
+fn factory_refuses_starting_empty_blueprint_or_colliding_group() {
+    let mut app = factory_ready_app();
+    let empty_bp = crate::factories::FactoryBlueprint::new("Empty", Some("/tmp/acme".into()));
+    app.factories.save_blueprint(&empty_bp, None).unwrap();
+    let effects = act(&mut app, Action::StartFactory("Empty".into()));
+    assert!(effects.is_empty());
+    assert!(notice_is_error(&app));
+    assert!(notice_text(&app).contains("no units"));
+
+    app.tab_groups.create_group("Taken").unwrap();
+    let mut taken_bp = crate::factories::FactoryBlueprint::new("Taken", Some("/tmp/acme".into()));
+    taken_bp.units.push(crate::factories::UnitSpec {
+        title: "API".into(),
+        role: "Builds API".into(),
+        attached_documents: Vec::new(),
+        work_in_sub_unit: false,
+        agent_id: None,
+    });
+    app.factories.save_blueprint(&taken_bp, None).unwrap();
+    let effects = act(&mut app, Action::StartFactory("Taken".into()));
+    assert!(effects.is_empty());
+    assert!(notice_is_error(&app));
+    assert!(notice_text(&app).contains("not a factory"));
+}
+
+#[test]
+fn plus_on_factory_tab_opens_unit_editor_and_adds_unit_to_blueprint() {
+    let mut app = factory_ready_app();
+    let mut bp = crate::factories::FactoryBlueprint::new("Acme", Some("/tmp/acme".into()));
+    bp.units.push(crate::factories::UnitSpec {
+        title: "API".into(),
+        role: "Builds API".into(),
+        attached_documents: Vec::new(),
+        work_in_sub_unit: false,
+        agent_id: None,
+    });
+    app.factories.save_blueprint(&bp, None).unwrap();
+    app.tab_groups.create_group("Acme").unwrap();
+    app.factories
+        .upsert_instance(crate::factories::FactoryInstance {
+            group: "Acme".into(),
+            blueprint_name: "Acme".into(),
+            agent_id: "claude-code".into(),
+            cwd: Some("/tmp/acme".into()),
+            units: bp.units.clone(),
+            started: true,
+            unit_sessions: Vec::new(),
+        });
+    app.set_active_tab(ActiveTab::TabGroup("Acme".into()));
+
+    press(&mut app, key(KeyCode::Char('+')));
+    assert!(matches!(
+        &app.modal,
+        Modal::Factory(m) if matches!(m.view, crate::tui::state::FactoryModalView::UnitEditor { .. })
+    ));
+    type_text(&mut app, "QA");
+    press(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "Runs tests");
+    let effects = press(&mut app, ctrl('s'));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::SaveFactories(_)))
+    );
+    assert_eq!(app.factories.blueprint("Acme").unwrap().units.len(), 2);
+}
+
+#[test]
+fn factory_tab_renders_summary_manager_input_and_tiles() {
+    use crate::tui::test_support::render_screen;
+
+    let mut app = factory_ready_app();
+    let mut bp = crate::factories::FactoryBlueprint::new("Acme", Some("/tmp/acme".into()));
+    bp.units.push(crate::factories::UnitSpec {
+        title: "Backend API".into(),
+        role: "Builds API".into(),
+        attached_documents: Vec::new(),
+        work_in_sub_unit: false,
+        agent_id: None,
+    });
+    app.factories.save_blueprint(&bp, None).unwrap();
+    app.tab_groups.create_group("Acme").unwrap();
+    let mgr_ep = SessionEndpoint {
+        agent_id: "claude-code".into(),
+        session_id: "mgr-1".into(),
+    };
+    let unit_ep = SessionEndpoint {
+        agent_id: "claude-code".into(),
+        session_id: "u-1".into(),
+    };
+    app.tab_groups
+        .set_control_plane("Acme", Some(mgr_ep))
+        .unwrap();
+    app.tab_groups
+        .assign_session("claude-code", "u-1", Some("Acme"))
+        .unwrap();
+    app.factories
+        .upsert_instance(crate::factories::FactoryInstance {
+            group: "Acme".into(),
+            blueprint_name: "Acme".into(),
+            agent_id: "claude-code".into(),
+            cwd: Some("/tmp/acme".into()),
+            units: bp.units.clone(),
+            started: true,
+            unit_sessions: Vec::new(),
+        });
+    app.factories
+        .bind_unit_session("Acme", "Backend API", unit_ep);
+    app.state.sessions = vec![
+        SessionBuilder::new("mgr-1")
+            .agent("claude-code", "Claude Code")
+            .title("Factory Manager")
+            .status(SessionStatus::Idle)
+            .build(),
+        SessionBuilder::new("u-1")
+            .agent("claude-code", "Claude Code")
+            .title("Backend API")
+            .status(SessionStatus::Working)
+            .build(),
+    ];
+    app.set_active_tab(ActiveTab::TabGroup("Acme".into()));
+
+    let screen = render_screen(&mut app, 120, 32);
+    assert!(screen.contains("❖ Acme"), "{screen}");
+    assert!(screen.contains("Summary · ❖ Acme"), "{screen}");
+    assert!(screen.contains("Manager Input · ❖ Acme"), "{screen}");
+    assert!(screen.contains("Factory Manager"), "{screen}");
+    assert!(screen.contains("Backend API"), "{screen}");
+    let summary_pos = screen.find("Summary · ❖ Acme").unwrap();
+    let input_pos = screen.find("Manager Input · ❖ Acme").unwrap();
+    assert!(
+        summary_pos < input_pos,
+        "Manager input must appear below Summary"
+    );
 }

@@ -116,6 +116,8 @@ pub enum Command {
     Summary(SummaryArgs),
     /// Read, set, or clear a session's concise functional title (max 5 words)
     Title(TitleArgs),
+    /// Manage factory blueprints, start factories, and send work to a Factory Manager
+    Factory(FactoryArgs),
 }
 
 impl Command {
@@ -131,6 +133,7 @@ impl Command {
             Self::Model(_) => "model",
             Self::Summary(_) => "summary",
             Self::Title(_) => "title",
+            Self::Factory(_) => "factory",
         }
     }
 }
@@ -418,6 +421,137 @@ pub struct TitleClearArgs {
     pub json: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryArgs {
+    /// Factory operation to perform
+    #[command(subcommand)]
+    pub action: FactoryAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum FactoryAction {
+    /// List saved factory blueprints
+    List(FactoryListArgs),
+    /// Show one factory blueprint and its active instance state
+    Show(FactoryShowArgs),
+    /// Create a new factory blueprint (with a fixed Factory Manager)
+    Create(FactoryCreateArgs),
+    /// Add a unit to a saved factory blueprint
+    AddUnit(FactoryAddUnitArgs),
+    /// Remove a unit from a saved factory blueprint
+    RemoveUnit(FactoryRemoveUnitArgs),
+    /// Delete a saved factory blueprint
+    Delete(FactoryDeleteArgs),
+    /// Start a factory (launches its Factory Manager and all defined units)
+    Start(FactoryStartArgs),
+    /// Send a request to a running factory's Factory Manager
+    Ask(FactoryAskArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryListArgs {
+    /// Output blueprints as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryShowArgs {
+    /// Factory blueprint name
+    pub name: String,
+
+    /// Output as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryCreateArgs {
+    /// Factory blueprint name
+    pub name: String,
+
+    /// Optional working directory for the manager and units
+    #[arg(long, value_name = "DIR")]
+    pub cwd: Option<PathBuf>,
+
+    /// Output the created blueprint as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryAddUnitArgs {
+    /// Factory blueprint name
+    pub factory: String,
+
+    /// Unit tile title
+    #[arg(long, value_name = "TITLE")]
+    pub title: String,
+
+    /// Description of what the unit is responsible for
+    #[arg(long, value_name = "ROLE")]
+    pub role: String,
+
+    /// Optional document path to attach to the unit's context (repeatable)
+    #[arg(long = "doc", value_name = "PATH")]
+    pub docs: Vec<PathBuf>,
+
+    /// Enable sub-agents (`work in sub-unit`) for this unit's session
+    #[arg(long)]
+    pub sub_unit: bool,
+
+    /// Output the updated blueprint as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryRemoveUnitArgs {
+    /// Factory blueprint name
+    pub factory: String,
+
+    /// Title of the unit to remove
+    pub title: String,
+
+    /// Output the updated blueprint as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryDeleteArgs {
+    /// Factory blueprint name
+    pub name: String,
+
+    /// Output the deleted blueprint as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryStartArgs {
+    /// Factory blueprint name to start
+    pub name: String,
+
+    /// Output launch receipts as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryAskArgs {
+    /// Factory name
+    pub name: String,
+
+    /// Message requesting work from the Factory Manager
+    #[arg(required = true, num_args = 1..)]
+    pub message: Vec<String>,
+
+    /// Output SendMessageResult as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,6 +759,59 @@ mod tests {
             action: SummaryAction::Clear(SummaryClearArgs {
                 group: "Backend".into(),
                 json: true,
+            })
+        })
+    )]
+    #[case::factory_create(
+        &["factory", "create", "Acme", "--cwd", "/tmp/acme", "--json"],
+        Command::Factory(FactoryArgs {
+            action: FactoryAction::Create(FactoryCreateArgs {
+                name: "Acme".into(),
+                cwd: Some(PathBuf::from("/tmp/acme")),
+                json: true,
+            })
+        })
+    )]
+    #[case::factory_add_unit(
+        &[
+            "factory",
+            "add-unit",
+            "Acme",
+            "--title",
+            "Backend API",
+            "--role",
+            "Builds endpoints",
+            "--doc",
+            "/docs/a.md",
+            "--sub-unit",
+        ],
+        Command::Factory(FactoryArgs {
+            action: FactoryAction::AddUnit(FactoryAddUnitArgs {
+                factory: "Acme".into(),
+                title: "Backend API".into(),
+                role: "Builds endpoints".into(),
+                docs: vec![PathBuf::from("/docs/a.md")],
+                sub_unit: true,
+                json: false,
+            })
+        })
+    )]
+    #[case::factory_start(
+        &["factory", "start", "Acme", "--json"],
+        Command::Factory(FactoryArgs {
+            action: FactoryAction::Start(FactoryStartArgs {
+                name: "Acme".into(),
+                json: true,
+            })
+        })
+    )]
+    #[case::factory_ask(
+        &["factory", "ask", "Acme", "Add", "health", "check"],
+        Command::Factory(FactoryArgs {
+            action: FactoryAction::Ask(FactoryAskArgs {
+                name: "Acme".into(),
+                message: vec!["Add".into(), "health".into(), "check".into()],
+                json: false,
             })
         })
     )]

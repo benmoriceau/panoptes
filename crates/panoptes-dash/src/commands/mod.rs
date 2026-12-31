@@ -2,6 +2,7 @@
 //! `impl Write` so tests can render into a buffer.
 
 pub mod dashboard;
+pub mod factory;
 pub mod list;
 pub mod model;
 pub mod restart;

@@ -22,6 +22,8 @@ impl App {
     /// reload at a time).
     pub(super) fn on_state(&mut self, mut state: DashboardState) -> Vec<Effect> {
         self.session_titles.apply_to_sessions(&mut state.sessions);
+        self.factories
+            .apply_to_sessions(&mut state.sessions, &self.tab_groups);
         self.state = state;
         self.ensure_valid_active_tab();
         let discovered = self.pending_attachments.apply_discovered(
@@ -30,10 +32,36 @@ impl App {
             &mut self.app_created_sessions,
             self.now_ms,
         );
-        self.sync_selection();
         let mut effects = Vec::new();
+        let mut bound_unit = false;
+        for (group, unit_title, ep) in discovered.matched_units {
+            if self.factories.bind_unit_session(&group, &unit_title, ep) {
+                bound_unit = true;
+            }
+        }
+        let mut titled_any = false;
+        for (ep, expected) in discovered.matched_titles {
+            if panoptes_dash_protocol::title::validate_session_title(&expected).is_ok()
+                && self.session_titles.set(&ep, &expected).is_ok()
+            {
+                titled_any = true;
+            }
+        }
+        if bound_unit || titled_any {
+            self.session_titles
+                .apply_to_sessions(&mut self.state.sessions);
+            self.factories
+                .apply_to_sessions(&mut self.state.sessions, &self.tab_groups);
+        }
+        self.sync_selection();
         if discovered.assigned_any {
             effects.push(self.save_tab_groups());
+        }
+        if bound_unit {
+            effects.push(self.save_factories());
+        }
+        if titled_any {
+            effects.push(Effect::SaveSessionTitles(self.session_titles.clone()));
         }
         if let Some(dir) = self.group_summaries.persist_dir() {
             effects.push(Effect::ReloadGroupSummaries(dir.to_path_buf()));
@@ -212,6 +240,13 @@ impl App {
             Ok(delivery) => {
                 let via = delivery.map(|d| format!(" ({d})")).unwrap_or_default();
                 self.inform(format!("Sent message to {label}{via}"), NOTICE_LONG_MS);
+                if self
+                    .active_factory_name()
+                    .and_then(|name| self.tab_groups.control_plane_for(name))
+                    .is_some_and(|cp| cp == target)
+                {
+                    self.factory_input.unsent = None;
+                }
                 let Some(detail) = self.modal.detail_mut().filter(|_| on_target) else {
                     return Vec::new();
                 };
@@ -228,6 +263,13 @@ impl App {
                     && let Some(draft) = detail.unsent.take()
                 {
                     detail.composer = Some(ComposerState::with_draft(&draft, Some(err.clone())));
+                } else if self
+                    .active_factory_name()
+                    .and_then(|name| self.tab_groups.control_plane_for(name))
+                    .is_some_and(|cp| cp == target)
+                    && let Some(draft) = self.factory_input.unsent.take()
+                {
+                    self.factory_input.restore_draft(&draft, err.clone());
                 }
                 self.warn(format!("Send failed: {err}"), NOTICE_LONG_MS);
                 Vec::new()
@@ -238,6 +280,12 @@ impl App {
     pub(super) fn on_tab_groups_saved(&mut self, result: Result<(), String>) {
         if let Err(err) = result {
             self.warn(format!("Could not save tab groups: {err}"), NOTICE_LONG_MS);
+        }
+    }
+
+    pub(super) fn on_factories_saved(&mut self, result: Result<(), String>) {
+        if let Err(err) = result {
+            self.warn(format!("Could not save factories: {err}"), NOTICE_LONG_MS);
         }
     }
 
@@ -266,25 +314,59 @@ impl App {
                     };
                     self.app_created_sessions.insert(endpoint.clone());
                     let pending = self.pending_attachments.take_by_ticket(ticket);
-                    let assigned = pending
-                        .and_then(|p| p.group.map(|g| (g, p.is_control_plane)))
-                        .is_some_and(|(group, is_control_plane)| {
-                            self.tab_groups.contains_group(&group)
+                    let mut effects = Vec::new();
+                    let mut bound_unit = false;
+                    let mut titled = false;
+                    let assigned = if let Some(p) = pending {
+                        if let Some(expected) = p.expected_title.as_deref()
+                            && panoptes_dash_protocol::title::validate_session_title(expected)
+                                .is_ok()
+                            && self.session_titles.set(&endpoint, expected).is_ok()
+                        {
+                            titled = true;
+                        }
+                        if let Some(group) = p.group.as_deref() {
+                            if let Some(unit_title) = p.factory_unit.as_deref() {
+                                bound_unit = self.factories.bind_unit_session(
+                                    group,
+                                    unit_title,
+                                    endpoint.clone(),
+                                );
+                            }
+                            self.tab_groups.contains_group(group)
                                 && self.tab_groups.group_for(agent_id, &session_id).is_none()
-                                && if is_control_plane {
+                                && if p.is_control_plane {
                                     self.tab_groups
-                                        .set_control_plane(&group, Some(endpoint))
+                                        .set_control_plane(group, Some(endpoint))
                                         .is_ok()
                                 } else {
                                     self.tab_groups
-                                        .assign_session(agent_id, &session_id, Some(&group))
+                                        .assign_session(agent_id, &session_id, Some(group))
                                         .is_ok()
                                 }
-                        });
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if bound_unit || titled {
+                        self.session_titles
+                            .apply_to_sessions(&mut self.state.sessions);
+                        self.factories
+                            .apply_to_sessions(&mut self.state.sessions, &self.tab_groups);
+                    }
                     self.sync_selection();
                     if assigned {
-                        return vec![self.save_tab_groups()];
+                        effects.push(self.save_tab_groups());
                     }
+                    if bound_unit {
+                        effects.push(self.save_factories());
+                    }
+                    if titled {
+                        effects.push(Effect::SaveSessionTitles(self.session_titles.clone()));
+                    }
+                    return effects;
                 }
                 Vec::new()
             }

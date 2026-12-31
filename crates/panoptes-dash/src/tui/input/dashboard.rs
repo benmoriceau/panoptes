@@ -21,6 +21,7 @@ pub(super) fn handle_key(key: KeyEvent) -> Option<Action> {
         DashboardCommand::ComposeMessage => Action::ComposeToSelected,
         DashboardCommand::AssignTabGroup => Action::OpenAssignTabGroup,
         DashboardCommand::NewTabGroup => Action::OpenNewTabGroup,
+        DashboardCommand::OpenFactories => Action::OpenFactories,
         DashboardCommand::DeleteTabGroup => Action::RequestDeleteTabGroup,
         DashboardCommand::NewSession => Action::OpenNewSession,
         DashboardCommand::SwitchTo => Action::SwitchToSelected,

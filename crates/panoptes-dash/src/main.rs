@@ -4,6 +4,8 @@ mod bootstrap;
 mod cli;
 mod commands;
 mod control_plane;
+mod factories;
+mod factory_prompts;
 mod format;
 mod group_summaries;
 mod session_titles;
@@ -53,6 +55,15 @@ async fn run() -> anyhow::Result<ExitCode> {
         commands::print_warnings(&log_warnings);
         return commands::summary::run(args).map(|()| ExitCode::SUCCESS);
     }
+    if let Some(Command::Factory(args)) = &command
+        && !matches!(
+            args.action,
+            cli::FactoryAction::Start(_) | cli::FactoryAction::Ask(_)
+        )
+    {
+        commands::print_warnings(&log_warnings);
+        return commands::factory::run_offline(args).map(|()| ExitCode::SUCCESS);
+    }
 
     let mut runtime = Runtime::start(&global).await;
     if dashboard {
@@ -72,6 +83,7 @@ async fn run() -> anyhow::Result<ExitCode> {
         Some(Command::Model(args)) => commands::model::run(runtime, &args).await,
         Some(Command::Summary(_)) => unreachable!("handled before Runtime::start"),
         Some(Command::Title(args)) => commands::title::run(runtime, &args).await,
+        Some(Command::Factory(args)) => commands::factory::run_online(runtime, &args).await,
         None => return commands::dashboard::run(runtime, &global).await,
     }
     .map(|()| ExitCode::SUCCESS)

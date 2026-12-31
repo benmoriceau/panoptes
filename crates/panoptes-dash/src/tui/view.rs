@@ -8,11 +8,12 @@ use super::theme::Theme;
 use super::widgets::control_guard::ControlGuard;
 use super::widgets::detail::DetailModal;
 use super::widgets::empty_state::EmptyState;
+use super::widgets::factory_input::FactoryManagerInput;
 use super::widgets::footer::Footer;
 use super::widgets::header::HeaderBar;
 use super::widgets::modals::{
-    AssignTabGroupModal, ConfirmDeleteModal, ConfirmDeleteTabGroupModal, NewSessionModal,
-    NewTabGroupModal, RestartSessionModal, SelectModelModal,
+    AssignTabGroupModal, ConfirmDeleteModal, ConfirmDeleteTabGroupModal, FactoryModal,
+    NewSessionModal, NewTabGroupModal, RestartSessionModal, SelectModelModal,
 };
 use super::widgets::summary_bar::SummaryBar;
 use super::widgets::tab_bar::TabBar;
@@ -75,12 +76,35 @@ impl Widget for DashboardScreen<'_> {
             SummaryBar {
                 active_tab: &app.active_tab,
                 tab_groups: &app.tab_groups,
+                factories: &app.factories,
                 summaries: &app.group_summaries,
                 sessions: &state.sessions,
                 now_ms,
                 theme,
             }
             .render(screen.summary, buf);
+        }
+
+        if screen.manager_input.height > 0
+            && let Some(factory_name) = app.active_factory_name()
+        {
+            let manager_online = app
+                .tab_groups
+                .control_plane_for(factory_name)
+                .and_then(|cp| {
+                    state
+                        .sessions
+                        .iter()
+                        .find(|s| s.agent_id == cp.agent_id && s.session_id == cp.session_id)
+                })
+                .is_some_and(|s| s.status.is_open());
+            FactoryManagerInput {
+                factory_name,
+                input: &app.factory_input,
+                manager_online,
+                theme,
+            }
+            .render(screen.manager_input, buf);
         }
 
         if frame.visible.is_empty() && !frame.has_new_session {
@@ -184,6 +208,12 @@ impl Widget for DashboardScreen<'_> {
             .render(area, buf),
             Modal::SelectModel(dialog) => SelectModelModal {
                 state: dialog,
+                theme,
+            }
+            .render(area, buf),
+            Modal::Factory(modal) => FactoryModal {
+                state: modal,
+                store: &app.factories,
                 theme,
             }
             .render(area, buf),

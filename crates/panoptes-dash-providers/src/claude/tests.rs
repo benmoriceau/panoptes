@@ -635,6 +635,7 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
                 cwd: Some(home.path().display().to_string()),
                 prompt: Some("Audit tests".into()),
                 model: Some("opus".into()),
+                ..Default::default()
             },
             &panoptes_dash_core::adapter::LaunchOptions {
                 anchor_pid: Some(4321),
@@ -651,7 +652,7 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
             &panoptes_dash_protocol::StartSessionParams {
                 cwd: Some(home.path().display().to_string()),
                 prompt: Some("-p not-a-flag".into()),
-                model: None,
+                ..Default::default()
             },
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
@@ -663,8 +664,7 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
         .start_session(
             &panoptes_dash_protocol::StartSessionParams {
                 cwd: Some(home.path().display().to_string()),
-                prompt: None,
-                model: None,
+                ..Default::default()
             },
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
@@ -683,6 +683,117 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
 }
 
 #[tokio::test]
+async fn start_session_passes_title_subagent_policy_and_deduplicated_context_dirs() {
+    let home = ClaudeHome::new();
+    let workspace = home.path().join("workspace");
+    let docs_a = home.path().join("docs-a");
+    let docs_b = home.path().join("docs-b");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(&docs_a).unwrap();
+    fs::create_dir_all(&docs_b).unwrap();
+    let file_in_cwd = workspace.join("README.md");
+    let doc_a1 = docs_a.join("spec.md");
+    let doc_a2 = docs_a.join("api.md");
+    let doc_b = docs_b.join("notes.md");
+
+    let (adapter, launcher) = home.launching_adapter();
+
+    // allow_subagents = false adds --disallowed-tools=Agent,Task; external docs add deduplicated
+    // --add-dir flags; files directly in cwd are skipped.
+    adapter
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams {
+                cwd: Some(workspace.display().to_string()),
+                prompt: Some("Implement API".into()),
+                title: Some("  Backend API  ".into()),
+                allow_subagents: Some(false),
+                context_files: vec![
+                    file_in_cwd.display().to_string(),
+                    doc_a1.display().to_string(),
+                    doc_a2.display().to_string(),
+                    docs_b.display().to_string(),
+                    doc_b.display().to_string(),
+                ],
+                ..Default::default()
+            },
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    // allow_subagents = true omits --disallowed-tools.
+    adapter
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams {
+                cwd: Some(workspace.display().to_string()),
+                title: Some("Reviewer".into()),
+                allow_subagents: Some(true),
+                ..Default::default()
+            },
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    let launched = launcher.launched();
+    assert_eq!(launched.len(), 2);
+    assert_eq!(
+        launched[0].args,
+        vec![
+            "--name=Backend API".to_string(),
+            "--disallowed-tools=Agent,Task".to_string(),
+            format!("--add-dir={}", docs_a.display()),
+            format!("--add-dir={}", docs_b.display()),
+            "Implement API".to_string(),
+        ]
+    );
+    assert_eq!(launched[1].args, vec!["--name=Reviewer".to_string()]);
+}
+
+#[tokio::test]
+async fn start_session_refuses_control_chars_in_title_and_context_files() {
+    let home = ClaudeHome::new();
+    let (adapter, launcher) = home.launching_adapter();
+
+    let err = adapter
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams {
+                cwd: Some(home.path().display().to_string()),
+                title: Some("Bad\nName".into()),
+                ..Default::default()
+            },
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::StartSession(panoptes_dash_core::error::StartSessionError::InvalidTitle(
+            _
+        ))
+    ));
+
+    let err = adapter
+        .start_session(
+            &panoptes_dash_protocol::StartSessionParams {
+                cwd: Some(home.path().display().to_string()),
+                context_files: vec!["/tmp/bad\x1bfile.md".into()],
+                ..Default::default()
+            },
+            &panoptes_dash_core::adapter::LaunchOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::StartSession(
+            panoptes_dash_core::error::StartSessionError::InvalidContextFile(_)
+        )
+    ));
+    assert!(launcher.launched().is_empty());
+}
+
+#[tokio::test]
 async fn start_session_refuses_nonexistent_directory() {
     let home = ClaudeHome::new();
     let (adapter, launcher) = home.launching_adapter();
@@ -692,8 +803,7 @@ async fn start_session_refuses_nonexistent_directory() {
         .start_session(
             &panoptes_dash_protocol::StartSessionParams {
                 cwd: Some(missing.display().to_string()),
-                prompt: None,
-                model: None,
+                ..Default::default()
             },
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )

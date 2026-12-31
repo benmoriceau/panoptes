@@ -31,10 +31,16 @@ pub struct TabBar<'a> {
 impl TabBar<'_> {
     fn chip(&self, idx: usize, summary: &TabSummary) -> (String, Style) {
         let t = self.theme;
+        let prefix = if summary.is_factory { "❖ " } else { "" };
         let label = if idx < NUMBERED_TABS {
-            format!(" {}: {} ({}) ", idx + 1, summary.tab.label(), summary.count)
+            format!(
+                " {}: {prefix}{} ({}) ",
+                idx + 1,
+                summary.tab.label(),
+                summary.count
+            )
         } else {
-            format!(" {} ({}) ", summary.tab.label(), summary.count)
+            format!(" {prefix}{} ({}) ", summary.tab.label(), summary.count)
         };
         let style = if idx == self.active {
             t.selected()
@@ -155,6 +161,7 @@ mod tests {
             tab,
             count,
             has_waiting,
+            is_factory: false,
         };
         vec![
             tab(ActiveTab::All, 4, true),

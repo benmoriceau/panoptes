@@ -7,6 +7,7 @@ pub mod cluster_frame;
 pub mod control_guard;
 pub mod detail;
 pub mod empty_state;
+pub mod factory_input;
 pub mod footer;
 pub mod header;
 pub mod key_hints;

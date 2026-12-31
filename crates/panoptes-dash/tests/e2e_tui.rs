@@ -799,3 +799,56 @@ fn a_signal_while_an_action_is_finished_exits_at_once() {
     let log = dashboard_log(&rig);
     assert!(log.contains("exiting without waiting"), "{log}");
 }
+
+#[test]
+fn tui_creates_factory_blueprint_starts_it_and_sends_to_manager() {
+    let rig = SimRig::new();
+    let mut tui = spawn_tui(&rig, &["--no-quota"]);
+    tui.wait_for_text("Start new session", WAIT);
+
+    // Open Factories modal -> New Blueprint -> Add Unit -> Save & Start.
+    tui.send_key(Key::Char('F'));
+    tui.wait_for_text("Factories", WAIT);
+    tui.send_key(Key::Char('n'));
+    tui.wait_for_text("New Factory Blueprint", WAIT);
+    tui.send_text("Acme");
+
+    // Ctrl+A adds a unit.
+    tui.send_text("\x01");
+    tui.wait_for_text("Add Factory Unit", WAIT);
+    tui.send_text("Backend");
+    tui.send_key(Key::Tab);
+    tui.send_text("Builds API endpoints");
+    // Ctrl+S saves unit back into blueprint.
+    tui.send_text("\x13");
+    tui.wait_for_text("Backend", WAIT);
+
+    // Ctrl+R saves blueprint and starts factory (Manager + Backend unit).
+    tui.send_text("\x12");
+    tui.wait_for_predicate(
+        "factory tab with summary and manager input",
+        WAIT,
+        |screen| screen.contains("Summary · ❖ Acme") && screen.contains("Manager Input · ❖ Acme"),
+    );
+
+    // Wait for both Factory Manager and Backend unit sessions to attach to the factory tab.
+    tui.wait_for_text("❖ Acme (2)", WAIT);
+    tui.wait_for_predicate("factory tile visible", WAIT, |screen| {
+        screen.contains("Factory Manager") || screen.contains("Backend")
+    });
+
+    // Press `m` to focus Manager Input below Summary and dispatch work.
+    tui.send_key(Key::Char('m'));
+    tui.wait_for_text("(active)", WAIT);
+    tui.send_text("Build health route");
+    tui.send_key(Key::Enter);
+    tui.wait_for_text("Sent message to", WAIT);
+
+    // Unfocus the Manager Input bar before pressing `q` to quit (wait so Esc+q is not read
+    // as Alt+q).
+    tui.send_key(Key::Esc);
+    tui.wait_for_predicate("manager input unfocused", WAIT, |screen| {
+        !screen.contains("(active)")
+    });
+    tui.quit_and_wait();
+}

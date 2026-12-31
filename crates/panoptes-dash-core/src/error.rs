@@ -74,6 +74,12 @@ pub enum StartSessionError {
     /// The requested model identifier is invalid.
     #[error("invalid model: {0}")]
     InvalidModel(String),
+    /// The requested session title is invalid.
+    #[error("invalid title: {0}")]
+    InvalidTitle(String),
+    /// An attached context file path is invalid.
+    #[error("invalid context file: {0}")]
+    InvalidContextFile(String),
     /// No registered provider for `agent_id` supports starting new sessions.
     #[error("provider '{agent_id}' does not support starting sessions")]
     Unsupported {

@@ -467,6 +467,8 @@ pub enum DashboardCommand {
     AssignTabGroup,
     /// Create a new tab group.
     NewTabGroup,
+    /// Open the factory blueprints modal.
+    OpenFactories,
     /// Delete the active tab group (asks first).
     DeleteTabGroup,
     /// Open the "start new session" dialog.
@@ -545,6 +547,9 @@ pub static DASHBOARD: &[Binding<DashboardCommand>] = {
             .placement(Placement::TabBar),
         Binding::new(&[K::ch('n')], C::NewTabGroup)
             .hint("New")
+            .placement(Placement::TabBar),
+        Binding::new(&[K::ch('F')], C::OpenFactories)
+            .hint("Factory")
             .placement(Placement::TabBar),
         Binding::new(&[K::ch('D')], C::DeleteTabGroup)
             .hint("Del")
@@ -983,6 +988,183 @@ pub static NEW_SESSION: &[Binding<NewSessionCommand>] = {
     ]
 };
 
+/// Commands of the factory blueprints list view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactoryListCommand {
+    /// Highlight the next blueprint.
+    SelectNext,
+    /// Highlight the previous blueprint.
+    SelectPrev,
+    /// Start the highlighted blueprint.
+    Start,
+    /// Create a new blueprint.
+    NewBlueprint,
+    /// Edit the highlighted blueprint.
+    EditBlueprint,
+    /// Delete the highlighted blueprint.
+    DeleteBlueprint,
+    /// Close the modal.
+    Close,
+}
+
+/// Factory blueprints list bindings.
+pub static FACTORY_LIST: &[Binding<FactoryListCommand>] = {
+    use FactoryListCommand as C;
+    use KeySpec as K;
+    &[
+        Binding::new(&[K::ch('j'), K::key(KeyCode::Down)], C::SelectNext).hint("Select"),
+        Binding::new(&[K::ch('k'), K::key(KeyCode::Up)], C::SelectPrev).hint("Select"),
+        Binding::new(&[K::key(KeyCode::Enter), K::ch('s')], C::Start)
+            .hint("Start")
+            .show_keys(1)
+            .tone(HintTone::Primary),
+        Binding::new(&[K::ch('n')], C::NewBlueprint).hint("New"),
+        Binding::new(&[K::ch('e')], C::EditBlueprint).hint("Edit"),
+        Binding::new(
+            &[
+                K::ch('D'),
+                K::ch('x'),
+                K::key(KeyCode::Delete),
+                K::key(KeyCode::Backspace),
+            ],
+            C::DeleteBlueprint,
+        )
+        .hint("Del")
+        .show_keys(1),
+        Binding::new(&[K::key(KeyCode::Esc), K::ch('q')], C::Close)
+            .hint("Close")
+            .show_keys(1),
+    ]
+};
+
+/// Commands of the factory blueprint editor view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlueprintEditorCommand {
+    /// Focus the next field.
+    NextField,
+    /// Focus the previous field.
+    PrevField,
+    /// Save the blueprint without starting it.
+    Save,
+    /// Save the blueprint and start the factory.
+    SaveAndStart,
+    /// Activate the focused field or button.
+    Activate,
+    /// Add a new unit to the blueprint.
+    AddUnit,
+    /// Remove the highlighted unit.
+    DeleteUnit,
+    /// Return to the blueprint list.
+    Cancel,
+    /// Edit the active text input or move list selection.
+    Edit(EditCommand),
+}
+
+/// Factory blueprint editor bindings.
+pub static FACTORY_BLUEPRINT: &[Binding<BlueprintEditorCommand>] = {
+    use BlueprintEditorCommand as C;
+    use EditCommand as E;
+    use KeySpec as K;
+    &[
+        Binding::new(&[K::ctrl('s')], C::Save)
+            .hint("Save")
+            .tone(HintTone::Primary),
+        Binding::new(&[K::ctrl('r')], C::SaveAndStart).hint("Start"),
+        Binding::new(
+            &[K::key(KeyCode::Tab).without(KeyModifiers::SHIFT)],
+            C::NextField,
+        )
+        .hint("Field"),
+        Binding::new(
+            &[K::key(KeyCode::BackTab), K::shift(KeyCode::Tab)],
+            C::PrevField,
+        ),
+        Binding::new(&[K::key(KeyCode::Enter)], C::Activate),
+        Binding::new(&[K::ctrl('a')], C::AddUnit).hint("Add Unit"),
+        Binding::new(&[K::ctrl('d')], C::DeleteUnit),
+        Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Back"),
+        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(&[K::key(KeyCode::Up)], C::Edit(E::Up)),
+        Binding::new(&[K::key(KeyCode::Down)], C::Edit(E::Down)),
+        Binding::new(&[K::key(KeyCode::Home)], C::Edit(E::LineStart)),
+        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
+        Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
+    ]
+};
+
+/// Commands of the factory unit editor view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitEditorCommand {
+    /// Focus the next field.
+    NextField,
+    /// Focus the previous field.
+    PrevField,
+    /// Save the unit back into the blueprint.
+    Save,
+    /// Activate the focused field (attach doc, toggle checkbox, save button).
+    Activate,
+    /// Insert a newline in the multi-line role description.
+    Newline,
+    /// Remove the highlighted attached document.
+    RemoveDoc,
+    /// Cancel editing the unit.
+    Cancel,
+    /// Edit the active text input or move list selection.
+    Edit(EditCommand),
+}
+
+/// Factory unit editor bindings.
+pub static FACTORY_UNIT: &[Binding<UnitEditorCommand>] = {
+    use EditCommand as E;
+    use KeySpec as K;
+    use UnitEditorCommand as C;
+    &[
+        Binding::new(&[K::ctrl('s')], C::Save)
+            .hint("Save Unit")
+            .tone(HintTone::Primary),
+        Binding::new(
+            &[K::key(KeyCode::Tab).without(KeyModifiers::SHIFT)],
+            C::NextField,
+        )
+        .hint("Field"),
+        Binding::new(
+            &[K::key(KeyCode::BackTab), K::shift(KeyCode::Tab)],
+            C::PrevField,
+        ),
+        Binding::new(
+            &[K::key(KeyCode::Enter).without(KeyModifiers::SHIFT.union(KeyModifiers::ALT))],
+            C::Activate,
+        ),
+        Binding::new(
+            &[
+                K::ctrl('j'),
+                K::shift(KeyCode::Enter),
+                K::alt(KeyCode::Enter),
+            ],
+            C::Newline,
+        ),
+        Binding::new(&[K::ctrl('d')], C::RemoveDoc),
+        Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
+        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(&[K::key(KeyCode::Up)], C::Edit(E::Up)),
+        Binding::new(&[K::key(KeyCode::Down)], C::Edit(E::Down)),
+        Binding::new(
+            &[K::key(KeyCode::Home), K::ctrl('a')],
+            C::Edit(E::LineStart),
+        ),
+        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
+        Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
+    ]
+};
+
 /// Whether `key` is a printable character typed without `Ctrl`/`Alt` (text-input fallback).
 pub fn typed_char(key: &KeyEvent) -> Option<char> {
     match key.code {
@@ -1098,6 +1280,13 @@ mod tests {
     }
 
     #[test]
+    fn factory_tables_are_unambiguous() {
+        assert_unambiguous(FACTORY_LIST);
+        assert_unambiguous(FACTORY_BLUEPRINT);
+        assert_unambiguous(FACTORY_UNIT);
+    }
+
+    #[test]
     fn ctrl_c_is_force_quit() {
         let key = ev(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(resolve(GLOBAL, &key), Some(GlobalCommand::ForceQuit));
@@ -1210,7 +1399,7 @@ mod tests {
         let tab_bar = render(&hints(DASHBOARD, Placement::TabBar, |_| false));
         assert_eq!(
             tab_bar,
-            "S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • D: Del"
+            "S-Tab/Tab/[]: Tabs • 1-9: Jump • g: Grp • n: New • F: Factory • D: Del"
         );
     }
 

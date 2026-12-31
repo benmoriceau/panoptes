@@ -14,6 +14,7 @@ pub mod scroll;
 
 use super::app::App;
 use super::state::find_session;
+use super::widgets::detail::composer::composer_text_width;
 use super::widgets::footer::quota_row_count;
 use super::widgets::summary_bar::resolved_summary_lines;
 use crate::format::ClockZone;
@@ -23,7 +24,7 @@ use panoptes_dash_protocol::SessionSnapshot;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use scene::{DashboardScene, build_scene, grid_columns};
 
-/// The five horizontal regions of the dashboard.
+/// The horizontal regions of the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenAreas {
     /// Title and counters.
@@ -32,6 +33,8 @@ pub struct ScreenAreas {
     pub tabs: Rect,
     /// Control-plane summary header for the active group.
     pub summary: Rect,
+    /// Factory Manager input bar directly below the summary (zero height on non-factory tabs).
+    pub manager_input: Rect,
     /// Tile grid (or empty state).
     pub body: Rect,
     /// Key hints and notices.
@@ -39,21 +42,35 @@ pub struct ScreenAreas {
 }
 
 impl ScreenAreas {
-    /// Splits the terminal area, sizing the summary bar to fit `summary_lines` bullet lines
-    /// and giving the footer extra rows for remaining quotas when available.
-    pub fn split(area: Rect, summary_lines: usize, quota_lines: usize) -> Self {
+    /// Splits the terminal area, sizing the summary bar to fit `summary_lines` bullet lines,
+    /// reserving `manager_input_height` rows directly below it on Factory tabs, and giving the
+    /// footer extra rows for remaining quotas when available.
+    pub fn split_with_manager_input(
+        area: Rect,
+        summary_lines: usize,
+        manager_input_height: u16,
+        quota_lines: usize,
+    ) -> Self {
         let extra_footer = if area.height < 6 {
             0
         } else {
             u16::try_from(quota_lines).unwrap_or(0)
         };
         let footer_height = 1u16.saturating_add(extra_footer);
+        let input_height = if area.height < 13 {
+            0
+        } else {
+            manager_input_height
+        };
         let summary_height = if area.height < 10 {
             0
         } else {
             let lines = u16::try_from(summary_lines.clamp(1, MAX_SUMMARY_LINES)).unwrap_or(1);
             let desired = lines.saturating_add(2);
-            let max_allowed = area.height.saturating_sub(13 + footer_height).max(3);
+            let max_allowed = area
+                .height
+                .saturating_sub(13 + footer_height + input_height)
+                .max(3);
             desired.min(max_allowed)
         };
         let chunks = Layout::default()
@@ -62,6 +79,7 @@ impl ScreenAreas {
                 Constraint::Length(2),
                 Constraint::Length(2),
                 Constraint::Length(summary_height),
+                Constraint::Length(input_height),
                 Constraint::Min(1),
                 Constraint::Length(footer_height),
             ])
@@ -70,8 +88,9 @@ impl ScreenAreas {
             header: chunks[0],
             tabs: chunks[1],
             summary: chunks[2],
-            body: chunks[3],
-            footer: chunks[4],
+            manager_input: chunks[3],
+            body: chunks[4],
+            footer: chunks[5],
         }
     }
 }
@@ -123,7 +142,25 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
         app.now_ms,
         area.width,
     );
-    let screen = ScreenAreas::split(area, active_summary_lines(app), quota_lines);
+    let manager_input_height = if app.active_factory_name().is_some() {
+        let wrapped = app
+            .factory_input
+            .cached_rows(composer_text_width(area.width));
+        let rows = if app.factory_input.focused {
+            wrapped.rows.len().clamp(1, 3)
+        } else {
+            wrapped.rows.len().clamp(1, 2)
+        };
+        u16::try_from(rows).unwrap_or(1).saturating_add(2)
+    } else {
+        0
+    };
+    let screen = ScreenAreas::split_with_manager_input(
+        area,
+        active_summary_lines(app),
+        manager_input_height,
+        quota_lines,
+    );
     let visible = app.visible_sessions();
     let has_new_session = app.has_new_session_tile();
     app.selection.sync(&visible, has_new_session);

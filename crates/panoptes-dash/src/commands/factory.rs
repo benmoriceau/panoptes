@@ -1,0 +1,439 @@
+//! `panoptes factory`: create, inspect, manage, start, and message factories.
+
+use crate::bootstrap::Runtime;
+use crate::cli::{
+    FactoryAction, FactoryAddUnitArgs, FactoryArgs, FactoryAskArgs, FactoryCreateArgs,
+    FactoryDeleteArgs, FactoryListArgs, FactoryRemoveUnitArgs, FactoryShowArgs, FactoryStartArgs,
+};
+use crate::commands::{poll_sessions, print_warnings, write_json, write_stdout};
+use crate::factories::{
+    DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryInstance,
+    FactoryStore, UnitSpec,
+};
+use crate::tab_groups::TabGroupStore;
+use anyhow::{Context, Result, bail};
+use panoptes_dash_protocol::{SendMessageResult, SessionEndpoint, StartSessionResult};
+use serde::Serialize;
+use std::io::{self, Write};
+
+/// Launch receipt for one session started by `panoptes factory start`.
+#[derive(Debug, Clone, Serialize)]
+pub struct FactoryLaunchReceipt {
+    /// `"manager"` or `"unit"`.
+    pub role: String,
+    /// Expected tile title (`"Factory Manager"` or the unit's title).
+    pub title: String,
+    /// Provider `agent_id` used to start the session.
+    pub agent_id: String,
+    /// Launch result returned by the provider.
+    pub result: StartSessionResult,
+}
+
+/// JSON output returned by `panoptes factory start --json`.
+#[derive(Debug, Clone, Serialize)]
+pub struct FactoryStartReceipt {
+    /// Canonical factory name.
+    pub factory: String,
+    /// Sessions launched during this call.
+    pub launched: Vec<FactoryLaunchReceipt>,
+}
+
+/// JSON output returned by `panoptes factory show --json`.
+#[derive(Debug, Clone, Serialize)]
+pub struct FactoryShowOutput {
+    /// Saved blueprint definition.
+    pub blueprint: FactoryBlueprint,
+    /// Active instance state, when the factory has been started.
+    pub instance: Option<FactoryInstance>,
+}
+
+/// Runs blueprint-only factory subcommands without starting providers or plugins.
+pub fn run_offline(args: &FactoryArgs) -> Result<()> {
+    let (mut store, warning) = FactoryStore::load_default();
+    if let Some(err) = warning {
+        print_warnings(&[err.to_string()]);
+    }
+    match &args.action {
+        FactoryAction::List(list) => run_list(&store, list),
+        FactoryAction::Show(show) => run_show(&store, show),
+        FactoryAction::Create(create) => run_create(&mut store, create),
+        FactoryAction::AddUnit(add) => run_add_unit(&mut store, add),
+        FactoryAction::RemoveUnit(rem) => run_remove_unit(&mut store, rem),
+        FactoryAction::Delete(del) => run_delete(&mut store, del),
+        FactoryAction::Start(_) | FactoryAction::Ask(_) => {
+            unreachable!("start/ask require Runtime")
+        }
+    }
+}
+
+/// Runs live factory subcommands (`start` and `ask`) that require the engine runtime.
+pub async fn run_online(runtime: Runtime, args: &FactoryArgs) -> Result<()> {
+    match &args.action {
+        FactoryAction::Start(start) => run_start(runtime, start).await,
+        FactoryAction::Ask(ask) => run_ask(runtime, ask).await,
+        _ => unreachable!("offline subcommands handled before Runtime::start"),
+    }
+}
+
+fn run_list(store: &FactoryStore, args: &FactoryListArgs) -> Result<()> {
+    if args.json {
+        let blueprints = store.blueprints().to_vec();
+        write_stdout(|w| write_json(w, &blueprints))
+    } else {
+        write_stdout(|w| write_factory_list(w, store))
+    }
+}
+
+fn run_show(store: &FactoryStore, args: &FactoryShowArgs) -> Result<()> {
+    let blueprint =
+        store
+            .blueprint(&args.name)
+            .cloned()
+            .ok_or_else(|| FactoryError::UnknownBlueprint {
+                name: args.name.clone(),
+            })?;
+    let instance = store.instance(&blueprint.name).cloned();
+    let out = FactoryShowOutput {
+        blueprint,
+        instance,
+    };
+    if args.json {
+        write_stdout(|w| write_json(w, &out))
+    } else {
+        write_stdout(|w| write_factory_detail(w, &out))
+    }
+}
+
+fn run_create(store: &mut FactoryStore, args: &FactoryCreateArgs) -> Result<()> {
+    let cwd = args.cwd.as_ref().map(|p| p.display().to_string());
+    let bp = FactoryBlueprint::new(args.name.clone(), cwd);
+    let saved = store.save_blueprint(&bp, None)?;
+    store.save()?;
+    if args.json {
+        write_stdout(|w| write_json(w, &saved))
+    } else {
+        write_stdout(|w| writeln!(w, "Created factory blueprint '{}'", saved.name))
+    }
+}
+
+fn run_add_unit(store: &mut FactoryStore, args: &FactoryAddUnitArgs) -> Result<()> {
+    let unit = UnitSpec {
+        title: args.title.clone(),
+        role: args.role.clone(),
+        attached_documents: args.docs.iter().map(|p| p.display().to_string()).collect(),
+        work_in_sub_unit: args.sub_unit,
+        agent_id: None,
+    };
+    let updated = store.add_unit(&args.factory, &unit)?;
+    if let Some(mut inst) = store.instance(&updated.name).cloned() {
+        inst.units = updated.units.clone();
+        store.upsert_instance(inst);
+    }
+    store.save()?;
+    if args.json {
+        write_stdout(|w| write_json(w, &updated))
+    } else {
+        write_stdout(|w| {
+            writeln!(
+                w,
+                "Added unit '{}' to factory blueprint '{}'",
+                args.title.trim(),
+                updated.name
+            )
+        })
+    }
+}
+
+fn run_remove_unit(store: &mut FactoryStore, args: &FactoryRemoveUnitArgs) -> Result<()> {
+    let updated = store.remove_unit(&args.factory, &args.title)?;
+    if let Some(mut inst) = store.instance(&updated.name).cloned() {
+        inst.units = updated.units.clone();
+        store.upsert_instance(inst);
+    }
+    store.save()?;
+    if args.json {
+        write_stdout(|w| write_json(w, &updated))
+    } else {
+        write_stdout(|w| {
+            writeln!(
+                w,
+                "Removed unit '{}' from factory blueprint '{}'",
+                args.title, updated.name
+            )
+        })
+    }
+}
+
+fn run_delete(store: &mut FactoryStore, args: &FactoryDeleteArgs) -> Result<()> {
+    let deleted = store.delete_blueprint(&args.name)?;
+    store.save()?;
+    if args.json {
+        write_stdout(|w| write_json(w, &deleted))
+    } else {
+        write_stdout(|w| writeln!(w, "Deleted factory blueprint '{}'", deleted.name))
+    }
+}
+
+async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> {
+    let (mut factories, f_warning) = FactoryStore::load_default();
+    if let Some(err) = f_warning {
+        runtime.warnings.push(err.to_string());
+    }
+    let (mut groups, g_warning) = TabGroupStore::load_default();
+    if let Some(err) = g_warning {
+        runtime.warnings.push(err.to_string());
+    }
+
+    let blueprint =
+        factories
+            .blueprint(&args.name)
+            .cloned()
+            .ok_or_else(|| FactoryError::UnknownBlueprint {
+                name: args.name.clone(),
+            })?;
+    if blueprint.units.is_empty() {
+        return Err(FactoryError::NoUnits {
+            blueprint: blueprint.name,
+        }
+        .into());
+    }
+    if let Some(existing) = groups.canonical_group_name(&blueprint.name)
+        && !factories.is_factory(existing)
+    {
+        bail!("tab group '{existing}' already exists and is not a factory");
+    }
+
+    let state = poll_sessions(&mut runtime.engine).await;
+    let group_name = match groups.canonical_group_name(&blueprint.name) {
+        Some(existing) => existing.to_string(),
+        None => groups.create_group(&blueprint.name)?,
+    };
+
+    let existing_bindings = factories
+        .instance(&group_name)
+        .map(|inst| inst.unit_sessions.clone())
+        .unwrap_or_default();
+    factories.upsert_instance(FactoryInstance {
+        group: group_name.clone(),
+        blueprint_name: blueprint.name.clone(),
+        agent_id: blueprint.agent_id.clone(),
+        cwd: blueprint.cwd.clone(),
+        units: blueprint.units.clone(),
+        started: true,
+        unit_sessions: existing_bindings,
+    });
+    groups.save()?;
+    factories.save()?;
+
+    let open_manager = groups.control_plane_for(&group_name).cloned().filter(|cp| {
+        state.sessions.iter().any(|s| {
+            s.agent_id == cp.agent_id && s.session_id == cp.session_id && s.status.is_open()
+        })
+    });
+
+    let backend = DefaultFactoryBackend;
+    let svc = runtime.engine.conversation_service();
+    let mut launched = Vec::new();
+
+    let mut manager_ep: Option<SessionEndpoint> = open_manager.clone();
+    if open_manager.is_none() {
+        let spec = backend.manager_launch(&blueprint);
+        let res = svc
+            .start_session(&spec.agent_id, &spec.params, None)
+            .await
+            .with_context(|| format!("failed to start Factory Manager for '{group_name}'"))?;
+        if let Some(id) = res.session_id.clone() {
+            let ep = SessionEndpoint {
+                agent_id: spec.agent_id.clone(),
+                session_id: id,
+            };
+            let _ = groups.set_control_plane(&group_name, Some(ep.clone()));
+            let _ = groups.save();
+            manager_ep = Some(ep);
+        }
+        launched.push(FactoryLaunchReceipt {
+            role: "manager".to_string(),
+            title: spec.expected_title,
+            agent_id: spec.agent_id,
+            result: res,
+        });
+    }
+
+    for unit in &blueprint.units {
+        if factories
+            .open_unit_session(&group_name, &unit.title, &state.sessions)
+            .is_some()
+        {
+            continue;
+        }
+        let spec = backend.unit_launch(&blueprint, unit, manager_ep.as_ref());
+        let res = svc
+            .start_session(&spec.agent_id, &spec.params, manager_ep.as_ref())
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to start unit '{}' for factory '{group_name}'",
+                    unit.title
+                )
+            })?;
+        if let Some(id) = res.session_id.clone() {
+            let ep = SessionEndpoint {
+                agent_id: spec.agent_id.clone(),
+                session_id: id,
+            };
+            let _ = groups.assign_session(&ep.agent_id, &ep.session_id, Some(&group_name));
+            factories.bind_unit_session(&group_name, &unit.title, ep);
+            let _ = groups.save();
+            let _ = factories.save();
+        }
+        launched.push(FactoryLaunchReceipt {
+            role: "unit".to_string(),
+            title: spec.expected_title,
+            agent_id: spec.agent_id,
+            result: res,
+        });
+    }
+
+    let receipt = FactoryStartReceipt {
+        factory: group_name,
+        launched,
+    };
+    if args.json {
+        write_stdout(|w| write_json(w, &receipt))
+    } else {
+        print_warnings(&runtime.warnings);
+        write_stdout(|w| write_start_receipt(w, &receipt))
+    }
+}
+
+async fn run_ask(mut runtime: Runtime, args: &FactoryAskArgs) -> Result<()> {
+    let (factories, f_warning) = FactoryStore::load_default();
+    if let Some(err) = f_warning {
+        runtime.warnings.push(err.to_string());
+    }
+    let (groups, g_warning) = TabGroupStore::load_default();
+    if let Some(err) = g_warning {
+        runtime.warnings.push(err.to_string());
+    }
+    let canonical = groups
+        .canonical_group_name(&args.name)
+        .filter(|g| factories.is_factory(g))
+        .ok_or_else(|| FactoryError::UnknownBlueprint {
+            name: args.name.clone(),
+        })?
+        .to_string();
+    let manager_ep = groups
+        .control_plane_for(&canonical)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("Factory '{canonical}' has no running Factory Manager"))?;
+
+    let _ = poll_sessions(&mut runtime.engine).await;
+    let text = args.message.join(" ");
+    let result: SendMessageResult = runtime
+        .engine
+        .conversation_service()
+        .send_to(&manager_ep, &text)
+        .await
+        .with_context(|| format!("failed to send message to Factory Manager of '{canonical}'"))?;
+
+    if args.json {
+        write_stdout(|w| write_json(w, &result))
+    } else {
+        print_warnings(&runtime.warnings);
+        write_stdout(|w| {
+            let via = result
+                .delivery
+                .as_deref()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+            writeln!(
+                w,
+                "Sent instruction to Factory Manager of '{canonical}'{via}"
+            )
+        })
+    }
+}
+
+/// Renders the human-readable list of saved factory blueprints.
+pub fn write_factory_list<W: Write>(w: &mut W, store: &FactoryStore) -> io::Result<()> {
+    if store.blueprints().is_empty() {
+        return writeln!(w, "No saved factory blueprints.");
+    }
+    for bp in store.blueprints() {
+        let status = if store.is_factory(&bp.name) {
+            " [running]"
+        } else {
+            ""
+        };
+        let unit_word = if bp.units.len() == 1 { "unit" } else { "units" };
+        writeln!(
+            w,
+            "❖ {} ({} {}){status}",
+            bp.name,
+            bp.units.len(),
+            unit_word
+        )?;
+    }
+    Ok(())
+}
+
+/// Renders one factory blueprint and its optional active instance.
+pub fn write_factory_detail<W: Write>(w: &mut W, out: &FactoryShowOutput) -> io::Result<()> {
+    let bp = &out.blueprint;
+    writeln!(w, "Factory: {}", bp.name)?;
+    writeln!(w, "Provider: {}", bp.agent_id)?;
+    writeln!(w, "Manager: fixed dispatch-only Control Plane")?;
+    if let Some(cwd) = &bp.cwd {
+        writeln!(w, "Folder: {cwd}")?;
+    }
+    writeln!(
+        w,
+        "Status: {}",
+        if out.instance.is_some() {
+            "running"
+        } else {
+            "blueprint only"
+        }
+    )?;
+    writeln!(w, "Units ({}):", bp.units.len())?;
+    for unit in &bp.units {
+        writeln!(w, "  • {}", unit.title)?;
+        writeln!(w, "      role: {}", unit.role.replace('\n', " "))?;
+        writeln!(
+            w,
+            "      sub-units: {}",
+            if unit.work_in_sub_unit {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        )?;
+        if !unit.attached_documents.is_empty() {
+            writeln!(w, "      docs: {}", unit.attached_documents.join(", "))?;
+        }
+    }
+    Ok(())
+}
+
+/// Renders receipts for sessions started by `panoptes factory start`.
+pub fn write_start_receipt<W: Write>(w: &mut W, receipt: &FactoryStartReceipt) -> io::Result<()> {
+    if receipt.launched.is_empty() {
+        return writeln!(w, "Factory '{}' is already running.", receipt.factory);
+    }
+    writeln!(
+        w,
+        "Started factory '{}' ({} session(s)):",
+        receipt.factory,
+        receipt.launched.len()
+    )?;
+    for item in &receipt.launched {
+        let via = item
+            .result
+            .launch
+            .as_deref()
+            .map(|l| format!(" via {l}"))
+            .unwrap_or_default();
+        writeln!(w, "  • [{}] {}{via}", item.role, item.title)?;
+    }
+    Ok(())
+}

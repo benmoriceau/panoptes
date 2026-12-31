@@ -3,7 +3,9 @@
 use crate::bootstrap::Runtime;
 use crate::cli::ListArgs;
 use crate::commands::{print_warnings, write_json, write_stdout};
+use crate::factories::FactoryStore;
 use crate::session_titles::SessionTitleStore;
+use crate::tab_groups::TabGroupStore;
 use crate::tui;
 use anyhow::Result;
 use panoptes_dash_protocol::question::QUESTION_DETAIL_LABEL;
@@ -35,6 +37,15 @@ pub async fn run(mut runtime: Runtime, args: &ListArgs) -> Result<()> {
         runtime.warnings.push(err.to_string());
     }
     title_store.apply_to_sessions(&mut state.sessions);
+    let (factories, factory_warning) = FactoryStore::load_default();
+    if let Some(err) = factory_warning {
+        runtime.warnings.push(err.to_string());
+    }
+    let (tab_groups, group_warning) = TabGroupStore::load_default();
+    if let Some(err) = group_warning {
+        runtime.warnings.push(err.to_string());
+    }
+    factories.apply_to_sessions(&mut state.sessions, &tab_groups);
     if args.active_only {
         retain_open_sessions(&mut state);
     }

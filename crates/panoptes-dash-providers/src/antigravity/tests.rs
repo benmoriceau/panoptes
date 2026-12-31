@@ -1357,6 +1357,7 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
                 cwd: Some(home.path().display().to_string()),
                 prompt: Some("Refactor parser".into()),
                 model: Some("gemini-4-neon-high".into()),
+                ..Default::default()
             },
             &panoptes_dash_core::adapter::LaunchOptions {
                 anchor_pid: Some(8765),
@@ -1371,8 +1372,7 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
         .start_session(
             &panoptes_dash_protocol::StartSessionParams {
                 cwd: Some(home.path().display().to_string()),
-                prompt: None,
-                model: None,
+                ..Default::default()
             },
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
@@ -1407,8 +1407,7 @@ async fn start_session_refuses_nonexistent_directory() {
         .start_session(
             &panoptes_dash_protocol::StartSessionParams {
                 cwd: Some(missing.display().to_string()),
-                prompt: None,
-                model: None,
+                ..Default::default()
             },
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )

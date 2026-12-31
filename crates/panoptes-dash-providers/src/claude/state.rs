@@ -328,6 +328,56 @@ impl ClaudeState {
             let clean = validate_model_name(model).map_err(StartSessionError::InvalidModel)?;
             args.push(format!("--model={clean}"));
         }
+        if let Some(title) = params
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if title.chars().any(char::is_control) {
+                return Err(StartSessionError::InvalidTitle(
+                    "title must not contain control characters".into(),
+                ));
+            }
+            args.push(format!("--name={title}"));
+        }
+        if params.allow_subagents == Some(false) {
+            args.push("--disallowed-tools=Agent,Task".to_string());
+        }
+        let mut added_dirs: Vec<PathBuf> = Vec::new();
+        let cwd_path = Path::new(&cwd);
+        for raw in &params.context_files {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.chars().any(char::is_control) {
+                return Err(StartSessionError::InvalidContextFile(
+                    "context file path must not contain control characters".into(),
+                ));
+            }
+            let raw_path = Path::new(trimmed);
+            let resolved = if raw_path.is_absolute() {
+                raw_path.to_path_buf()
+            } else {
+                cwd_path.join(raw_path)
+            };
+            let dir = if resolved.is_dir() {
+                resolved
+            } else if let Some(parent) = resolved.parent() {
+                if parent.as_os_str().is_empty() {
+                    continue;
+                }
+                parent.to_path_buf()
+            } else {
+                continue;
+            };
+            if dir == cwd_path || added_dirs.contains(&dir) {
+                continue;
+            }
+            args.push(format!("--add-dir={}", dir.display()));
+            added_dirs.push(dir);
+        }
         if let Some(prompt) = params
             .prompt
             .as_deref()

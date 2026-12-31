@@ -5,6 +5,7 @@
 //! the feature is unavailable when no orchestrator is present.
 
 use crate::commands::summary::NO_ORCHESTRATOR_MESSAGE;
+use crate::factories::FactoryStore;
 use crate::format::format_relative_age;
 use crate::group_summaries::GroupSummaryStore;
 use crate::tab_groups::TabGroupStore;
@@ -166,6 +167,8 @@ pub struct SummaryBar<'a> {
     pub active_tab: &'a ActiveTab,
     /// User-defined tab groups and their control-plane registrations.
     pub tab_groups: &'a TabGroupStore,
+    /// Saved factory blueprints and active factory instances.
+    pub factories: &'a FactoryStore,
     /// Persisted per-group summaries.
     pub summaries: &'a GroupSummaryStore,
     /// Live sessions (used to check whether the orchestrator is currently closed).
@@ -231,10 +234,26 @@ impl Widget for SummaryBar<'_> {
                     .group_index(group)
                     .map_or(t.accent, |idx| t.tab_group_color(idx));
                 let max_title = usize::from(area.width).saturating_sub(4);
-                let raw = format!(" Summary · ★ {group} ");
+                let icon = if self.factories.is_factory(group) {
+                    "❖"
+                } else {
+                    "★"
+                };
+                let raw = format!(" Summary · {icon} {group} ");
                 (truncate_end(&raw, max_title), t.bold(color), t.fg(color))
             }
-            None => (" Summary ".to_string(), t.bold(t.text_dim), t.muted()),
+            None => match self.active_tab {
+                ActiveTab::TabGroup(group) if self.factories.is_factory(group) => {
+                    let color = self
+                        .tab_groups
+                        .group_index(group)
+                        .map_or(t.accent, |idx| t.tab_group_color(idx));
+                    let max_title = usize::from(area.width).saturating_sub(4);
+                    let raw = format!(" Summary · ❖ {group} ");
+                    (truncate_end(&raw, max_title), t.bold(color), t.fg(color))
+                }
+                _ => (" Summary ".to_string(), t.bold(t.text_dim), t.muted()),
+            },
         };
 
         let mut block = Block::default()
@@ -334,9 +353,11 @@ mod tests {
     ) -> String {
         let theme = Theme::default();
         let sessions = sample_sessions();
+        let factories = FactoryStore::new_in_memory();
         let widget = SummaryBar {
             active_tab,
             tab_groups,
+            factories: &factories,
             summaries,
             sessions: &sessions,
             now_ms: FIXED_NOW_MS,
@@ -462,10 +483,12 @@ mod tests {
 
         let theme = Theme::default();
         let sessions = sample_sessions();
+        let factories = FactoryStore::new_in_memory();
         let buf = render_widget(
             SummaryBar {
                 active_tab: &ActiveTab::TabGroup("Backend".into()),
                 tab_groups: &groups,
+                factories: &factories,
                 summaries: &summaries,
                 sessions: &sessions,
                 now_ms: FIXED_NOW_MS,

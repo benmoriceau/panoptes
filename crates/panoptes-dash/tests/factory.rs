@@ -1,0 +1,284 @@
+//! End-to-end tests for `panoptes factory` CLI workflows against simulated `claude` + `tmux`.
+
+#![cfg(unix)]
+
+mod common;
+
+use common::json_stdout;
+use common::sim_claude::{SimClaudeOpts, SimRig};
+use predicates::str::contains;
+use std::fs;
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
+
+fn config_dir(rig: &SimRig) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        rig.fixture()
+            .home()
+            .join("Library/Application Support/panoptes")
+    } else {
+        rig.fixture().config_home().join("panoptes")
+    }
+}
+
+fn wait_for_spawned_count(rig: &SimRig, expected: usize, timeout: Duration) -> Vec<u32> {
+    let pids_file = rig.terminal().state_dir().join("spawned.pids");
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(contents) = fs::read_to_string(&pids_file) {
+            let pids: Vec<u32> = contents
+                .lines()
+                .filter_map(|line| line.trim().parse::<u32>().ok())
+                .collect();
+            if pids.len() >= expected {
+                return pids;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {expected} spawned claude processes"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn wait_for_args_logs(rig: &SimRig, pids: &[u32], timeout: Duration) -> Vec<Vec<String>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let mut all = Vec::with_capacity(pids.len());
+        let mut ready = true;
+        for pid in pids {
+            let path = rig.terminal().state_dir().join(format!("args_{pid}"));
+            match fs::read_to_string(&path) {
+                Ok(text) if !text.is_empty() => {
+                    all.push(text.lines().map(str::to_string).collect());
+                }
+                _ => {
+                    ready = false;
+                    break;
+                }
+            }
+        }
+        if ready {
+            return all;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for args logs for {pids:?}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn cli_factory_blueprint_crud_and_refusals() {
+    let rig = SimRig::new();
+    let cwd = rig.project_dir().display().to_string();
+
+    let created = json_stdout(
+        rig.panoptes_cmd()
+            .args(["factory", "create", "Acme", "--cwd", &cwd, "--json"]),
+    );
+    assert_eq!(created["name"], "Acme");
+    assert_eq!(created["agent_id"], "claude-code");
+
+    // Starting an empty blueprint is refused.
+    rig.panoptes_cmd()
+        .args(["factory", "start", "Acme"])
+        .assert()
+        .failure()
+        .stderr(contains("no units"));
+
+    let updated = json_stdout(rig.panoptes_cmd().args([
+        "factory",
+        "add-unit",
+        "Acme",
+        "--title",
+        "Backend API",
+        "--role",
+        "Builds HTTP routes",
+        "--doc",
+        "/docs/api.md",
+        "--sub-unit",
+        "--json",
+    ]));
+    assert_eq!(updated["units"].as_array().unwrap().len(), 1);
+    assert_eq!(updated["units"][0]["work_in_sub_unit"], true);
+
+    rig.panoptes_cmd()
+        .args(["factory", "list"])
+        .assert()
+        .success()
+        .stdout(contains("Acme (1 unit)"));
+
+    rig.panoptes_cmd()
+        .args(["factory", "show", "Acme"])
+        .assert()
+        .success()
+        .stdout(contains("Backend API"))
+        .stdout(contains("sub-units: enabled"))
+        .stdout(contains("/docs/api.md"));
+
+    rig.panoptes_cmd()
+        .args(["factory", "remove-unit", "Acme", "Backend API"])
+        .assert()
+        .success();
+
+    rig.panoptes_cmd()
+        .args(["factory", "delete", "Acme"])
+        .assert()
+        .success();
+
+    rig.panoptes_cmd()
+        .args(["factory", "list"])
+        .assert()
+        .success()
+        .stdout(contains("No saved factory blueprints."));
+}
+
+#[test]
+fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
+    let rig = SimRig::new();
+    let cwd = rig.project_dir().display().to_string();
+    let docs_dir = rig.fixture().home().join("external-docs");
+    fs::create_dir_all(&docs_dir).unwrap();
+    let spec_file = docs_dir.join("spec.md");
+    fs::write(&spec_file, "# Spec\n").unwrap();
+
+    rig.panoptes_cmd()
+        .args(["factory", "create", "Web", "--cwd", &cwd])
+        .assert()
+        .success();
+    rig.panoptes_cmd()
+        .args([
+            "factory",
+            "add-unit",
+            "Web",
+            "--title",
+            "Direct Unit",
+            "--role",
+            "Builds frontend directly",
+            "--doc",
+            &spec_file.display().to_string(),
+        ])
+        .assert()
+        .success();
+    rig.panoptes_cmd()
+        .args([
+            "factory",
+            "add-unit",
+            "Web",
+            "--title",
+            "SubAgent Unit",
+            "--role",
+            "Researches using sub-units",
+            "--sub-unit",
+        ])
+        .assert()
+        .success();
+
+    let started = json_stdout(
+        rig.panoptes_cmd()
+            .args(["factory", "start", "Web", "--json"]),
+    );
+    assert_eq!(started["factory"], "Web");
+    assert_eq!(started["launched"].as_array().unwrap().len(), 3);
+
+    let pids = wait_for_spawned_count(&rig, 3, Duration::from_secs(15));
+    let args_list = wait_for_args_logs(&rig, &pids, Duration::from_secs(15));
+
+    let mgr_args = args_list
+        .iter()
+        .find(|args| args.iter().any(|a| a == "--name=Factory Manager"))
+        .expect("manager launch args");
+    assert!(
+        mgr_args
+            .iter()
+            .any(|a| a == "--disallowed-tools=Agent,Task")
+    );
+    assert!(
+        mgr_args
+            .iter()
+            .any(|a| a.contains("this factory is not able to perform it"))
+    );
+
+    let direct_args = args_list
+        .iter()
+        .find(|args| args.iter().any(|a| a == "--name=Direct Unit"))
+        .expect("direct unit launch args");
+    assert!(
+        direct_args
+            .iter()
+            .any(|a| a == "--disallowed-tools=Agent,Task")
+    );
+    assert!(
+        direct_args
+            .iter()
+            .any(|a| a == &format!("--add-dir={}", docs_dir.display()))
+    );
+
+    let sub_args = args_list
+        .iter()
+        .find(|args| args.iter().any(|a| a == "--name=SubAgent Unit"))
+        .expect("sub-unit launch args");
+    assert!(
+        !sub_args
+            .iter()
+            .any(|a| a.starts_with("--disallowed-tools="))
+    );
+}
+
+#[test]
+fn cli_factory_ask_delivers_message_to_factory_manager() {
+    let mut rig = SimRig::new();
+    let mgr = rig.spawn_claude(SimClaudeOpts {
+        session_id: Some("facmgr00-0000-4000-8000-000000000001"),
+        prompt: Some("Factory manager standing by"),
+        peer_name: Some("Factory Manager"),
+        ..Default::default()
+    });
+
+    let cfg = config_dir(&rig);
+    fs::create_dir_all(&cfg).unwrap();
+    fs::write(
+        cfg.join("groups.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "groups": ["Acme"],
+            "assignments": [
+                { "agent_id": "claude-code", "session_id": mgr.session_id(), "group": "Acme" }
+            ],
+            "control_planes": [
+                { "group": "Acme", "agent_id": "claude-code", "session_id": mgr.session_id() }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        cfg.join("factories.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "blueprints": [],
+            "instances": [
+                {
+                    "group": "Acme",
+                    "blueprint_name": "Acme",
+                    "agent_id": "claude-code",
+                    "units": [],
+                    "started": true,
+                    "unit_sessions": []
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let res = json_stdout(rig.panoptes_cmd().args([
+        "factory", "ask", "Acme", "Add", "health", "endpoint", "--json",
+    ]));
+    assert_eq!(res["ok"], true);
+    mgr.stop();
+}

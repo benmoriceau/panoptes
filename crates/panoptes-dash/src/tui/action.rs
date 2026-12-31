@@ -9,6 +9,7 @@
 
 use super::layout::navigation::SpatialDir;
 use super::state::LoadTicket;
+use crate::factories::FactoryStore;
 use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
@@ -93,6 +94,21 @@ pub enum Action {
     OpenSelectModel,
     /// Apply the model configured in the select-model dialog.
     SubmitSelectModel,
+    /// Open the factory blueprints modal.
+    OpenFactories,
+    /// Save the factory blueprint being edited, optionally starting it immediately.
+    SaveFactoryBlueprint {
+        /// Whether to start the factory right after saving.
+        start_after: bool,
+    },
+    /// Start the named factory blueprint.
+    StartFactory(String),
+    /// Delete the named factory blueprint.
+    DeleteFactoryBlueprint(String),
+    /// Unfocus the Factory Manager input bar.
+    BlurFactoryInput,
+    /// Send the message in the Factory Manager input bar to the active factory's manager.
+    SubmitFactoryMessage,
 }
 
 /// I/O requested by [`App::update`](super::app::App::update), performed by the event loop.
@@ -183,6 +199,10 @@ pub enum Effect {
     /// Write the tab groups to disk; answers [`AppEvent::TabGroupsSaved`] (saves run in order,
     /// and a save is skipped when a newer one is already waiting).
     SaveTabGroups(TabGroupStore),
+    /// Write the factory store to disk; answers [`AppEvent::FactoriesSaved`].
+    SaveFactories(FactoryStore),
+    /// Write the session title overrides to disk.
+    SaveSessionTitles(SessionTitleStore),
     /// Reload persisted group summaries from `dir`; answers [`AppEvent::GroupSummariesLoaded`].
     ReloadGroupSummaries(PathBuf),
     /// Reload persisted session title overrides from `path`; answers [`AppEvent::SessionTitlesLoaded`].
@@ -285,6 +305,8 @@ pub enum AppEvent {
     },
     /// [`Effect::SaveTabGroups`] finished.
     TabGroupsSaved(Result<(), String>),
+    /// [`Effect::SaveFactories`] finished.
+    FactoriesSaved(Result<(), String>),
     /// [`Effect::ReloadGroupSummaries`] finished.
     GroupSummariesLoaded(GroupSummaryStore),
     /// [`Effect::ReloadSessionTitles`] finished.

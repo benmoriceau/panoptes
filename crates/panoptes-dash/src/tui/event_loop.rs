@@ -11,6 +11,7 @@ use super::state::AppInfo;
 use super::terminal::TerminalSession;
 use super::theme::Theme;
 use super::view::DashboardScreen;
+use crate::factories::FactoryStore;
 use crate::format::ClockZone;
 use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
@@ -42,6 +43,8 @@ pub struct DashboardStores {
     pub group_summaries: GroupSummaryStore,
     /// Persisted per-session functional title overrides.
     pub session_titles: SessionTitleStore,
+    /// Saved factory blueprints and active factory instances.
+    pub factories: FactoryStore,
 }
 
 /// Runs the interactive dashboard until the user quits, `exit_requested` resolves or the state
@@ -71,6 +74,7 @@ pub async fn run_tui(
         stores.tab_groups,
         stores.group_summaries,
         stores.session_titles,
+        stores.factories,
     );
     let mut session = match TerminalSession::enter() {
         Ok(session) => session,

@@ -3,6 +3,7 @@
 //! Exactly one of the dialogs or the detail view can be open: [`Modal`] makes two open at
 //! once (or a composer without a detail view) unrepresentable.
 
+use super::factory::FactoryModalState;
 use super::{DetailState, TextArea};
 use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
 use panoptes_dash_core::provider_support::process::MAX_MODEL_NAME_LEN;
@@ -32,6 +33,8 @@ pub enum Modal {
     RestartSession(RestartSessionState),
     /// "Select model" dialog.
     SelectModel(SelectModelState),
+    /// Factory blueprints, blueprint editor, and unit editor.
+    Factory(FactoryModalState),
     /// The conversation detail view (with its optional message composer).
     Detail(Box<DetailState>),
 }

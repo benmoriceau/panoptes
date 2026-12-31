@@ -4,6 +4,7 @@ use super::print_error;
 use crate::bootstrap::signals::{ExitSignal, ExitSignals};
 use crate::bootstrap::{EngineTask, Runtime};
 use crate::cli::GlobalArgs;
+use crate::factories::FactoryStore;
 use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
@@ -45,6 +46,10 @@ pub async fn run(mut runtime: Runtime, global: &GlobalArgs) -> Result<ExitCode> 
     runtime
         .warnings
         .extend(title_warning.map(|err| err.to_string()));
+    let (factories, factory_warning) = FactoryStore::load_default();
+    runtime
+        .warnings
+        .extend(factory_warning.map(|err| err.to_string()));
     for warning in &runtime.warnings {
         warn!("{warning}");
     }
@@ -65,6 +70,7 @@ pub async fn run(mut runtime: Runtime, global: &GlobalArgs) -> Result<ExitCode> 
             tab_groups: groups,
             group_summaries,
             session_titles,
+            factories,
         },
         signals.exit_requested(),
     )

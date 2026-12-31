@@ -751,7 +751,7 @@ async fn start_session_calls_plugin_and_decodes_result() {
     let params = panoptes_dash_protocol::StartSessionParams {
         cwd: Some("/tmp/repo".into()),
         prompt: Some("Audit".into()),
-        model: None,
+        ..Default::default()
     };
     let result = adapter
         .start_session(&params, &crate::adapter::LaunchOptions::default())

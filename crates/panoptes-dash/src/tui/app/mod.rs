@@ -15,10 +15,11 @@ mod update;
 
 use super::action::{AppEvent, Effect};
 use super::state::{
-    ActiveTab, AppInfo, GridView, LoadTicket, Modal, Notice, PendingAttachments, Selection,
-    TabSummary, ViewOptions, tab_index, tab_summaries, visible_sessions,
+    ActiveTab, AppInfo, FactoryInputState, GridView, LoadTicket, Modal, Notice, PendingAttachments,
+    Selection, TabSummary, ViewOptions, tab_index, tab_summaries, visible_sessions,
 };
 use super::theme::SPINNER_FRAMES;
+use crate::factories::FactoryStore;
 use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
@@ -36,6 +37,10 @@ pub struct App {
     pub group_summaries: GroupSummaryStore,
     /// Persistent per-session functional title overrides (`titles.json`).
     pub session_titles: SessionTitleStore,
+    /// Saved factory blueprints and active factory instances (`factories.json`).
+    pub factories: FactoryStore,
+    /// Inline input bar below the Summary section on active Factory tabs.
+    pub factory_input: FactoryInputState,
     /// Filters, sort order and detail-view preferences.
     pub view: ViewOptions,
     /// Active tab.
@@ -85,23 +90,29 @@ impl App {
             tab_groups,
             group_summaries,
             SessionTitleStore::new_in_memory(),
+            FactoryStore::new_in_memory(),
         )
     }
 
-    /// A dashboard showing `state` with preloaded tab groups, group summaries, and session titles.
+    /// A dashboard showing `state` with preloaded tab groups, group summaries, session titles,
+    /// and factories.
     pub fn with_stores(
         info: AppInfo,
         mut state: DashboardState,
         tab_groups: TabGroupStore,
         group_summaries: GroupSummaryStore,
         session_titles: SessionTitleStore,
+        factories: FactoryStore,
     ) -> Self {
         session_titles.apply_to_sessions(&mut state.sessions);
+        factories.apply_to_sessions(&mut state.sessions, &tab_groups);
         let mut app = Self {
             state,
             tab_groups,
             group_summaries,
             session_titles,
+            factories,
+            factory_input: FactoryInputState::default(),
             view: ViewOptions::default(),
             active_tab: ActiveTab::All,
             selection: Selection::default(),
@@ -186,6 +197,10 @@ impl App {
                 self.on_tab_groups_saved(result);
                 Vec::new()
             }
+            AppEvent::FactoriesSaved(result) => {
+                self.on_factories_saved(result);
+                Vec::new()
+            }
             AppEvent::GroupSummariesLoaded(summaries) => {
                 self.group_summaries = summaries;
                 Vec::new()
@@ -194,6 +209,8 @@ impl App {
                 self.session_titles = titles;
                 self.session_titles
                     .apply_to_sessions(&mut self.state.sessions);
+                self.factories
+                    .apply_to_sessions(&mut self.state.sessions, &self.tab_groups);
                 Vec::new()
             }
         }
@@ -261,8 +278,17 @@ impl App {
             &self.state,
             &self.view,
             &self.tab_groups,
+            &self.factories,
             &self.app_created_sessions,
         )
+    }
+
+    /// Canonical factory group name when the active tab is a Factory tab.
+    pub fn active_factory_name(&self) -> Option<&str> {
+        match &self.active_tab {
+            ActiveTab::TabGroup(name) if self.factories.is_factory(name) => Some(name.as_str()),
+            _ => None,
+        }
     }
 
     /// Index of the active tab in the tab bar.
@@ -274,6 +300,7 @@ impl App {
     pub fn set_active_tab(&mut self, tab: ActiveTab) {
         if self.active_tab != tab {
             self.active_tab = tab;
+            self.factory_input.reset_focus();
             self.selection.reset();
             self.grid.clear();
             self.sync_selection();
@@ -324,5 +351,10 @@ impl App {
     /// Effect saving the tab groups as they are now.
     fn save_tab_groups(&self) -> Effect {
         Effect::SaveTabGroups(self.tab_groups.clone())
+    }
+
+    /// Effect saving the factory store as it is now.
+    fn save_factories(&self) -> Effect {
+        Effect::SaveFactories(self.factories.clone())
     }
 }

@@ -70,7 +70,42 @@ fn validate_params(params: &StartSessionParams) -> Result<StartSessionParams, St
         Some(raw) => Some(validate_model_name(raw).map_err(StartSessionError::InvalidModel)?),
     };
 
-    Ok(StartSessionParams { cwd, prompt, model })
+    let title = match params.title.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => {
+            if raw.chars().any(char::is_control) {
+                return Err(StartSessionError::InvalidTitle(
+                    "title must not contain control characters".into(),
+                ));
+            }
+            Some(raw.to_string())
+        }
+    };
+
+    let mut context_files = Vec::new();
+    for raw in &params.context_files {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err(StartSessionError::InvalidContextFile(
+                "context file path must not contain control characters".into(),
+            ));
+        }
+        if !context_files.iter().any(|existing| existing == trimmed) {
+            context_files.push(trimmed.to_string());
+        }
+    }
+
+    Ok(StartSessionParams {
+        cwd,
+        prompt,
+        model,
+        title,
+        allow_subagents: params.allow_subagents,
+        context_files,
+    })
 }
 
 fn into_start_error(err: AdapterError) -> StartSessionError {
@@ -122,6 +157,14 @@ mod tests {
                     cwd: Some("  /tmp/repo  ".into()),
                     prompt: Some("Fix\x1b[31m tests\n\n".into()),
                     model: Some("  opus  ".into()),
+                    title: Some("  Backend API  ".into()),
+                    allow_subagents: Some(false),
+                    context_files: vec![
+                        "  /docs/a.md  ".into(),
+                        "   ".into(),
+                        "/docs/a.md".into(),
+                        "/docs/b.md".into(),
+                    ],
                 },
                 None,
             )
@@ -136,6 +179,9 @@ mod tests {
                 cwd: Some("/tmp/repo".into()),
                 prompt: Some("Fix[31m tests".into()),
                 model: Some("opus".into()),
+                title: Some("Backend API".into()),
+                allow_subagents: Some(false),
+                context_files: vec!["/docs/a.md".into(), "/docs/b.md".into()],
             }]
         );
     }
@@ -153,6 +199,9 @@ mod tests {
                     cwd: Some("   ".into()),
                     prompt: Some("  \n\t ".into()),
                     model: Some("   ".into()),
+                    title: Some("   ".into()),
+                    allow_subagents: None,
+                    context_files: vec!["   ".into()],
                 },
                 None,
             )
@@ -173,8 +222,7 @@ mod tests {
                 "ag",
                 &StartSessionParams {
                     cwd: Some("/tmp/repo\nrm -rf /".into()),
-                    prompt: None,
-                    model: None,
+                    ..StartSessionParams::default()
                 },
                 None,
             )
@@ -182,6 +230,44 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(err, StartSessionError::InvalidCwd(_)), "{err:?}");
+        assert!(adapter.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn control_characters_in_title_and_context_files_are_refused() {
+        let adapter = Arc::new(FakeAdapter::new("ag").start_capable());
+        let engine = engine_with(Arc::clone(&adapter));
+
+        let err = engine
+            .conversation_service()
+            .start_session(
+                "ag",
+                &StartSessionParams {
+                    title: Some("Bad\ntitle".into()),
+                    ..StartSessionParams::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StartSessionError::InvalidTitle(_)), "{err:?}");
+
+        let err = engine
+            .conversation_service()
+            .start_session(
+                "ag",
+                &StartSessionParams {
+                    context_files: vec!["/docs/ok.md".into(), "/docs/bad\x07.md".into()],
+                    ..StartSessionParams::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StartSessionError::InvalidContextFile(_)),
+            "{err:?}"
+        );
         assert!(adapter.started().is_empty());
     }
 
@@ -195,9 +281,8 @@ mod tests {
             .start_session(
                 "ag",
                 &StartSessionParams {
-                    cwd: None,
                     prompt: Some("x".repeat(MAX_MESSAGE_CHARS + 1)),
-                    model: None,
+                    ..StartSessionParams::default()
                 },
                 None,
             )

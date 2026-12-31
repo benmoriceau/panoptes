@@ -691,6 +691,16 @@ pub struct StartSessionParams {
     /// Optional model identifier or alias to launch the session with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Optional display name / title to pass when starting the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional override enabling (`Some(true)`) or disabling (`Some(false)`) sub-agents in the
+    /// launched session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_subagents: Option<bool>,
+    /// Optional list of file paths attached to the session as extra context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_files: Vec<String>,
 }
 
 /// Result returned by `agent.start_session`, and printed by `panoptes start --json`.
@@ -1515,6 +1525,9 @@ mod tests {
             cwd: Some("/tmp/repo".into()),
             prompt: Some("Audit tests".into()),
             model: Some("opus".into()),
+            title: Some("Backend API".into()),
+            allow_subagents: Some(false),
+            context_files: vec!["/docs/spec.md".into()],
         };
         assert_eq!(round_trip(&full), full);
     }

@@ -1,6 +1,7 @@
 //! The tab bar: `All`, `Ungrouped`, then one tab per user tab group.
 
 use super::ViewOptions;
+use crate::factories::FactoryStore;
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_protocol::{DashboardState, SessionEndpoint, SessionStatus};
 use std::collections::HashSet;
@@ -53,6 +54,8 @@ pub struct TabSummary {
     pub count: usize,
     /// Whether one of them is waiting for input.
     pub has_waiting: bool,
+    /// Whether this tab represents a Factory group.
+    pub is_factory: bool,
 }
 
 /// Tabs in display order.
@@ -95,6 +98,7 @@ pub fn tab_summaries(
     state: &DashboardState,
     view: &ViewOptions,
     tab_groups: &TabGroupStore,
+    factories: &FactoryStore,
     app_created: &HashSet<SessionEndpoint>,
 ) -> Vec<TabSummary> {
     let matching: Vec<_> = state
@@ -111,10 +115,13 @@ pub fn tab_summaries(
                 .fold((0, false), |(n, waiting), s| {
                     (n + 1, waiting || s.status == SessionStatus::WaitingForInput)
                 });
+            let is_factory =
+                matches!(&tab, ActiveTab::TabGroup(name) if factories.is_factory(name));
             TabSummary {
                 tab,
                 count,
                 has_waiting,
+                is_factory,
             }
         })
         .collect()
@@ -197,6 +204,7 @@ mod tests {
             &sample_dashboard(),
             &ViewOptions::default(),
             &grouped(),
+            &FactoryStore::new_in_memory(),
             &HashSet::new(),
         );
         let counts: Vec<(usize, bool)> =
@@ -211,7 +219,14 @@ mod tests {
             ..ViewOptions::default()
         };
         assert_eq!(
-            tab_summaries(&sample_dashboard(), &view, &grouped(), &HashSet::new())[1].count,
+            tab_summaries(
+                &sample_dashboard(),
+                &view,
+                &grouped(),
+                &FactoryStore::new_in_memory(),
+                &HashSet::new()
+            )[1]
+            .count,
             1
         );
     }
@@ -226,11 +241,16 @@ mod tests {
             agent_id: AGENT_ID.into(),
             session_id: WAITING_ID.into(),
         }]);
-        let counts: Vec<(usize, bool)> =
-            tab_summaries(&sample_dashboard(), &view, &grouped(), &app_created)
-                .iter()
-                .map(|s| (s.count, s.has_waiting))
-                .collect();
+        let counts: Vec<(usize, bool)> = tab_summaries(
+            &sample_dashboard(),
+            &view,
+            &grouped(),
+            &FactoryStore::new_in_memory(),
+            &app_created,
+        )
+        .iter()
+        .map(|s| (s.count, s.has_waiting))
+        .collect();
         assert_eq!(counts, [(1, true), (0, false), (1, true), (0, false)]);
     }
 }

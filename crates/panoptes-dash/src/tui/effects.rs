@@ -4,6 +4,7 @@
 //! closes, and decides what quitting waits for.
 
 use super::action::{AppEvent, Effect};
+use crate::factories::FactoryStore;
 use crate::group_summaries::{GroupSummaryStore, delete_group_file};
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
@@ -65,6 +66,7 @@ pub struct EffectRunner {
     focus: Arc<dyn SessionFocus>,
     results: mpsc::UnboundedSender<AppEvent>,
     tab_groups: mpsc::UnboundedSender<TabGroupStore>,
+    factories: mpsc::UnboundedSender<FactoryStore>,
     /// Actions that quitting waits for, and the task that saves tab groups.
     actions: JoinSet<()>,
     switches: JoinSet<()>,
@@ -79,14 +81,17 @@ impl EffectRunner {
         results: mpsc::UnboundedSender<AppEvent>,
     ) -> Self {
         let (tab_groups, saves) = mpsc::unbounded_channel();
+        let (factories, factory_saves) = mpsc::unbounded_channel();
         let mut actions = JoinSet::new();
         actions.spawn(save_tab_groups(saves, results.clone()));
+        actions.spawn(save_factories(factory_saves, results.clone()));
         Self {
             conversations,
             dismiss_tx,
             focus,
             results,
             tab_groups,
+            factories,
             actions,
             switches: JoinSet::new(),
         }
@@ -235,6 +240,16 @@ impl EffectRunner {
                 // The saving task only stops once this sender is dropped.
                 let _ = self.tab_groups.send(store);
             }
+            Effect::SaveFactories(store) => {
+                let _ = self.factories.send(store);
+            }
+            Effect::SaveSessionTitles(store) => {
+                self.actions.spawn_blocking(move || {
+                    if let Err(err) = store.save() {
+                        tracing::warn!("cannot save session titles: {err}");
+                    }
+                });
+            }
             Effect::ReloadGroupSummaries(dir) => {
                 let results = self.results.clone();
                 tokio::task::spawn_blocking(move || {
@@ -348,6 +363,27 @@ async fn save_tab_groups(
             tracing::warn!("cannot save the tab groups: {err}");
         }
         let _ = results.send(AppEvent::TabGroupsSaved(result));
+    }
+}
+
+/// Writes the factory store received on `saves` to disk one save at a time, skipping to the newest
+/// version when saves pile up. Ends when the sender is dropped.
+async fn save_factories(
+    mut saves: mpsc::UnboundedReceiver<FactoryStore>,
+    results: mpsc::UnboundedSender<AppEvent>,
+) {
+    while let Some(mut store) = saves.recv().await {
+        while let Ok(newer) = saves.try_recv() {
+            store = newer;
+        }
+        let result = match tokio::task::spawn_blocking(move || store.save()).await {
+            Ok(saved) => saved.map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+        if let Err(err) = &result {
+            tracing::warn!("cannot save factories: {err}");
+        }
+        let _ = results.send(AppEvent::FactoriesSaved(result));
     }
 }
 

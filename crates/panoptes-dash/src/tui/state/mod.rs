@@ -4,6 +4,7 @@
 //! cached wraps).
 
 mod detail;
+mod factory;
 mod filter;
 mod modal;
 mod notice;
@@ -13,6 +14,10 @@ mod tabs;
 mod text_area;
 
 pub use detail::{ComposerState, DetailState, LoadAnswer, LoadTicket};
+pub use factory::{
+    BlueprintActionButton, BlueprintEditorState, BlueprintField, FactoryInputState,
+    FactoryModalState, FactoryModalView, UnitEditorState, UnitField,
+};
 pub use filter::{SortMode, StatusFilter};
 pub use modal::{
     AssignTabGroupState, AssignTarget, BulkScope, ConfirmDeleteState, ConfirmDeleteTabGroupState,
