@@ -2,7 +2,7 @@
 
 use super::App;
 use crate::control_plane::{control_plane_prompt, worker_registration_prompt};
-use crate::factories::{DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryInstance};
+use crate::factories::{DefaultFactoryBackend, FactoryBackend, FactoryBlueprint};
 use crate::pending::PendingAttachment;
 use crate::tui::action::{Action, Effect};
 use crate::tui::layout::navigation::{SpatialDir, move_spatial};
@@ -298,6 +298,7 @@ impl App {
             group: target_group,
             cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
             resolved_cwd: None,
+            factory_model: ModelChoice::default(),
             known,
             created_ms: self.now_ms,
             is_control_plane: false,
@@ -542,6 +543,7 @@ impl App {
                 group: Some(created.clone()),
                 cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
                 resolved_cwd: None,
+                factory_model: ModelChoice::default(),
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: true,
@@ -857,6 +859,7 @@ impl App {
             format!("Restarting {} sessions…", targets.len())
         };
         self.inform(with_left_out(msg, left_out), NOTICE_LONG_MS);
+        let forgotten = self.forget_launched_models(&targets, &choice);
         targets
             .into_iter()
             .map(|(target, label)| {
@@ -871,7 +874,24 @@ impl App {
                     co_locate_with,
                 }
             })
+            .chain(forgotten)
             .collect()
+    }
+
+    /// Once the user picks a model for `targets`, the effort their factory launched them with
+    /// must not follow them to it. Returns the save this needs, if any.
+    fn forget_launched_models(
+        &mut self,
+        targets: &[(SessionEndpoint, String)],
+        picked: &ModelChoice,
+    ) -> Option<Effect> {
+        let mut forgotten = false;
+        if *picked != ModelChoice::default() {
+            for (session, _) in targets {
+                forgotten |= self.factories.forget_model(session);
+            }
+        }
+        forgotten.then(|| self.save_factories())
     }
 
     /// The sessions of the active tab that pass `eligible`, and how many of them were left out
@@ -998,6 +1018,7 @@ impl App {
             format!("{action_verb} {model_label} on {} sessions…", targets.len())
         };
         self.inform(with_left_out(msg, left_out), NOTICE_LONG_MS);
+        let forgotten = self.forget_launched_models(&targets, &choice);
         targets
             .into_iter()
             .map(|(target, label)| match mode {
@@ -1020,6 +1041,7 @@ impl App {
                     }
                 }
             })
+            .chain(forgotten)
             .collect()
     }
 
@@ -1183,15 +1205,7 @@ impl App {
             },
         };
 
-        let existing_bindings = self
-            .factories
-            .instance(&group_name)
-            .map(|inst| inst.unit_sessions.clone())
-            .unwrap_or_default();
-        self.factories.upsert_instance(FactoryInstance {
-            unit_sessions: existing_bindings,
-            ..FactoryInstance::started(&blueprint, &group_name)
-        });
+        self.factories.start_instance(&blueprint, &group_name);
 
         let mut effects = vec![self.save_tab_groups(), self.save_factories()];
         let backend = DefaultFactoryBackend;
@@ -1213,6 +1227,7 @@ impl App {
                     .clone()
                     .or_else(|| self.info.default_cwd.clone()),
                 resolved_cwd: None,
+                factory_model: mgr_spec.model_choice(),
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: true,
@@ -1251,6 +1266,7 @@ impl App {
                     .clone()
                     .or_else(|| self.info.default_cwd.clone()),
                 resolved_cwd: None,
+                factory_model: unit_spec.model_choice(),
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: false,

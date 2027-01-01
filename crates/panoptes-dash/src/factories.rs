@@ -4,9 +4,14 @@
 //! Manager (a strictly restricted Control Plane). `factory_choice` decides which agent, model and
 //! effort each session runs on; [`DEFAULT_FACTORY_AGENT_ID`] is the agent of a new blueprint.
 
+mod sessions;
+
+pub use sessions::{LaunchedModel, UnitEdit, UnitSessionBinding};
+
 use crate::factory_choice::checked_model;
 use crate::factory_prompts::{factory_manager_prompt, factory_manager_title, factory_unit_prompt};
 use crate::tab_groups::{MAX_TAB_GROUP_NAME_CHARS, TabGroupError, TabGroupStore};
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::state_file::{StateFile, StateFileError};
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, StartSessionParams};
 use serde::{Deserialize, Serialize};
@@ -164,49 +169,6 @@ impl FactoryBlueprint {
     }
 }
 
-/// Association between a unit title and a launched session endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnitSessionBinding {
-    /// Unit title (matches [`UnitSpec::title`], ignoring ASCII case).
-    pub unit_title: String,
-    /// Agent owning the bound session.
-    pub agent_id: String,
-    /// Session identifier within `agent_id`.
-    pub session_id: String,
-    /// The unit was removed since. Kept so that the session's restrictions are, too.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub removed: bool,
-}
-
-/// A change to the units of a blueprint that its running factory must follow.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UnitEdit {
-    /// The unit has another title.
-    Renamed {
-        /// Title before.
-        from: String,
-        /// Title now.
-        to: String,
-    },
-    /// The unit with this title is gone, even if another one has taken the title.
-    Removed(String),
-}
-
-impl UnitSessionBinding {
-    /// Whether the session works as the unit titled `unit_title`.
-    pub fn is_for(&self, unit_title: &str) -> bool {
-        !self.removed && self.unit_title.eq_ignore_ascii_case(unit_title)
-    }
-
-    /// Returns the bound session endpoint.
-    pub fn endpoint(&self) -> SessionEndpoint {
-        SessionEndpoint {
-            agent_id: self.agent_id.clone(),
-            session_id: self.session_id.clone(),
-        }
-    }
-}
-
 /// Active factory instance backing a tab group of the same canonical name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FactoryInstance {
@@ -235,6 +197,9 @@ pub struct FactoryInstance {
     /// Sessions bound to specific unit titles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unit_sessions: Vec<UnitSessionBinding>,
+    /// What the Manager and the units were launched on, as far as it was not their default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launched_models: Vec<LaunchedModel>,
 }
 
 /// Ready-to-launch specification produced by a [`FactoryBackend`].
@@ -246,6 +211,16 @@ pub struct FactoryLaunchSpec {
     pub params: StartSessionParams,
     /// Expected tile title for deterministic session matching and persistence.
     pub expected_title: String,
+}
+
+impl FactoryLaunchSpec {
+    /// The model and effort it launches with.
+    pub fn model_choice(&self) -> ModelChoice {
+        ModelChoice {
+            model: self.params.model.clone(),
+            effort: self.params.effort.clone(),
+        }
+    }
 }
 
 /// Abstraction turning a factory manager or unit definition into provider launch parameters.
@@ -668,55 +643,6 @@ impl FactoryStore {
         self.instances.remove(&key).is_some()
     }
 
-    /// Binds a launched session endpoint to `unit_title` inside the factory instance `group`.
-    pub fn bind_unit_session(
-        &mut self,
-        group: &str,
-        unit_title: &str,
-        endpoint: SessionEndpoint,
-    ) -> bool {
-        let Some(key) = self
-            .instances
-            .keys()
-            .find(|k| k.eq_ignore_ascii_case(group))
-            .cloned()
-        else {
-            return false;
-        };
-        let Some(instance) = self.instances.get_mut(&key) else {
-            return false;
-        };
-        instance
-            .unit_sessions
-            .retain(|b| !b.is_for(unit_title) && b.endpoint() != endpoint);
-        instance.unit_sessions.push(UnitSessionBinding {
-            unit_title: unit_title.to_string(),
-            agent_id: endpoint.agent_id,
-            session_id: endpoint.session_id,
-            removed: false,
-        });
-        true
-    }
-
-    /// Returns the currently open session bound to `unit_title` inside `group`, if any.
-    pub fn open_unit_session<'a>(
-        &self,
-        group: &str,
-        unit_title: &str,
-        sessions: &'a [SessionSnapshot],
-    ) -> Option<&'a SessionSnapshot> {
-        let instance = self.instance(group)?;
-        let binding = instance
-            .unit_sessions
-            .iter()
-            .find(|b| b.is_for(unit_title))?;
-        sessions.iter().find(|s| {
-            s.agent_id == binding.agent_id
-                && s.session_id == binding.session_id
-                && s.status.is_open()
-        })
-    }
-
     /// Applies factory unit titles and the Factory Manager title onto matching live sessions.
     pub fn apply_to_sessions(&self, sessions: &mut [SessionSnapshot], tab_groups: &TabGroupStore) {
         if self.instances.is_empty() {
@@ -835,6 +761,11 @@ fn sanitize_loaded_instances(raw: Vec<FactoryInstance>) -> BTreeMap<String, Fact
                     && !b.session_id.trim().is_empty()
             })
             .collect();
+        let launched_models = inst
+            .launched_models
+            .into_iter()
+            .filter(|known| checked_model(Some(&known.model), known.effort.as_deref()).is_ok())
+            .collect();
         out.insert(
             group.clone(),
             FactoryInstance {
@@ -847,6 +778,7 @@ fn sanitize_loaded_instances(raw: Vec<FactoryInstance>) -> BTreeMap<String, Fact
                 units,
                 started: inst.started,
                 unit_sessions,
+                launched_models,
             },
         );
     }
@@ -1023,6 +955,7 @@ mod tests {
             units: bp.units.clone(),
             started: true,
             unit_sessions: Vec::new(),
+            launched_models: Vec::new(),
         });
         store.bind_unit_session(
             "Core",
@@ -1169,6 +1102,7 @@ mod tests {
             units: vec![unit("Backend API", "API")],
             started: true,
             unit_sessions: Vec::new(),
+            launched_models: Vec::new(),
         });
         store.bind_unit_session("Acme", "Backend API", unit_ep);
 

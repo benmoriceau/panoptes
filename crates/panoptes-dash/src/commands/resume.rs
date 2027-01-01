@@ -3,7 +3,8 @@
 use crate::bootstrap::Runtime;
 use crate::cli::ResumeArgs;
 use crate::commands::{
-    load_factories, poll_sessions, print_warnings, resolve_session, write_json, write_stdout,
+    forget_launched_models, load_factories, poll_sessions, print_warnings, resolve_session,
+    write_json, write_stdout,
 };
 use anyhow::Result;
 use panoptes_dash_core::adapter::ModelChoice;
@@ -37,6 +38,7 @@ pub async fn run(mut runtime: Runtime, args: &ResumeArgs) -> Result<()> {
         .conversation_service()
         .resume_session(&endpoint, &reopen, None)
         .await?;
+    forget_launched_models(&[endpoint], &picked);
 
     if args.json {
         write_stdout(|w| write_json(w, &result))

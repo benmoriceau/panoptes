@@ -402,6 +402,23 @@ fn cli_factory_ask_delivers_message_to_factory_manager() {
     mgr.stop();
 }
 
+/// Waits until the agent launched for `session_id` has reported itself.
+fn wait_until_idle(rig: &SimRig, session_id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let state = json_stdout(rig.panoptes_cmd().args(["list", "--json"]));
+        let sessions = state["sessions"].as_array().unwrap();
+        if sessions
+            .iter()
+            .any(|s| s["session_id"] == session_id && s["status"] == "idle")
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{state}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Saves a started factory "Acme" on `model: opus, effort: high`, whose Manager is `manager` and
 /// whose unit "API" is `unit`.
 fn write_running_factory(rig: &SimRig, manager: &str, unit: &str, document: &Path) {
@@ -412,6 +429,11 @@ fn write_running_factory(rig: &SimRig, manager: &str, unit: &str, document: &Pat
         "assignments": [member(manager), member(unit)],
         "control_planes": [member(manager)]
     });
+    let launched = |id: &str| {
+        serde_json::json!({
+            "agent_id": "claude-code", "session_id": id, "model": "opus", "effort": "high"
+        })
+    };
     let factories = serde_json::json!({
         "version": 1,
         "blueprints": [],
@@ -430,7 +452,8 @@ fn write_running_factory(rig: &SimRig, manager: &str, unit: &str, document: &Pat
             "started": true,
             "unit_sessions": [
                 { "unit_title": "API", "agent_id": "claude-code", "session_id": unit }
-            ]
+            ],
+            "launched_models": [launched(manager), launched(unit)]
         }]
     });
     let dir = config_dir(rig);
@@ -473,6 +496,8 @@ fn cli_restart_and_resume_keep_what_the_factory_set() {
             &["--model=sonnet"],
             &["--model=sonnet", BLOCK, &add_dir],
         ),
+        // The effort was for the model before.
+        ("restart", UNIT, &[], &[BLOCK, &add_dir]),
         ("resume", OUTSIDE, &[], &[]),
     ] {
         let run = rig
@@ -488,6 +513,7 @@ fn cli_restart_and_resume_keep_what_the_factory_set() {
         let mut wanted = vec![format!("--resume={session_id}")];
         wanted.extend(expected.iter().map(|arg| arg.to_string()));
         assert_eq!(args[0], wanted, "{command} {extra:?}");
+        wait_until_idle(&rig, session_id);
     }
 }
 
@@ -496,7 +522,8 @@ fn cli_factory_start_binds_its_sessions_so_a_second_start_launches_nothing() {
     let rig = SimRig::new();
     let cwd = rig.project_dir().display().to_string();
     let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
-    factory(&["create", "Acme", "--cwd", &cwd]).success();
+    let model = ["--model", "opus", "--effort", "high"];
+    factory(&[&["create", "Acme", "--cwd", &cwd][..], &model].concat()).success();
     factory(&["add-unit", "Acme", "--title", "API", "--role", "Builds"]).success();
 
     let first = json_stdout(
@@ -516,6 +543,17 @@ fn cli_factory_start_binds_its_sessions_so_a_second_start_launches_nothing() {
     let unit = &saved("factories.json")["instances"][0]["unit_sessions"][0];
     assert_eq!(unit["session_id"], id(1));
     assert_eq!(unit["unit_title"], "API");
+    let models = &saved("factories.json")["instances"][0]["launched_models"];
+    for index in [0, 1] {
+        assert!(
+            models.as_array().unwrap().iter().any(|known| {
+                known["session_id"] == id(index)
+                    && known["model"] == "opus"
+                    && known["effort"] == "high"
+            }),
+            "{models}"
+        );
+    }
 
     let second = json_stdout(
         rig.panoptes_cmd()

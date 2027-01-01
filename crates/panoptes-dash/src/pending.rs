@@ -11,6 +11,7 @@
 use crate::factories::FactoryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::provider_support::resolve_launch_cwd;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use std::collections::HashSet;
@@ -51,6 +52,8 @@ pub struct PendingAttachment {
     pub expected_title: Option<String>,
     /// Factory unit title to bind this session to in `FactoryStore`, if any.
     pub factory_unit: Option<String>,
+    /// Model and effort it was launched with by a factory, to be recorded there.
+    pub factory_model: ModelChoice,
 }
 
 impl PendingAttachment {
@@ -109,6 +112,8 @@ pub struct DiscoveryOutcome {
     pub assigned_any: bool,
     /// Factory unit bindings discovered during this pass: `(group, unit_title, endpoint)`.
     pub matched_units: Vec<(String, String, SessionEndpoint)>,
+    /// What factories launched the matched sessions on: `(group, endpoint, model)`.
+    pub matched_models: Vec<(String, SessionEndpoint, ModelChoice)>,
     /// Expected titles discovered for matched sessions: `(endpoint, expected_title)`.
     pub matched_titles: Vec<(SessionEndpoint, String)>,
     /// Every match, by launch ticket.
@@ -132,6 +137,9 @@ impl DiscoveryOutcome {
         let mut recorded = Recorded::default();
         for (group, unit_title, session) in &self.matched_units {
             recorded.units |= factories.bind_unit_session(group, unit_title, session.clone());
+        }
+        for (group, session, model) in &self.matched_models {
+            recorded.units |= factories.record_model(group, session, model);
         }
         for (session, title) in &self.matched_titles {
             recorded.titles |= session_titles.set(session, title).is_ok();
@@ -284,6 +292,11 @@ impl PendingAttachments {
                         ep.clone(),
                     ));
                 }
+                outcome.matched_models.push((
+                    group.to_string(),
+                    ep.clone(),
+                    pending.factory_model.clone(),
+                ));
             }
             if let Some(expected_title) = pending.expected_title.as_deref() {
                 outcome
@@ -455,6 +468,7 @@ mod tests {
             group: group.map(str::to_string),
             cwd: cwd.map(str::to_string),
             resolved_cwd: None,
+            factory_model: ModelChoice::default(),
             known: known.iter().map(|s| (*s).to_string()).collect(),
             created_ms,
             is_control_plane: false,
@@ -474,6 +488,7 @@ mod tests {
             group: Some("Acme".into()),
             cwd: Some("/tmp/acme".into()),
             resolved_cwd: None,
+            factory_model: ModelChoice::default(),
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: true,
@@ -486,6 +501,7 @@ mod tests {
             group: Some("Acme".into()),
             cwd: Some("/tmp/acme".into()),
             resolved_cwd: None,
+            factory_model: ModelChoice::default(),
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: false,
@@ -498,6 +514,7 @@ mod tests {
             group: Some("Acme".into()),
             cwd: Some("/tmp/acme".into()),
             resolved_cwd: None,
+            factory_model: ModelChoice::default(),
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: false,
@@ -560,6 +577,7 @@ mod tests {
             group: Some("Acme".into()),
             cwd: Some("/tmp/acme".into()),
             resolved_cwd: None,
+            factory_model: ModelChoice::default(),
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: false,

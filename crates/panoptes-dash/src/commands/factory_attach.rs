@@ -82,7 +82,7 @@ pub async fn attach_launched(
 mod tests {
     use super::*;
     use crate::pending::PendingAttachment;
-    use panoptes_dash_core::adapter::{AdapterRegistry, PollContext};
+    use panoptes_dash_core::adapter::{AdapterRegistry, ModelChoice, PollContext};
 
     #[tokio::test(start_paused = true)]
     async fn waiting_for_a_session_that_never_appears_ends() {
@@ -98,6 +98,7 @@ mod tests {
             group: None,
             cwd: None,
             resolved_cwd: None,
+            factory_model: ModelChoice::default(),
             known: HashSet::new(),
             created_ms: now_ms(),
             is_control_plane: false,

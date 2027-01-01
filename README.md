@@ -207,7 +207,8 @@ A factory's Manager and Units run on the agent, model and effort of its blueprin
 of its own takes nothing from the blueprint: what it leaves out is that agent's default. `add-unit
 --model` without `--agent` makes the blueprint's current agent the Unit's own. Saving a blueprint also
 updates its factory if that is running: open sessions carry on as they are, and the new settings apply
-to what is launched or restarted from then on. A restart keeps the session's model, though (see below).
+to what is launched or restarted from then on. A restart keeps the session's model, though, and the
+effort that goes with it (see below).
 
 `factory start` launches nothing if an agent it needs is not available or cannot receive messages, or
 if the factory cannot be saved. It then waits up to 30 seconds for the sessions it launched to appear
@@ -231,10 +232,13 @@ Resuming runs the agent CLI's own resume command in a new tab, pane or window of
 `agy --conversation=<id>` for the Antigravity CLI, and `agent.resume_session` for plugins.
 Without `--model`, the session keeps the model it last ran on: Claude Code restores it, and for
 Antigravity `panoptes` passes it, with its effort level, if `agy` still lists it. A session of a factory
-also gets its access to the attached documents back and, in Claude Code, its sub-agent block and the
-effort set in the factory. If you do pick a model, the factory's effort no longer applies: without
-`--effort`, the agent's default does. The block and the documents stay either way. Restarting works the
-same way, and so do the dashboard's `s`, `R` and `M`.
+also gets its access to the attached documents back and, in Claude Code, its sub-agent block and its
+effort: the one the factory sets, if it still sets the model the session was launched on, or else the
+one the session was launched with. If you do pick a model, that effort no longer applies, now or later:
+without `--effort`, the agent's default does. `panoptes` cannot tell if you changed the model inside the
+session, with `/model` for example. The block and the documents stay either way, and a session whose
+Unit was removed is reopened without sub-agents. Restarting works the same way, and so do the
+dashboard's `s`, `R` and `M`.
 
 ### Options
 

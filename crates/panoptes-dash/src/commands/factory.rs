@@ -249,14 +249,7 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
         None => groups.create_group(&blueprint.name)?,
     };
 
-    let existing_bindings = factories
-        .instance(&group_name)
-        .map(|inst| inst.unit_sessions.clone())
-        .unwrap_or_default();
-    factories.upsert_instance(FactoryInstance {
-        unit_sessions: existing_bindings,
-        ..FactoryInstance::started(&blueprint, &group_name)
-    });
+    factories.start_instance(&blueprint, &group_name);
     groups.save()?;
     factories.save()?;
 
@@ -355,12 +348,13 @@ async fn launch_missing(
             };
             if let Some(unit) = unit {
                 groups.assign_session(&session.agent_id, &session.session_id, Some(&group))?;
-                factories.bind_unit_session(&group, &unit.title, session);
-                factories.save()?;
+                factories.bind_unit_session(&group, &unit.title, session.clone());
             } else {
                 groups.set_control_plane(&group, Some(session.clone()))?;
-                manager = Some(session);
+                manager = Some(session.clone());
             }
+            factories.record_model(&group, &session, &spec.model_choice());
+            factories.save()?;
             groups.save()?;
         } else {
             pending.push(PendingAttachment {
@@ -369,6 +363,7 @@ async fn launch_missing(
                 group: Some(group.clone()),
                 cwd: spec.params.cwd.clone(),
                 resolved_cwd: resolved_folder(spec.params.cwd.as_deref()),
+                factory_model: spec.model_choice(),
                 known: sessions
                     .iter()
                     .filter(|s| s.agent_id == spec.agent_id)

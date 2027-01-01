@@ -195,8 +195,9 @@ impl FactoryStore {
     }
 
     /// What to restart or resume `session` with: the restrictions and documents its factory
-    /// sets, and `picked`, or if nothing was picked the effort its factory sets. The factory's
-    /// model is left out because agents restore theirs, including one changed since the launch.
+    /// sets, and `picked`, or if nothing was picked the effort for the model it was launched on:
+    /// the one its factory sets, if that is still for this model, or else the one it had. The
+    /// model itself is left out because agents restore it.
     pub fn reopen_options(
         &self,
         tab_groups: &TabGroupStore,
@@ -207,8 +208,16 @@ impl FactoryStore {
             return picked.clone().into();
         };
         let mut model = picked.clone();
-        if model == ModelChoice::default() && launch.agent_id == session.agent_id {
-            model.effort = launch.params.effort;
+        if model == ModelChoice::default()
+            && let Some(launched) = self.launched_model(session)
+        {
+            let same_model = launch.agent_id == session.agent_id
+                && launch.params.model.as_ref() == Some(&launched.model);
+            model.effort = if same_model {
+                launch.params.effort
+            } else {
+                launched.effort.clone()
+            };
         }
         ReopenOptions {
             model,
@@ -231,6 +240,7 @@ impl FactoryInstance {
             units: Vec::new(),
             started: true,
             unit_sessions: Vec::new(),
+            launched_models: Vec::new(),
         };
         instance.adopt(blueprint, &[]);
         instance
@@ -442,6 +452,14 @@ mod tests {
             groups.assign_session(agent, id, Some("Acme")).unwrap();
             store.bind_unit_session("Acme", title, session(agent, id));
         }
+        for (agent, id, model, effort) in [
+            ("alpha", "mgr", "big", "high"),
+            ("alpha", "a", "big", "high"),
+            ("beta", "b", "small", "low"),
+        ] {
+            let launched = ModelChoice::new(Some(model), Some(effort));
+            assert!(store.record_model("Acme", &session(agent, id), &launched));
+        }
         groups
             .assign_session("alpha", "loose", Some("Acme"))
             .unwrap();
@@ -512,7 +530,8 @@ mod tests {
                 let picked = ModelChoice::new(picked, None);
                 let options = store.reopen_options(&groups, &session(agent, id), &picked);
                 assert_eq!(options.allow_subagents, Some(false));
-                assert_eq!(options.model, picked);
+                assert!(options.context_files.is_empty());
+                assert_eq!(options.model.model, picked.model);
             }
         }
     }
@@ -541,5 +560,57 @@ mod tests {
         };
         assert_eq!(allowed("alpha", "a"), Some(false));
         assert_eq!(allowed("beta", "old"), Some(true));
+    }
+
+    #[rstest]
+    #[case::another_model(Some("tiny"), Some("max"), Some("high"))]
+    #[case::another_level(Some("big"), Some("low"), Some("low"))]
+    #[case::no_level_any_more(Some("big"), None, None)]
+    #[case::no_model_any_more(None, None, Some("high"))]
+    fn an_edited_level_reaches_only_sessions_on_its_model(
+        #[case] model: Option<&str>,
+        #[case] effort: Option<&str>,
+        #[case] expected: Option<&str>,
+        #[values("mgr", "a")] id: &str,
+    ) {
+        let (mut store, groups) = running_factory();
+        let mut instance = store.instance("Acme").unwrap().clone();
+        let mut bp = FactoryBlueprint::from_instance(&instance);
+        bp.model = model.map(str::to_string);
+        bp.effort = effort.map(str::to_string);
+        instance.adopt(&bp, &[]);
+        store.upsert_instance(instance);
+        let none = ModelChoice::default();
+        let options = store.reopen_options(&groups, &session("alpha", id), &none);
+        assert_eq!(options.model, ModelChoice::new(None, expected));
+    }
+
+    #[test]
+    fn a_picked_model_ends_the_effort_it_was_launched_with() {
+        let (mut store, groups) = running_factory();
+        let unit = session("alpha", "a");
+        assert!(store.forget_model(&unit));
+        assert!(!store.forget_model(&unit));
+        let none = ModelChoice::default();
+        let options = store.reopen_options(&groups, &unit, &none);
+        assert_eq!(options.model, none);
+        assert_eq!(options.allow_subagents, Some(false));
+    }
+
+    #[test]
+    fn a_new_manager_ends_the_records_of_replaced_sessions() {
+        let (mut store, _) = running_factory();
+        let launched = ModelChoice::new(Some("big"), None);
+        store.bind_unit_session("Acme", "A", session("alpha", "a2"));
+        assert!(store.record_model("Acme", &session("alpha", "a2"), &launched));
+        assert!(store.record_model("Acme", &session("alpha", "mgr2"), &launched));
+        let known: Vec<&str> = store
+            .instance("Acme")
+            .unwrap()
+            .launched_models
+            .iter()
+            .map(|known| known.session_id.as_str())
+            .collect();
+        assert_eq!(known, ["b", "a2", "mgr2"]);
     }
 }

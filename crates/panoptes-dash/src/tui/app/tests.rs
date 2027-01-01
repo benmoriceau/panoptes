@@ -2300,6 +2300,9 @@ fn restarting_and_resuming_a_unit_keep_the_effort_of_its_factory() {
         .unwrap();
     app.factories
         .bind_unit_session("Acme", "API", endpoint(CLOSED_ID));
+    let launched = ModelChoice::new(Some("opus"), Some("high"));
+    app.factories
+        .record_model("Acme", &endpoint(CLOSED_ID), &launched);
     let kept = ModelChoice::new(None, Some("high"));
 
     let effects = act(&mut app, Action::SwitchTo(endpoint(CLOSED_ID)));
@@ -2313,6 +2316,29 @@ fn restarting_and_resuming_a_unit_keep_the_effort_of_its_factory() {
     let effects = act(&mut app, Action::SubmitRestartSession);
     assert!(
         matches!(&effects[..], [Effect::RestartSession { reopen, .. }] if reopen.model == kept),
+        "{effects:?}"
+    );
+
+    // A picked model ends that effort.
+    open_detail(&mut app, CLOSED_ID);
+    act(&mut app, Action::OpenRestartSession);
+    let Modal::RestartSession(dialog) = &mut app.modal else {
+        panic!("no restart dialog");
+    };
+    dialog.picker.insert("haiku");
+    let effects = act(&mut app, Action::SubmitRestartSession);
+    assert!(
+        matches!(
+            &effects[..],
+            [Effect::RestartSession { .. }, Effect::SaveFactories(_)]
+        ),
+        "{effects:?}"
+    );
+    open_detail(&mut app, CLOSED_ID);
+    act(&mut app, Action::OpenRestartSession);
+    let effects = act(&mut app, Action::SubmitRestartSession);
+    assert!(
+        matches!(&effects[..], [Effect::RestartSession { reopen, .. }] if reopen.model == ModelChoice::default()),
         "{effects:?}"
     );
 }
@@ -2403,6 +2429,7 @@ fn plus_on_factory_tab_opens_unit_editor_and_adds_unit_to_blueprint() {
             units: bp.units.clone(),
             started: true,
             unit_sessions: Vec::new(),
+            launched_models: Vec::new(),
         });
     app.set_active_tab(ActiveTab::TabGroup("Acme".into()));
 
@@ -2465,6 +2492,7 @@ fn factory_tab_renders_summary_manager_input_and_tiles() {
             units: bp.units.clone(),
             started: true,
             unit_sessions: Vec::new(),
+            launched_models: Vec::new(),
         });
     app.factories
         .bind_unit_session("Acme", "Backend API", unit_ep);

@@ -319,6 +319,9 @@ impl App {
                                     endpoint.clone(),
                                 );
                             }
+                            bound_unit |=
+                                self.factories
+                                    .record_model(group, &endpoint, &p.factory_model);
                             self.tab_groups.contains_group(group)
                                 && self.tab_groups.group_for(agent_id, &session_id).is_none()
                                 && if p.is_control_plane {

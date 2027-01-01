@@ -3,8 +3,8 @@
 use crate::bootstrap::Runtime;
 use crate::cli::RestartArgs;
 use crate::commands::{
-    check_one_agent, load_factories, poll_sessions, print_warnings, resolve_session, write_json,
-    write_stdout,
+    check_one_agent, forget_launched_models, load_factories, poll_sessions, print_warnings,
+    resolve_session, write_json, write_stdout,
 };
 use anyhow::{Result, bail};
 use panoptes_dash_core::adapter::ModelChoice;
@@ -48,6 +48,7 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
         };
         let reopen = factories.reopen_options(&groups, &endpoint, &picked);
         let result = svc.restart_session(&endpoint, &reopen, None).await?;
+        forget_launched_models(&[endpoint], &picked);
         return if args.json {
             write_stdout(|w| write_json(w, &result))
         } else {
@@ -83,13 +84,16 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
         };
         let reopen = factories.reopen_options(&groups, &endpoint, &picked);
         match svc.restart_session(&endpoint, &reopen, None).await {
-            Ok(res) => entries.push(BulkRestartEntry {
-                agent_id: session.agent_id.clone(),
-                session_id: session.session_id.clone(),
-                ok: res.ok,
-                launch: res.launch,
-                error: None,
-            }),
+            Ok(res) => {
+                forget_launched_models(&[endpoint], &picked);
+                entries.push(BulkRestartEntry {
+                    agent_id: session.agent_id.clone(),
+                    session_id: session.session_id.clone(),
+                    ok: res.ok,
+                    launch: res.launch,
+                    error: None,
+                });
+            }
             Err(err) => {
                 failures += 1;
                 entries.push(BulkRestartEntry {

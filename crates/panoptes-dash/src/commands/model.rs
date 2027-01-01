@@ -3,8 +3,8 @@
 use crate::bootstrap::Runtime;
 use crate::cli::ModelArgs;
 use crate::commands::{
-    check_one_agent, load_factories, poll_sessions, print_warnings, resolve_session, write_json,
-    write_stdout,
+    check_one_agent, forget_launched_models, load_factories, poll_sessions, print_warnings,
+    resolve_session, write_json, write_stdout,
 };
 use anyhow::{Result, bail};
 use panoptes_dash_core::adapter::ModelChoice;
@@ -76,6 +76,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
                 .await
                 .map_err(|err| anyhow::anyhow!(live_failure(err)))?
         };
+        forget_launched_models(&[endpoint], &choice);
         return if args.json {
             write_stdout(|w| write_json(w, &result))
         } else {
@@ -125,6 +126,9 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
                 .map(|r| (r.ok, r.detail))
                 .map_err(live_failure)
         };
+        if outcome.is_ok() {
+            forget_launched_models(&[endpoint], &choice);
+        }
         match outcome {
             Ok((ok, detail)) => entries.push(BulkModelEntry {
                 agent_id: session.agent_id.clone(),

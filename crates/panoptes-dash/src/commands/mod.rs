@@ -24,7 +24,7 @@ use anyhow::{Context, Result, bail};
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::display_text::clean_text;
 use panoptes_dash_core::engine::DashboardEngine;
-use panoptes_dash_protocol::{DashboardState, SessionSnapshot};
+use panoptes_dash_protocol::{DashboardState, SessionEndpoint, SessionSnapshot};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -104,6 +104,22 @@ fn check_one_agent(targets: &[&SessionSnapshot], choice: &ModelChoice) -> Result
         );
     }
     Ok(())
+}
+
+/// Forgets what a factory launched `sessions` on once they run on `picked` instead. A failure is
+/// only a warning: the sessions have their model.
+fn forget_launched_models(sessions: &[SessionEndpoint], picked: &ModelChoice) {
+    if *picked == ModelChoice::default() {
+        return;
+    }
+    let (mut factories, _) = FactoryStore::load_default();
+    let mut forgotten = false;
+    for session in sessions {
+        forgotten |= factories.forget_model(session);
+    }
+    if forgotten && let Err(err) = factories.save() {
+        print_warnings(&[err.to_string()]);
+    }
 }
 
 /// The saved factories and tab groups, with a warning on stderr for each damaged file.
