@@ -2,11 +2,11 @@
 
 use super::App;
 use super::events::RELOAD_AFTER_SEND;
+use crate::pending::PENDING_ATTACHMENT_TTL_MS;
 use crate::tab_groups::TabGroupStore;
 use crate::tui::action::{Action, AppEvent, Effect};
 use crate::tui::state::{
     ActiveTab, ComposerState, LoadTicket, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS, Notice,
-    PENDING_ATTACHMENT_TTL_MS,
 };
 use crate::tui::test_support::{
     AGENT_ID, CLOSED_ID, FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, act, app,

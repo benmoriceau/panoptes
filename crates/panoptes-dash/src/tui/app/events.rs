@@ -34,21 +34,8 @@ impl App {
             self.now_ms,
         );
         let mut effects = Vec::new();
-        let mut bound_unit = false;
-        for (group, unit_title, ep) in discovered.matched_units {
-            if self.factories.bind_unit_session(&group, &unit_title, ep) {
-                bound_unit = true;
-            }
-        }
-        let mut titled_any = false;
-        for (ep, expected) in discovered.matched_titles {
-            if panoptes_dash_protocol::title::validate_session_title(&expected).is_ok()
-                && self.session_titles.set(&ep, &expected).is_ok()
-            {
-                titled_any = true;
-            }
-        }
-        if bound_unit || titled_any {
+        let recorded = discovered.record(&mut self.factories, &mut self.session_titles);
+        if recorded.units || recorded.titles {
             self.session_titles
                 .apply_to_sessions(&mut self.state.sessions);
             self.factories
@@ -58,10 +45,10 @@ impl App {
         if discovered.assigned_any {
             effects.push(self.save_tab_groups());
         }
-        if bound_unit {
+        if recorded.units {
             effects.push(self.save_factories());
         }
-        if titled_any {
+        if recorded.titles {
             effects.push(Effect::SaveSessionTitles(self.session_titles.clone()));
         }
         if let Some(dir) = self.group_summaries.persist_dir() {

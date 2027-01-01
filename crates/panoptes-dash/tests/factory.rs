@@ -10,7 +10,9 @@ use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use std::collections::HashSet;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -210,9 +212,20 @@ fn cli_factory_warns_when_an_agent_cannot_block_subagents() {
             .and(contains("sub-units: disabled (prompt rule only)"))
             .and(contains("sub-units: disabled (checked at start)")),
     );
-    run(&["remove-unit", "Claude", "Plugin"]).success();
-    // Whether the simulated machine can launch this agent does not matter here.
-    run(&["start", "Claude", "--json"]).stderr(contains(WARNING).and(contains("(Agy)")));
+    run(&["add-unit", "Agy", "--title", "Unit", "--role", "r"]).success();
+    // The simulated machine has no `agy`, so the command would wait for its sessions in vain.
+    let mut start = rig
+        .panoptes_std_cmd()
+        .args(["factory", "start", "Agy", "--json"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(start.stderr.take().unwrap()).lines();
+    let warned = lines.any(|line| line.unwrap().contains(WARNING));
+    start.kill().unwrap();
+    start.wait().unwrap();
+    assert!(warned);
 }
 
 #[test]
@@ -473,4 +486,37 @@ fn cli_restart_and_resume_keep_what_the_factory_set() {
         wanted.extend(expected.iter().map(|arg| arg.to_string()));
         assert_eq!(args[0], wanted, "{command} {extra:?}");
     }
+}
+
+#[test]
+fn cli_factory_start_binds_its_sessions_so_a_second_start_launches_nothing() {
+    let rig = SimRig::new();
+    let cwd = rig.project_dir().display().to_string();
+    let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
+    factory(&["create", "Acme", "--cwd", &cwd]).success();
+    factory(&["add-unit", "Acme", "--title", "API", "--role", "Builds"]).success();
+
+    let first = json_stdout(
+        rig.panoptes_cmd()
+            .args(["factory", "start", "Acme", "--json"]),
+    );
+    let id = |index: usize| first["launched"][index]["result"]["session_id"].clone();
+    assert!(id(0).is_string() && id(1).is_string(), "{first}");
+    assert_ne!(id(0), id(1));
+    let saved = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(config_dir(&rig).join(file)).unwrap()).unwrap()
+    };
+    assert_eq!(
+        saved("groups.json")["control_planes"][0]["session_id"],
+        id(0)
+    );
+    let unit = &saved("factories.json")["instances"][0]["unit_sessions"][0];
+    assert_eq!(unit["session_id"], id(1));
+    assert_eq!(unit["unit_title"], "API");
+
+    let second = json_stdout(
+        rig.panoptes_cmd()
+            .args(["factory", "start", "Acme", "--json"]),
+    );
+    assert_eq!(second["launched"], serde_json::json!([]));
 }

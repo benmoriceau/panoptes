@@ -3,6 +3,7 @@
 
 pub mod dashboard;
 pub mod factory;
+mod factory_attach;
 pub mod list;
 pub mod model;
 pub mod restart;

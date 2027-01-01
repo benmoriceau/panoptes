@@ -5,16 +5,20 @@ use crate::cli::{
     FactoryAction, FactoryAddUnitArgs, FactoryArgs, FactoryAskArgs, FactoryCreateArgs,
     FactoryDeleteArgs, FactoryListArgs, FactoryRemoveUnitArgs, FactoryShowArgs, FactoryStartArgs,
 };
+use crate::commands::factory_attach::{ATTACH_TIMEOUT, SavedState, attach_launched};
 use crate::commands::{poll_sessions, print_warnings, write_json, write_stdout};
 use crate::factories::{
     DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryInstance,
     FactoryStore, UnitSpec,
 };
+use crate::pending::{PendingAttachment, PendingAttachments};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Context, Result, bail};
 use panoptes_dash_core::adapter::AdapterRegistry;
+use panoptes_dash_core::clock::now_ms;
+use panoptes_dash_core::engine::ConversationService;
 use panoptes_dash_protocol::{
-    ProviderManifest, SendMessageResult, SessionEndpoint, StartSessionResult,
+    ProviderManifest, SendMessageResult, SessionEndpoint, SessionSnapshot, StartSessionResult,
 };
 use panoptes_dash_providers::register_builtin_providers;
 use serde::Serialize;
@@ -260,68 +264,31 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
         })
     });
 
-    let backend = DefaultFactoryBackend;
-    let svc = runtime.engine.conversation_service();
     let mut launched = Vec::new();
-
-    let mut manager_ep: Option<SessionEndpoint> = open_manager.clone();
-    if open_manager.is_none() {
-        let spec = backend.manager_launch(&blueprint);
-        let res = svc
-            .start_session(&spec.agent_id, &spec.params, None)
-            .await
-            .with_context(|| format!("failed to start Factory Manager for '{group_name}'"))?;
-        if let Some(id) = res.session_id.clone() {
-            let ep = SessionEndpoint {
-                agent_id: spec.agent_id.clone(),
-                session_id: id,
-            };
-            let _ = groups.set_control_plane(&group_name, Some(ep.clone()));
-            let _ = groups.save();
-            manager_ep = Some(ep);
+    let mut pending = PendingAttachments::default();
+    let outcome = launch_missing(
+        &runtime.engine.conversation_service(),
+        &blueprint,
+        &state.sessions,
+        (&mut factories, &mut groups),
+        open_manager,
+        (&mut launched, &mut pending),
+    )
+    .await;
+    // Also after a failed launch: the sessions before it are running.
+    let attached = attach_launched(&mut runtime.engine, pending, SavedState::load).await;
+    match attached {
+        Ok(attached) => {
+            for (ticket, session) in attached {
+                if let Some((_, launch)) = (0..).zip(&mut launched).find(|(i, _)| *i == ticket) {
+                    launch.result.session_id = Some(session.session_id);
+                }
+            }
+            print_warnings(&unattached_warnings(&launched));
         }
-        launched.push(FactoryLaunchReceipt {
-            role: "manager".to_string(),
-            title: spec.expected_title,
-            agent_id: spec.agent_id,
-            result: res,
-        });
+        Err(err) => print_warnings(&[format!("the launched sessions could not be saved: {err}")]),
     }
-
-    for unit in &blueprint.units {
-        if factories
-            .open_unit_session(&group_name, &unit.title, &state.sessions)
-            .is_some()
-        {
-            continue;
-        }
-        let spec = backend.unit_launch(&blueprint, unit, manager_ep.as_ref());
-        let res = svc
-            .start_session(&spec.agent_id, &spec.params, manager_ep.as_ref())
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to start unit '{}' for factory '{group_name}'",
-                    unit.title
-                )
-            })?;
-        if let Some(id) = res.session_id.clone() {
-            let ep = SessionEndpoint {
-                agent_id: spec.agent_id.clone(),
-                session_id: id,
-            };
-            let _ = groups.assign_session(&ep.agent_id, &ep.session_id, Some(&group_name));
-            factories.bind_unit_session(&group_name, &unit.title, ep);
-            let _ = groups.save();
-            let _ = factories.save();
-        }
-        launched.push(FactoryLaunchReceipt {
-            role: "unit".to_string(),
-            title: spec.expected_title,
-            agent_id: spec.agent_id,
-            result: res,
-        });
-    }
+    outcome?;
 
     let receipt = FactoryStartReceipt {
         factory: group_name,
@@ -333,6 +300,107 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
         print_warnings(&runtime.warnings);
         write_stdout(|w| write_start_receipt(w, &receipt))
     }
+}
+
+/// Launches the Manager, unless `manager` is one that is open, and every unit without an open
+/// session. Adds each launch to `launched`, and to `pending` (its index as ticket) if the
+/// provider did not name the session.
+async fn launch_missing(
+    svc: &ConversationService,
+    blueprint: &FactoryBlueprint,
+    sessions: &[SessionSnapshot],
+    (factories, groups): (&mut FactoryStore, &mut TabGroupStore),
+    mut manager: Option<SessionEndpoint>,
+    (launched, pending): (&mut Vec<FactoryLaunchReceipt>, &mut PendingAttachments),
+) -> Result<()> {
+    let group = groups
+        .canonical_group_name(&blueprint.name)
+        .unwrap_or(&blueprint.name)
+        .to_string();
+    let backend = DefaultFactoryBackend;
+    let manager_launch = manager.is_none().then_some(None);
+    for unit in manager_launch
+        .into_iter()
+        .chain(blueprint.units.iter().map(Some))
+    {
+        let spec = match unit {
+            None => backend.manager_launch(blueprint),
+            Some(unit) => {
+                if factories
+                    .open_unit_session(&group, &unit.title, sessions)
+                    .is_some()
+                {
+                    continue;
+                }
+                backend.unit_launch(blueprint, unit, manager.as_ref())
+            }
+        };
+        let created_ms = now_ms();
+        let result = svc
+            .start_session(&spec.agent_id, &spec.params, manager.as_ref())
+            .await
+            .with_context(|| match unit {
+                None => format!("failed to start Factory Manager for '{group}'"),
+                Some(unit) => format!(
+                    "failed to start unit '{}' for factory '{group}'",
+                    unit.title
+                ),
+            })?;
+        if let Some(session_id) = result.session_id.clone() {
+            let session = SessionEndpoint {
+                agent_id: spec.agent_id.clone(),
+                session_id,
+            };
+            if let Some(unit) = unit {
+                groups.assign_session(&session.agent_id, &session.session_id, Some(&group))?;
+                factories.bind_unit_session(&group, &unit.title, session);
+                factories.save()?;
+            } else {
+                groups.set_control_plane(&group, Some(session.clone()))?;
+                manager = Some(session);
+            }
+            groups.save()?;
+        } else {
+            pending.push(PendingAttachment {
+                ticket: launched.len() as u64,
+                agent_id: spec.agent_id.clone(),
+                group: Some(group.clone()),
+                cwd: spec.params.cwd.clone(),
+                known: sessions
+                    .iter()
+                    .filter(|s| s.agent_id == spec.agent_id)
+                    .map(|s| s.session_id.clone())
+                    .collect(),
+                created_ms,
+                is_control_plane: unit.is_none(),
+                expected_title: Some(spec.expected_title.clone()),
+                factory_unit: unit.map(|unit| unit.title.clone()),
+            });
+        }
+        launched.push(FactoryLaunchReceipt {
+            role: if unit.is_some() { "unit" } else { "manager" }.to_string(),
+            title: spec.expected_title,
+            agent_id: spec.agent_id,
+            result,
+        });
+    }
+    Ok(())
+}
+
+/// One warning for each launch whose session was not found.
+fn unattached_warnings(launched: &[FactoryLaunchReceipt]) -> Vec<String> {
+    launched
+        .iter()
+        .filter(|launch| launch.result.session_id.is_none())
+        .map(|launch| {
+            format!(
+                "the session of '{}' did not appear within {} s, so it is not in the factory; \
+                 another start would launch it again",
+                launch.title,
+                ATTACH_TIMEOUT.as_secs()
+            )
+        })
+        .collect()
 }
 
 async fn run_ask(mut runtime: Runtime, args: &FactoryAskArgs) -> Result<()> {
@@ -486,4 +554,26 @@ pub fn write_start_receipt<W: Write>(w: &mut W, receipt: &FactoryStartReceipt) -
         writeln!(w, "  • [{}] {}{via}", item.role, item.title)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_launches_without_a_session_are_warned_about() {
+        let launch = |title: &str, session_id: Option<&str>| FactoryLaunchReceipt {
+            role: "unit".into(),
+            title: title.into(),
+            agent_id: "ag".into(),
+            result: StartSessionResult {
+                ok: true,
+                session_id: session_id.map(str::to_string),
+                launch: None,
+            },
+        };
+        let warnings = unattached_warnings(&[launch("API", Some("s1")), launch("Web", None)]);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("the session of 'Web' did not appear within 30 s"));
+    }
 }

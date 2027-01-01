@@ -3,6 +3,7 @@
 use super::App;
 use crate::control_plane::{control_plane_prompt, worker_registration_prompt};
 use crate::factories::{DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryInstance};
+use crate::pending::PendingAttachment;
 use crate::tui::action::{Action, Effect};
 use crate::tui::layout::navigation::{SpatialDir, move_spatial};
 use crate::tui::layout::scene::{build_scene, grid_columns};
@@ -11,8 +12,8 @@ use crate::tui::state::{
     ActiveTab, AssignTabGroupState, AssignTarget, BulkScope, ComposerState, ConfirmDeleteState,
     ConfirmDeleteTabGroupState, DetailState, FactoryModalState, FactoryModalView, Modal,
     ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, NewSessionState, NewTabGroupState,
-    PendingAttachment, RestartSessionState, SelectModelState, StatusFilter, endpoint_of,
-    find_session, neighbour_tab, numbered_tab, resumes_on_switch,
+    RestartSessionState, SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab,
+    numbered_tab, resumes_on_switch,
 };
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::error::SendError;

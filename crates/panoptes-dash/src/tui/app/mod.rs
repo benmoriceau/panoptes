@@ -16,12 +16,13 @@ mod update;
 
 use super::action::{AppEvent, Effect};
 use super::state::{
-    ActiveTab, AppInfo, FactoryInputState, GridView, LoadTicket, Modal, Notice, PendingAttachments,
-    Selection, TabSummary, ViewOptions, tab_index, tab_summaries, visible_sessions,
+    ActiveTab, AppInfo, FactoryInputState, GridView, LoadTicket, Modal, Notice, Selection,
+    TabSummary, ViewOptions, tab_index, tab_summaries, visible_sessions,
 };
 use super::theme::SPINNER_FRAMES;
 use crate::factories::FactoryStore;
 use crate::group_summaries::GroupSummaryStore;
+use crate::pending::PendingAttachments;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_protocol::{DashboardState, ProviderManifest, SessionEndpoint, SessionSnapshot};

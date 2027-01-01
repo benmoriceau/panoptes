@@ -1,13 +1,15 @@
 //! Tracks newly launched sessions waiting to be discovered on a later poll.
 //!
-//! When the user starts a session through the app (from any tab, or as a new group's control
-//! plane), the provider may return a `session_id` immediately or `None` (the session only appears
+//! When the user starts a session through the dashboard (from any tab, or as a new group's control
+//! plane) or with `panoptes factory start`, the provider may return a `session_id` immediately or `None` (the session only appears
 //! on a later poll). [`PendingAttachments`] holds these in-flight launches until either the launch
 //! response gives an ID, a subsequent poll discovers a matching new open session, or the entry
 //! expires ([`PENDING_ATTACHMENT_TTL_MS`], or [`TITLED_ATTACHMENT_TTL_MS`] with a title). Matched sessions are always recorded as
 //! app-created, and are also attached to their target tab group when one was requested and still
 //! exists.
 
+use crate::factories::FactoryStore;
+use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use std::collections::HashSet;
@@ -27,7 +29,7 @@ pub const EXPECTED_TITLE_FALLBACK_MS: u64 = 10_000;
 /// A session launch started through the app, optionally targeting a tab group once discovered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAttachment {
-    /// Launch ticket matching [`Effect::StartSession`](crate::tui::action::Effect::StartSession)
+    /// Identifies the launch. In the dashboard, matches [`Effect::StartSession`](crate::tui::action::Effect::StartSession)
     /// and [`AppEvent::SessionStarted`](crate::tui::action::AppEvent::SessionStarted).
     pub ticket: u64,
     /// Provider `agent_id` that was launched.
@@ -90,6 +92,33 @@ pub struct DiscoveryOutcome {
     pub matched_units: Vec<(String, String, SessionEndpoint)>,
     /// Expected titles discovered for matched sessions: `(endpoint, expected_title)`.
     pub matched_titles: Vec<(SessionEndpoint, String)>,
+    /// Every match, by launch ticket.
+    pub matched: Vec<(u64, SessionEndpoint)>,
+}
+
+/// Which stores [`DiscoveryOutcome::record`] changed, and so need a save.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Recorded {
+    pub units: bool,
+    pub titles: bool,
+}
+
+impl DiscoveryOutcome {
+    /// Binds the matched sessions to their units and gives them their expected titles.
+    pub fn record(
+        &self,
+        factories: &mut FactoryStore,
+        session_titles: &mut SessionTitleStore,
+    ) -> Recorded {
+        let mut recorded = Recorded::default();
+        for (group, unit_title, session) in &self.matched_units {
+            recorded.units |= factories.bind_unit_session(group, unit_title, session.clone());
+        }
+        for (session, title) in &self.matched_titles {
+            recorded.titles |= session_titles.set(session, title).is_ok();
+        }
+        recorded
+    }
 }
 
 /// FIFO queue of recently launched sessions waiting to be discovered.
@@ -204,6 +233,7 @@ impl PendingAttachments {
                 session_id: matched.session_id.clone(),
             };
             claimed.insert(ep.clone());
+            outcome.matched.push((pending.ticket, ep.clone()));
             if app_created.insert(ep.clone()) {
                 outcome.recorded_any = true;
             }
@@ -302,7 +332,6 @@ impl PendingAttachments {
     }
 
     /// Whether there are no pending launches.
-    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

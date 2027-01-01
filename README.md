@@ -206,6 +206,9 @@ a model.
 A factory's Manager and Units run on the agent, model and effort of its blueprint. A Unit with an agent
 of its own takes nothing from the blueprint: what it leaves out is that agent's default.
 
+`factory start` waits up to 30 seconds for the sessions it launched to appear, adds them to the factory,
+and warns about any it did not find. Starting again launches only what is not running.
+
 The Manager never has sub-agents, nor does a Unit without `--sub-unit`. Claude Code enforces this.
 Antigravity cannot, so there it is only a rule in the prompt; the editors, `factory create`, `add-unit`,
 `show` and every start say so.
