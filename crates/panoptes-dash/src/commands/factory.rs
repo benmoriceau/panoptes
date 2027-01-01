@@ -155,7 +155,7 @@ fn run_add_unit(store: &mut FactoryStore, args: &FactoryAddUnitArgs) -> Result<(
     };
     let updated = store.add_unit(&args.factory, &unit)?;
     if let Some(mut inst) = store.instance(&updated.name).cloned() {
-        inst.adopt(&updated);
+        inst.adopt(&updated, &[]);
         store.upsert_instance(inst);
     }
     store.save()?;
@@ -181,7 +181,7 @@ fn run_add_unit(store: &mut FactoryStore, args: &FactoryAddUnitArgs) -> Result<(
 fn run_remove_unit(store: &mut FactoryStore, args: &FactoryRemoveUnitArgs) -> Result<()> {
     let updated = store.remove_unit(&args.factory, &args.title)?;
     if let Some(mut inst) = store.instance(&updated.name).cloned() {
-        inst.adopt(&updated);
+        inst.adopt(&updated, &[]);
         store.upsert_instance(inst);
     }
     store.save()?;

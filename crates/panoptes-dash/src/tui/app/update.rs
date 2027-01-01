@@ -1039,12 +1039,14 @@ impl App {
 
     /// Saves the blueprint currently open in [`Modal::Factory`] and optionally starts it.
     fn save_factory_blueprint(&mut self, start_after: bool) -> Vec<Effect> {
-        let (candidate, original_name) = match &self.modal {
+        let (candidate, original_name, edits) = match &self.modal {
             Modal::Factory(factory_modal) => match &factory_modal.view {
                 FactoryModalView::BlueprintEditor(bp)
-                | FactoryModalView::UnitEditor { blueprint: bp, .. } => {
-                    (bp.to_blueprint(), bp.original_name.clone())
-                }
+                | FactoryModalView::UnitEditor { blueprint: bp, .. } => (
+                    bp.to_blueprint(),
+                    bp.original_name.clone(),
+                    bp.edits.clone(),
+                ),
                 FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => {
                     return Vec::new();
                 }
@@ -1074,7 +1076,7 @@ impl App {
         // Keep any existing instance's unit list synced when saving updates to an active factory.
         let mut effects = Vec::new();
         if let Some(mut instance) = self.factories.instance(&saved.name).cloned() {
-            instance.adopt(&saved);
+            instance.adopt(&saved, &edits);
             self.factories.upsert_instance(instance);
         }
         effects.push(self.save_factories());

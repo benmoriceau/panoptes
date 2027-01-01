@@ -2,7 +2,7 @@
 
 use crate::factories::{
     DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryInstance,
-    FactoryLaunchSpec, FactoryStore, UnitSpec,
+    FactoryLaunchSpec, FactoryStore, UnitEdit, UnitSpec,
 };
 use crate::factory_prompts::FACTORY_MANAGER_TITLE;
 use crate::tab_groups::TabGroupStore;
@@ -162,7 +162,7 @@ impl FactoryBlueprint {
 
 impl FactoryStore {
     /// How the factory that `session` belongs to would launch it now: as its Manager or as the
-    /// unit it is bound to. `None` for a session outside any factory.
+    /// unit it is bound to, without sub-agents if that unit is gone. `None` for a session outside any factory.
     fn launch_of(
         &self,
         tab_groups: &TabGroupStore,
@@ -181,8 +181,17 @@ impl FactoryStore {
         let unit = blueprint
             .units
             .iter()
-            .find(|unit| unit.title.eq_ignore_ascii_case(&bound.unit_title))?;
-        Some(DefaultFactoryBackend.unit_launch(&blueprint, unit, None))
+            .find(|unit| bound.is_for(&unit.title));
+        if let Some(unit) = unit {
+            return Some(DefaultFactoryBackend.unit_launch(&blueprint, unit, None));
+        }
+        // The unit is gone, and with it what it was allowed: nothing is.
+        let bare = UnitSpec {
+            title: bound.unit_title.clone(),
+            agent_id: Some(bound.agent_id.clone()),
+            ..UnitSpec::default()
+        };
+        Some(DefaultFactoryBackend.unit_launch(&blueprint, &bare, None))
     }
 
     /// What to restart or resume `session` with: the restrictions and documents its factory
@@ -223,12 +232,27 @@ impl FactoryInstance {
             started: true,
             unit_sessions: Vec::new(),
         };
-        instance.adopt(blueprint);
+        instance.adopt(blueprint, &[]);
         instance
     }
 
-    /// Takes over the folder, choices and units of `blueprint`.
-    pub fn adopt(&mut self, blueprint: &FactoryBlueprint) {
+    /// Takes over the folder, choices and units of `blueprint`. Sessions follow their unit
+    /// through `edits`, in order.
+    pub fn adopt(&mut self, blueprint: &FactoryBlueprint, edits: &[UnitEdit]) {
+        for edit in edits {
+            for bound in &mut self.unit_sessions {
+                match edit {
+                    UnitEdit::Renamed { from, to } if bound.is_for(from) => {
+                        bound.unit_title.clone_from(to);
+                    }
+                    UnitEdit::Removed(title) if bound.is_for(title) => bound.removed = true,
+                    _ => {}
+                }
+            }
+        }
+        for bound in &mut self.unit_sessions {
+            bound.removed |= !blueprint.units.iter().any(|unit| bound.is_for(&unit.title));
+        }
         self.cwd.clone_from(&blueprint.cwd);
         self.agent_id.clone_from(&blueprint.agent_id);
         self.model.clone_from(&blueprint.model);
@@ -472,5 +496,50 @@ mod tests {
         bp.units.push(unit(Some("beta"), Some("small"), None));
         let instance = FactoryInstance::started(&bp, "Acme");
         assert_eq!(FactoryBlueprint::from_instance(&instance), bp);
+    }
+
+    #[test]
+    fn a_removed_unit_keeps_its_block() {
+        let (mut store, groups) = running_factory();
+        let mut instance = store.instance("Acme").unwrap().clone();
+        let mut bp = FactoryBlueprint::from_instance(&instance);
+        bp.units.clear();
+        instance.adopt(&bp, &[]);
+        store.upsert_instance(instance);
+        for id in ["a", "b"] {
+            let agent = if id == "a" { "alpha" } else { "beta" };
+            for picked in [None, Some("other")] {
+                let picked = ModelChoice::new(picked, None);
+                let options = store.reopen_options(&groups, &session(agent, id), &picked);
+                assert_eq!(options.allow_subagents, Some(false));
+                assert_eq!(options.model, picked);
+            }
+        }
+    }
+
+    #[test]
+    fn a_unit_that_takes_over_a_title_does_not_take_over_the_session() {
+        let (mut store, groups) = running_factory();
+        let mut instance = store.instance("Acme").unwrap().clone();
+        let mut bp = FactoryBlueprint::from_instance(&instance);
+        // A is deleted, and C, which may have sub-agents, becomes the new A.
+        bp.units.remove(0);
+        bp.units[1].title = "A".into();
+        let edits = [
+            UnitEdit::Removed("A".into()),
+            UnitEdit::Renamed {
+                from: "C".into(),
+                to: "A".into(),
+            },
+        ];
+        instance.adopt(&bp, &edits);
+        store.upsert_instance(instance);
+        let allowed = |agent, id| {
+            let none = ModelChoice::default();
+            let options = store.reopen_options(&groups, &session(agent, id), &none);
+            options.allow_subagents
+        };
+        assert_eq!(allowed("alpha", "a"), Some(false));
+        assert_eq!(allowed("beta", "old"), Some(true));
     }
 }

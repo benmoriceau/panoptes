@@ -3,7 +3,7 @@
 use super::{FactoryModelState, TextArea};
 use crate::factories::{
     DEFAULT_FACTORY_AGENT_ID, FactoryBlueprint, MAX_DOC_PATH_CHARS, MAX_UNIT_ROLE_CHARS,
-    MAX_UNIT_TITLE_CHARS, UnitSpec,
+    MAX_UNIT_TITLE_CHARS, UnitEdit, UnitSpec,
 };
 use crate::factory_choice::AgentChoice;
 use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
@@ -175,6 +175,8 @@ pub struct BlueprintEditorState {
     pub model: ModelChoice,
     /// Units defined in this blueprint.
     pub units: Vec<UnitSpec>,
+    /// Renamed and removed units, for a running factory to follow.
+    pub edits: Vec<UnitEdit>,
     /// Highlighted row in the units list (`0..units.len()` = existing units, `units.len()` = add).
     pub selected_unit: usize,
     /// Highlighted button in the Actions row.
@@ -201,6 +203,7 @@ impl BlueprintEditorState {
             agent_id: DEFAULT_FACTORY_AGENT_ID.to_string(),
             model: ModelChoice::default(),
             units: Vec::new(),
+            edits: Vec::new(),
             selected_unit: 0,
             action_btn: BlueprintActionButton::SaveAndStart,
             focus: BlueprintField::Name,
@@ -224,6 +227,7 @@ impl BlueprintEditorState {
             agent_id: bp.agent_id.clone(),
             model: bp.manager_choice().model,
             units: bp.units.clone(),
+            edits: Vec::new(),
             selected_unit: 0,
             action_btn: BlueprintActionButton::SaveAndStart,
             focus: BlueprintField::Name,
@@ -295,6 +299,28 @@ impl BlueprintEditorState {
         } else {
             self.selected_unit.saturating_sub(1)
         };
+    }
+
+    /// Replaces the unit at `index`, which exists.
+    pub fn replace_unit(&mut self, index: usize, unit: UnitSpec) {
+        let before = std::mem::replace(&mut self.units[index], unit);
+        let now = &self.units[index].title;
+        if before.title != *now {
+            self.edits.push(UnitEdit::Renamed {
+                from: before.title,
+                to: now.clone(),
+            });
+        }
+        self.selected_unit = index;
+    }
+
+    /// Removes the highlighted unit, if one is.
+    pub fn remove_selected_unit(&mut self) {
+        if self.selected_unit < self.units.len() {
+            let removed = self.units.remove(self.selected_unit);
+            self.edits.push(UnitEdit::Removed(removed.title));
+            self.error = None;
+        }
     }
 
     /// Toggles the focused action button.

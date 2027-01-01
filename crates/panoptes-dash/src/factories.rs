@@ -173,9 +173,31 @@ pub struct UnitSessionBinding {
     pub agent_id: String,
     /// Session identifier within `agent_id`.
     pub session_id: String,
+    /// The unit was removed since. Kept so that the session's restrictions are, too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
+}
+
+/// A change to the units of a blueprint that its running factory must follow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnitEdit {
+    /// The unit has another title.
+    Renamed {
+        /// Title before.
+        from: String,
+        /// Title now.
+        to: String,
+    },
+    /// The unit with this title is gone, even if another one has taken the title.
+    Removed(String),
 }
 
 impl UnitSessionBinding {
+    /// Whether the session works as the unit titled `unit_title`.
+    pub fn is_for(&self, unit_title: &str) -> bool {
+        !self.removed && self.unit_title.eq_ignore_ascii_case(unit_title)
+    }
+
     /// Returns the bound session endpoint.
     pub fn endpoint(&self) -> SessionEndpoint {
         SessionEndpoint {
@@ -666,11 +688,12 @@ impl FactoryStore {
         };
         instance
             .unit_sessions
-            .retain(|b| !b.unit_title.eq_ignore_ascii_case(unit_title) && b.endpoint() != endpoint);
+            .retain(|b| !b.is_for(unit_title) && b.endpoint() != endpoint);
         instance.unit_sessions.push(UnitSessionBinding {
             unit_title: unit_title.to_string(),
             agent_id: endpoint.agent_id,
             session_id: endpoint.session_id,
+            removed: false,
         });
         true
     }
@@ -686,7 +709,7 @@ impl FactoryStore {
         let binding = instance
             .unit_sessions
             .iter()
-            .find(|b| b.unit_title.eq_ignore_ascii_case(unit_title))?;
+            .find(|b| b.is_for(unit_title))?;
         sessions.iter().find(|s| {
             s.agent_id == binding.agent_id
                 && s.session_id == binding.session_id

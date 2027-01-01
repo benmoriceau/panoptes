@@ -102,10 +102,8 @@ impl FactoryModalState {
                     })
                 }
                 Some(BlueprintEditorCommand::DeleteUnit) => {
-                    if bp.focus == BlueprintField::Units && bp.selected_unit < bp.units.len() {
-                        bp.units.remove(bp.selected_unit);
-                        bp.selected_unit = bp.selected_unit.min(bp.units.len());
-                        bp.error = None;
+                    if bp.focus == BlueprintField::Units {
+                        bp.remove_selected_unit();
                     }
                     Transition::None
                 }
@@ -189,13 +187,7 @@ impl FactoryModalState {
                                 'a' => {
                                     return self.open_add_unit();
                                 }
-                                'd' | 'x' => {
-                                    if bp.selected_unit < bp.units.len() {
-                                        bp.units.remove(bp.selected_unit);
-                                        bp.selected_unit = bp.selected_unit.min(bp.units.len());
-                                        bp.error = None;
-                                    }
-                                }
+                                'd' | 'x' => bp.remove_selected_unit(),
                                 ' ' => {
                                     let unit =
                                         if let Some(existing) = bp.units.get(bp.selected_unit) {
@@ -511,8 +503,7 @@ fn save_unit_into(
     if let Some(idx) = unit.editing_index
         && idx < blueprint.units.len()
     {
-        blueprint.units[idx] = validated;
-        blueprint.selected_unit = idx;
+        blueprint.replace_unit(idx, validated);
     } else {
         blueprint.units.push(validated);
         blueprint.selected_unit = blueprint.units.len().saturating_sub(1);

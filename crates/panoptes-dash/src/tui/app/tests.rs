@@ -2572,3 +2572,81 @@ fn restarting_a_whole_tab_without_a_model_reaches_every_agent() {
     let effects = press(&mut app, key(KeyCode::Enter));
     assert_eq!(agents_changed(&effects), [AGENT_ID, "agent-beta"]);
 }
+
+/// Renames the unit at `index` in the blueprint editor that is open.
+fn rename_unit(app: &mut App, index: usize, title: &str) {
+    use crate::tui::state::{BlueprintField, FactoryModalView};
+    let editor = |app: &mut App, edit: &dyn Fn(&mut FactoryModalView)| {
+        let Modal::Factory(modal) = &mut app.modal else {
+            panic!("no factory dialog");
+        };
+        edit(&mut modal.view);
+    };
+    editor(app, &|view| {
+        let FactoryModalView::BlueprintEditor(blueprint) = view else {
+            panic!("no blueprint editor");
+        };
+        blueprint.focus = BlueprintField::Units;
+        blueprint.selected_unit = index;
+    });
+    press(app, key(KeyCode::Enter));
+    editor(app, &|view| {
+        let FactoryModalView::UnitEditor { unit, .. } = view else {
+            panic!("no unit editor");
+        };
+        unit.title.apply(crate::tui::keymap::EditCommand::Clear);
+        unit.title.insert_str(title);
+    });
+    press(app, ctrl('s'));
+}
+
+#[test]
+fn a_unit_renamed_in_the_editor_keeps_its_session_and_its_block() {
+    let mut app = factory_ready_app();
+    let blueprint = crate::factories::FactoryBlueprint {
+        agent_id: AGENT_ID.into(),
+        units: ["API", "UI"]
+            .map(|title| crate::factories::UnitSpec {
+                title: title.into(),
+                role: "r".into(),
+                ..Default::default()
+            })
+            .to_vec(),
+        ..crate::factories::FactoryBlueprint::new("Acme", None)
+    };
+    app.factories.save_blueprint(&blueprint, None).unwrap();
+    let instance = crate::factories::FactoryInstance::started(&blueprint, "Acme");
+    app.factories.upsert_instance(instance);
+    app.tab_groups.create_group("Acme").unwrap();
+    for (title, id) in [("API", CLOSED_ID), ("UI", WORKING_ID)] {
+        app.tab_groups
+            .assign_session(AGENT_ID, id, Some("Acme"))
+            .unwrap();
+        app.factories.bind_unit_session("Acme", title, endpoint(id));
+    }
+
+    // Swap the two titles by way of a third one.
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Char('e')));
+    for (index, title) in [(0, "Tmp"), (1, "API"), (0, "UI")] {
+        rename_unit(&mut app, index, title);
+    }
+    act(
+        &mut app,
+        Action::SaveFactoryBlueprint { start_after: false },
+    );
+
+    let instance = app.factories.instance("Acme").unwrap();
+    let title_of = |id: &str| {
+        let bound = instance.unit_sessions.iter().find(|b| b.session_id == id);
+        bound.map(|b| b.unit_title.as_str())
+    };
+    assert_eq!(title_of(CLOSED_ID), Some("UI"));
+    assert_eq!(title_of(WORKING_ID), Some("API"));
+    let reopen = app.factories.reopen_options(
+        &app.tab_groups,
+        &endpoint(CLOSED_ID),
+        &ModelChoice::default(),
+    );
+    assert_eq!(reopen.allow_subagents, Some(false));
+}
