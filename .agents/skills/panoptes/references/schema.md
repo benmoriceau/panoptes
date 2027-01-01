@@ -286,5 +286,5 @@ Each list is omitted when empty.
 ```
 
 - `role`: `"manager"`, `"unit"`, or `null` if the session is not part of this factory. `unit` is `null` unless it is a Unit.
-- `manager` is `null` until the Manager's session is open.
+- `manager` is `null` until the Manager's session is open and found. One that has not joined the factory yet is found only if its agent reports that it started after the factory; the same goes for `units[].session`.
 - `units[].session` is `null` until the Unit has a session. It can be closed (`"status": "close"`).

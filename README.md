@@ -245,6 +245,7 @@ before it stay, and `start-missing` launches the rest.
 
 A session stays in its factory when you move it to another tab: the Manager still gets what you type in the
 Manager Input bar or send with `factory ask`, and `start-missing` launches no second one while it is open.
+Only in the factory's own tab does its tile show that it is the Manager.
 
 Before you start a factory, check two things:
 
@@ -263,20 +264,21 @@ session then waits until you answer in its window, unless you allow the command 
 The dashboard can stay open meanwhile. It shows what a command changed in the factories and tab groups at
 its next update, and neither undoes what the other has saved. If both change the same blueprint, factory
 or tile at the same moment, the last save counts for all of it. The sessions of a factory are kept one by
-one, so none that either has added is lost. A dashboard of an earlier version does undo such changes: restart it after an update of
-Panoptes.
+one, so none that either has added is lost. Do not start a factory under the same name in the dashboard and
+with a command within the same second: both can succeed, and one then replaces the other. A dashboard of an
+earlier version does undo what others saved: restart it after an update of Panoptes.
 
 `factory whoami` is for those sessions. It prints which session runs it, its part in the factory, and the
-sessions of the Manager and of each Unit, also before these have joined the factory. Until then it finds only
-sessions whose agent reports when they started: one that started before the factory belongs to an earlier
-factory of the same name. The calling session is
-the one that `PANOPTES_SESSION_ID` names. If that is not set, it is the open session found through the
-parent processes. The variable its agent sets (`CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`)
-decides if several sessions share that process, if the processes cannot be read, or if its session has no
-known process. It does not count if the processes show that the command runs outside that session: a shell
-opened from one can still have it. The command exits with status `1` if this finds no session, or cannot
-tell which one it is. With `--json`, `manager` is
-`null` until the Manager is open.
+sessions of the Manager and of each Unit. Those that have not joined the factory yet are found by their
+name, but only if their agent reports that they started after the factory: an older one belongs to an
+earlier factory of the same name. With `--json`, `manager` is `null` until the Manager is open and found.
+
+The calling session is the one that `PANOPTES_SESSION_ID` names. If that is not set, it is the open session
+found through the parent processes. The variable its agent sets (`CLAUDE_CODE_SESSION_ID` or
+`ANTIGRAVITY_CONVERSATION_ID`) decides if several sessions share that process, if the processes cannot be
+read, or if its session has no known process. It does not count if the processes show that the command runs
+outside that session: a shell opened from one can still have it. The command exits with status `1` if this
+finds no session, or cannot tell which one it is.
 
 The Manager never has sub-agents, nor does a Unit without `--sub-unit`. Claude Code enforces this.
 Antigravity cannot, so there it is only a rule in the prompt; the editors, `factory create`, `add-unit`,
@@ -322,12 +324,12 @@ first read of a large session history can take a while. If a provider fails or n
 `list` still exits with status `0`, but says that the list is incomplete and names the provider
 (with `--json`, see `errors`).
 
-`send` accepts `--from <session-id>` (or `PANOPTES_SESSION_ID`) to identify the sending
-session for cross-session peer messaging; when omitted, Panoptes finds the session as
-`factory whoami` does (see above). If it cannot tell, the message is sent without a sender. Self-sends are refused. `send` exits with
-status `1` and prints `Error: …` on stderr (nothing on stdout, even with `--json`) when the
-session is unknown, ambiguous, closed or waiting for input, the message is empty, or the delivery fails, including a provider
-answering `"ok": false`.
+`send` accepts `--from <session-id>` (or `PANOPTES_SESSION_ID`) to identify the sending session
+for cross-session peer messaging; when omitted, Panoptes finds the session as `factory whoami`
+does (see above). If it cannot tell, the message is sent without a sender. Self-sends are
+refused. `send` exits with status `1` and prints `Error: …` on stderr (nothing on stdout, even
+with `--json`) when the session is unknown, ambiguous, closed or waiting for input, the message
+is empty, or the delivery fails, including a provider answering `"ok": false`.
 
 Messages sent to one terminal at the same moment, even by separate `panoptes` processes, are
 typed one after the other, in no particular order. `send` waits up to 30 seconds for its turn,
