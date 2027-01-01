@@ -4,11 +4,11 @@
 //! once (or a composer without a detail view) unrepresentable.
 
 use super::factory::FactoryModalState;
+use super::model_picker::ModelPickerState;
 use super::{DetailState, TextArea};
 use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
-use panoptes_dash_core::provider_support::process::MAX_MODEL_NAME_LEN;
 use panoptes_dash_core::terminal::MAX_MESSAGE_CHARS;
-use panoptes_dash_protocol::{ModelOption, ProviderManifest, SessionEndpoint, SessionSnapshot};
+use panoptes_dash_protocol::{ProviderManifest, SessionEndpoint, SessionSnapshot};
 
 /// Maximum length of a working-directory input in the "Start New Session" modal.
 pub const MAX_CWD_CHARS: usize = 512;
@@ -294,6 +294,8 @@ pub enum RestartField {
     Scope,
     /// Optional model override (pick from list or type custom id).
     Model,
+    /// Effort level for that model.
+    Effort,
 }
 
 impl RestartField {
@@ -301,8 +303,14 @@ impl RestartField {
     pub fn next(self) -> Self {
         match self {
             Self::Scope => Self::Model,
-            Self::Model => Self::Scope,
+            Self::Model => Self::Effort,
+            Self::Effort => Self::Scope,
         }
+    }
+
+    /// Previous field.
+    pub fn prev(self) -> Self {
+        self.next().next()
     }
 }
 
@@ -317,53 +325,38 @@ pub struct RestartSessionState {
     pub tab_label: String,
     /// Number of eligible sessions in the active tab.
     pub tab_session_count: usize,
+    /// How many of them belong to `agent_id`: only those take a picked model.
+    pub agent_session_count: usize,
     /// Single session or all eligible sessions in tab.
     pub scope: BulkScope,
     /// Currently focused field.
     pub focus: RestartField,
-    /// Models returned by the provider (`None` while loading).
-    pub models: Option<Vec<ModelOption>>,
-    /// Highlighted row in the model list (`0` = keep default / custom input, `1..=n` = `models`).
-    pub selected_model: usize,
-    /// Optional custom model name typed by the user.
-    pub custom_model: TextArea,
+    /// Optional model and effort to reopen with.
+    pub picker: ModelPickerState,
     /// Inline validation error.
     pub error: Option<String>,
 }
 
 impl RestartSessionState {
     /// Creates a restart dialog for `target`.
-    pub fn new(target: AssignTarget, tab_label: String, tab_session_count: usize) -> Self {
+    pub fn new(
+        target: AssignTarget,
+        tab_label: String,
+        tab_session_count: usize,
+        agent_session_count: usize,
+    ) -> Self {
         let agent_id = target.agent_id.clone();
         Self {
             target,
             agent_id,
             tab_label,
             tab_session_count,
+            agent_session_count,
             scope: BulkScope::Selected,
             focus: RestartField::Scope,
-            models: None,
-            selected_model: 0,
-            custom_model: TextArea::single_line(MAX_MODEL_NAME_LEN),
+            picker: ModelPickerState::new(Some("(keep current / default model)")),
             error: None,
         }
-    }
-
-    /// Number of rows in the model list: row 0 is "(keep current / custom)", followed by models.
-    pub fn model_row_count(&self) -> usize {
-        self.models.as_ref().map_or(0, Vec::len) + 1
-    }
-
-    /// Returns the chosen model override, if any.
-    pub fn chosen_model(&self) -> Option<String> {
-        let typed = self.custom_model.text().trim();
-        if !typed.is_empty() {
-            return Some(typed.to_string());
-        }
-        self.selected_model
-            .checked_sub(1)
-            .and_then(|idx| self.models.as_ref()?.get(idx))
-            .map(|m| m.id.clone())
     }
 }
 
@@ -373,6 +366,8 @@ pub enum SelectModelField {
     /// Pick from the model list or type a custom model id.
     #[default]
     Model,
+    /// Effort level for that model.
+    Effort,
     /// Single session vs all sessions in tab.
     Scope,
     /// Live `/model` vs Restart `--model`.
@@ -383,7 +378,8 @@ impl SelectModelField {
     /// Next field.
     pub fn next(self) -> Self {
         match self {
-            Self::Model => Self::Scope,
+            Self::Model => Self::Effort,
+            Self::Effort => Self::Scope,
             Self::Scope => Self::Mode,
             Self::Mode => Self::Model,
         }
@@ -393,7 +389,8 @@ impl SelectModelField {
     pub fn prev(self) -> Self {
         match self {
             Self::Model => Self::Mode,
-            Self::Scope => Self::Model,
+            Self::Effort => Self::Model,
+            Self::Scope => Self::Effort,
             Self::Mode => Self::Scope,
         }
     }
@@ -410,20 +407,18 @@ pub struct SelectModelState {
     pub current_model: Option<String>,
     /// Human-readable active tab name (for bulk scope label).
     pub tab_label: String,
-    /// Number of eligible sessions in the active tab.
+    /// Number of eligible sessions of `agent_id` in the active tab.
     pub tab_session_count: usize,
     /// Single session or all eligible sessions in tab.
     pub scope: BulkScope,
     /// Live `/model` switch or restart with `--model`.
     pub mode: ModelApplyMode,
+    /// Whether the provider can restart sessions.
+    pub can_restart: bool,
     /// Currently focused field.
     pub focus: SelectModelField,
-    /// Models returned by the provider (`None` while loading).
-    pub models: Option<Vec<ModelOption>>,
-    /// Highlighted index in `models`.
-    pub selected_model: usize,
-    /// Optional custom model name typed by the user (overrides list selection when non-empty).
-    pub custom_model: TextArea,
+    /// Model and effort to switch to.
+    pub picker: ModelPickerState,
     /// Inline validation error.
     pub error: Option<String>,
 }
@@ -436,6 +431,7 @@ impl SelectModelState {
         tab_label: String,
         tab_session_count: usize,
         default_mode: ModelApplyMode,
+        can_restart: bool,
     ) -> Self {
         let agent_id = target.agent_id.clone();
         Self {
@@ -446,24 +442,20 @@ impl SelectModelState {
             tab_session_count,
             scope: BulkScope::Selected,
             mode: default_mode,
+            can_restart,
             focus: SelectModelField::Model,
-            models: None,
-            selected_model: 0,
-            custom_model: TextArea::single_line(MAX_MODEL_NAME_LEN),
+            picker: ModelPickerState::new(None),
             error: None,
         }
     }
 
-    /// Returns the chosen model id (typed custom text wins, otherwise the highlighted list item).
-    pub fn chosen_model(&self) -> Option<String> {
-        let typed = self.custom_model.text().trim();
-        if !typed.is_empty() {
-            return Some(typed.to_string());
+    /// Steps the effort level. Choosing one moves the mode to Restart, where every provider
+    /// can apply it; the user can move it back.
+    pub fn step_effort(&mut self, forward: bool) {
+        self.picker.step_effort(forward);
+        if self.picker.effort.is_some() && self.can_restart {
+            self.mode = ModelApplyMode::Restart;
         }
-        self.models
-            .as_ref()
-            .and_then(|list| list.get(self.selected_model))
-            .map(|m| m.id.clone())
     }
 }
 

@@ -11,13 +11,17 @@ use super::discovery::{
 use super::model_catalog::ModelCatalog;
 use super::peers::{PeerSession, compute_links};
 use super::process_start::process_start_ms;
-use super::resume::{resume_args, verify_restart_target, verify_resume_target};
+use super::resume::{
+    NO_SUBAGENTS, model_args, resume_args, verify_restart_target, verify_resume_target,
+};
 use super::send::verify_send_target;
 use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
 use super::stop::process_to_stop;
 use super::transcript::TranscriptMetadata;
 use crate::transcript_cache::{ConversationCache, TranscriptCache, is_gone};
-use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
+use panoptes_dash_core::adapter::{
+    AdapterError, AdapterResult, LaunchOptions, ModelChoice, PollContext, ReopenOptions,
+};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
@@ -25,7 +29,7 @@ use panoptes_dash_core::error::{
 use panoptes_dash_core::provider_support::jsonl::modified_ms;
 use panoptes_dash_core::provider_support::process::{is_process_alive, validate_model_name};
 use panoptes_dash_core::provider_support::{
-    CheckLaunch, Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd,
+    CheckLaunch, Deliver, Launch, Terminate, add_dir_args, lock_cache_or_reset, resolve_launch_cwd,
     system_check_launch, system_deliver, system_launch, system_terminate,
 };
 use panoptes_dash_core::terminal::{
@@ -318,16 +322,12 @@ impl ClaudeState {
         options: &LaunchOptions,
     ) -> Result<StartSessionResult, StartSessionError> {
         let cwd = resolve_launch_cwd(params.cwd.as_deref(), dirs::home_dir().as_deref(), None)?;
-        let mut args = Vec::new();
-        if let Some(model) = params
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let clean = validate_model_name(model).map_err(StartSessionError::InvalidModel)?;
-            args.push(format!("--model={clean}"));
-        }
+        let choice = ModelChoice::new(params.model.as_deref(), params.effort.as_deref())
+            .validated(
+                StartSessionError::InvalidModel,
+                StartSessionError::InvalidEffort,
+            )?;
+        let mut args = model_args(&choice);
         if let Some(title) = params
             .title
             .as_deref()
@@ -342,42 +342,9 @@ impl ClaudeState {
             args.push(format!("--name={title}"));
         }
         if params.allow_subagents == Some(false) {
-            args.push("--disallowed-tools=Agent,Task".to_string());
+            args.push(NO_SUBAGENTS.to_string());
         }
-        let mut added_dirs: Vec<PathBuf> = Vec::new();
-        let cwd_path = Path::new(&cwd);
-        for raw in &params.context_files {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if trimmed.chars().any(char::is_control) {
-                return Err(StartSessionError::InvalidContextFile(
-                    "context file path must not contain control characters".into(),
-                ));
-            }
-            let raw_path = Path::new(trimmed);
-            let resolved = if raw_path.is_absolute() {
-                raw_path.to_path_buf()
-            } else {
-                cwd_path.join(raw_path)
-            };
-            let dir = if resolved.is_dir() {
-                resolved
-            } else if let Some(parent) = resolved.parent() {
-                if parent.as_os_str().is_empty() {
-                    continue;
-                }
-                parent.to_path_buf()
-            } else {
-                continue;
-            };
-            if dir == cwd_path || added_dirs.contains(&dir) {
-                continue;
-            }
-            args.push(format!("--add-dir={}", dir.display()));
-            added_dirs.push(dir);
-        }
+        args.extend(add_dir_args(&params.context_files, &cwd)?);
         if let Some(prompt) = params
             .prompt
             .as_deref()
@@ -404,17 +371,17 @@ impl ClaudeState {
     }
 
     /// Re-verifies on disk that `session` is closed and resumable, then runs
-    /// `claude --resume=<id> [--model=<model>]` in a terminal window/tab, in the directory
+    /// `claude --resume=<id> [--model=<model>] [--effort=<level>]` in a terminal window/tab, in the directory
     /// Claude Code filed the session under. Refusals are typed [`ResumeSessionError`]s.
     pub fn resume_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))?;
-        let cmd = reopen_command(session, &dir, model, options)?;
+        let cmd = reopen_command(session, &dir, reopen, options)?;
         let launch = (self.env.launch)(&cmd).map_err(ResumeSessionError::from)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -423,7 +390,7 @@ impl ClaudeState {
     }
 
     /// Restarts `session`: if live, sends `SIGTERM` to its process and waits for it to exit,
-    /// then reopens it via `claude --resume=<id> [--model=<model>]`.
+    /// then reopens it via `claude --resume=<id> [--model=<model>] [--effort=<level>]`.
     ///
     /// Whatever can refuse the restart is checked before the process is stopped, so that a
     /// refused session is left running. Those checks take time, so the PID is verified again
@@ -433,13 +400,13 @@ impl ClaudeState {
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         if session.status.is_open()
             && let Some(pid) = self.process_to_stop(session)?
         {
-            self.check_restart(session, pid, model, options)
+            self.check_restart(session, pid, reopen, options)
                 .map_err(into_restart_refusal)?;
             if let Some(pid) = self.process_to_stop(session)? {
                 (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
@@ -448,7 +415,7 @@ impl ClaudeState {
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))
                 .map_err(into_restart_refusal)?;
-        let cmd = reopen_command(session, &dir, model, options).map_err(into_restart_refusal)?;
+        let cmd = reopen_command(session, &dir, reopen, options).map_err(into_restart_refusal)?;
         let launch = (self.env.launch)(&cmd).map_err(RestartSessionError::from)?;
         Ok(RestartSessionResult {
             ok: true,
@@ -475,13 +442,13 @@ impl ClaudeState {
         &self,
         session: &SessionSnapshot,
         pid: u32,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<()> {
         let dir = verify_restart_target(&self.sessions_dir(), session, pid, |id| {
             self.find_transcript(id)
         })?;
-        let cmd = reopen_command(session, &dir, model, options)?;
+        let cmd = reopen_command(session, &dir, reopen, options)?;
         (self.env.check_launch)(&cmd).map_err(ResumeSessionError::from)?;
         Ok(())
     }
@@ -496,12 +463,17 @@ impl ClaudeState {
     }
 
     /// Switches the model of a live Claude Code session by typing `/model <model>` into its
-    /// verified terminal.
+    /// verified terminal. The effort would need a second command, which a confirmation of the
+    /// first could swallow, so it is refused.
     pub fn set_model(
         &self,
         session: &SessionSnapshot,
         model: &str,
+        effort: Option<&str>,
     ) -> Result<SetModelResult, SetModelError> {
+        if effort.is_some() {
+            return Err(SetModelError::EffortNeedsRestart);
+        }
         let clean = validate_model_name(model).map_err(SetModelError::InvalidModel)?;
         let process_start = |pid| process_start_ms(&*self.env.runner, pid, self.now_ms());
         let verify = || verify_send_target(&self.sessions_dir(), session, &process_start);
@@ -518,12 +490,12 @@ impl ClaudeState {
 fn reopen_command(
     session: &SessionSnapshot,
     dir: &str,
-    model: Option<&str>,
+    reopen: &ReopenOptions,
     options: &LaunchOptions,
 ) -> Result<LaunchCommand, ResumeSessionError> {
     Ok(LaunchCommand {
         program: "claude".to_string(),
-        args: resume_args(&session.session_id, model),
+        args: resume_args(&session.session_id, dir, reopen)?,
         cwd: resolve_launch_cwd(Some(dir), dirs::home_dir().as_deref(), None)?,
         anchor_pid: options.anchor_pid,
     })

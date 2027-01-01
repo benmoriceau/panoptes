@@ -11,7 +11,9 @@ use super::test_support::{
 };
 use super::transcript::{TranscriptMetadata, TranscriptStep};
 use super::*;
-use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, LaunchOptions, PollContext};
+use panoptes_dash_core::adapter::{
+    AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice, PollContext, ReopenOptions,
+};
 use panoptes_dash_core::engine::DashboardEngine;
 use panoptes_dash_core::error::{
     AdapterError, RestartSessionError, ResumeSessionError, SendError, StartSessionError,
@@ -543,6 +545,105 @@ fn worker_registration_title_comes_from_second_prompt_in_antigravity() {
         resolve_title(Some(&ann), Some(&db), Some(&tr), Some("/Users/dev/app")),
         "Fix the tile title bug"
     );
+}
+
+/// A transcript of user messages, one per step.
+fn user_messages(messages: &[&str]) -> TranscriptMetadata {
+    use super::transcript::TranscriptStep;
+
+    let mut tr = TranscriptMetadata::default();
+    for (index, text) in messages.iter().enumerate() {
+        let step = json!({
+            "step_index": index,
+            "type": "USER_INPUT",
+            "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>")
+        });
+        tr.apply_step(TranscriptStep::parse(&step.to_string()).unwrap());
+    }
+    tr
+}
+
+#[rstest]
+#[case::unit("[Panoptes Title] API\n[Group Control Plane]\nYou are Unit API", "API")]
+#[case::manager(
+    "[Panoptes Title] Factory Manager\nYou are the manager",
+    "Factory Manager"
+)]
+#[case::not_on_the_first_line("Fix it\n[Panoptes Title] API", "Generated")]
+fn the_launch_title_is_read_back_and_beats_a_generated_one(
+    #[case] prompt: &str,
+    #[case] expected: &str,
+) {
+    let db = DbSummaryRow {
+        title: "Generated".into(),
+        preview: prompt.into(),
+        ..Default::default()
+    };
+    let tr = user_messages(&[prompt, "[Panoptes Title] Later"]);
+    assert_eq!(resolve_title(None, Some(&db), Some(&tr), None), expected);
+}
+
+#[test]
+fn prompt_titles_never_show_the_marker() {
+    let tr = user_messages(&["[Panoptes Title] Lead\nFix the parser"]);
+    assert_eq!(tr.launch_title.as_deref(), Some("Lead"));
+    assert_eq!(tr.first_user_prompt.as_deref(), Some("Fix the parser"));
+    assert_eq!(tr.last_user_prompt.as_deref(), Some("Fix the parser"));
+}
+
+#[test]
+fn a_marker_in_the_preview_is_not_shown_as_a_title() {
+    let db = DbSummaryRow {
+        preview: "[Panoptes Title] API You are…".into(),
+        ..Default::default()
+    };
+    assert_eq!(resolve_title(None, Some(&db), None, Some("/a/app")), "app");
+}
+
+#[tokio::test]
+async fn start_session_passes_title_rule_and_document_folders() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let docs = home.app_dir("docs");
+    fs::write(docs.join("a.md"), "").unwrap();
+    let (adapter, launcher) = home.launching_adapter();
+    let mut params = panoptes_dash_protocol::StartSessionParams {
+        cwd: Some(workspace.display().to_string()),
+        prompt: Some("Do it".into()),
+        title: Some("API".into()),
+        allow_subagents: Some(false),
+        context_files: vec![docs.join("a.md").display().to_string()],
+        ..Default::default()
+    };
+    adapter
+        .start_session(&params, &LaunchOptions::default())
+        .await
+        .unwrap();
+    let args = launcher.take().remove(0).args;
+    assert_eq!(
+        args[..2],
+        [
+            format!("--add-dir={}", docs.display()),
+            "--prompt-interactive".into()
+        ]
+    );
+    assert!(args[2].starts_with("[Panoptes Title] API\nDo it\n\nSUB-AGENTS ARE OFF"));
+    assert_eq!(args.len(), 3);
+
+    params.title = Some("A\u{7}B".into());
+    let refused = adapter
+        .start_session(&params, &LaunchOptions::default())
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::StartSession(StartSessionError::InvalidTitle(
+                _
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert!(launcher.take().is_empty());
 }
 
 #[test]
@@ -1348,7 +1449,9 @@ async fn failed_db_reread_keeps_the_last_good_rows() {
 #[tokio::test]
 async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
     let home = AntigravityHome::new();
-    let (adapter, launcher) = home.launching_adapter();
+    let (adapter, launcher) = home.launching_adapter_with(
+        FakeRunner::new().on_program("agy", CommandOutput::ok(NEON_MODELS)),
+    );
     assert!(adapter.manifest().supports_start_session);
 
     let res = adapter
@@ -1356,7 +1459,8 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
             &panoptes_dash_protocol::StartSessionParams {
                 cwd: Some(home.path().display().to_string()),
                 prompt: Some("Refactor parser".into()),
-                model: Some("gemini-4-neon-high".into()),
+                model: Some("gemini-4-neon".into()),
+                effort: Some("high".into()),
                 ..Default::default()
             },
             &panoptes_dash_core::adapter::LaunchOptions {
@@ -1385,7 +1489,8 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
     assert_eq!(
         launched[0].args,
         [
-            "--model=gemini-4-neon-high",
+            "--model=gemini-4-neon",
+            "--effort=high",
             "--prompt-interactive",
             "Refactor parser"
         ]
@@ -1467,7 +1572,7 @@ async fn closed_cli_conversation_is_resumed_with_agy_in_its_workspace() {
     };
     let res = engine
         .conversation_service()
-        .resume_session(&endpoint, None, None)
+        .resume_session(&endpoint, &ReopenOptions::default(), None)
         .await
         .unwrap();
 
@@ -1478,6 +1583,69 @@ async fn closed_cli_conversation_is_resumed_with_agy_in_its_workspace() {
     assert_eq!(launched[0].program, "agy");
     assert_eq!(launched[0].args, ["--conversation=resume-me"]);
     assert_eq!(launched[0].cwd, workspace);
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::last_model(
+    None,
+    None,
+    "gemini-4-neon-high\tNeon (High)\n",
+    Some("gemini-4-neon-high")
+)]
+#[case::effort_alone_is_ignored(
+    None,
+    Some("low"),
+    "gemini-4-neon-high\tNeon (High)\n",
+    Some("gemini-4-neon-high")
+)]
+#[case::withdrawn(None, None, "other\tOther\n", None)]
+#[case::explicit(
+    Some("other"),
+    None,
+    "gemini-4-neon-high\tNeon (High)\n",
+    Some("other")
+)]
+#[tokio::test]
+async fn a_conversation_is_reopened_on_the_model_it_last_ran_on(
+    #[case] model: Option<&str>,
+    #[case] effort: Option<&str>,
+    #[case] listed: &str,
+    #[case] expected: Option<&str>,
+    #[values(false, true)] restart: bool,
+) {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "keep", &workspace)
+        .on_program("agy", CommandOutput::ok(listed));
+    let reopen = ModelChoice::new(model, effort).into();
+    let options = LaunchOptions::default();
+    let on_last_model = |session: &SessionSnapshot| SessionSnapshot {
+        usage: Some(panoptes_dash_protocol::SessionUsage {
+            model: Some("gemini-4-neon-high".into()),
+            ..Default::default()
+        }),
+        ..session.clone()
+    };
+    let launched = if restart {
+        let live = LiveConversation::open(&home, "keep", runner).await;
+        let lock = live.lock;
+        live.terminator.on_stop(move || drop(lock));
+        let session = on_last_model(&live.session);
+        let restarted = live.adapter.restart_session(&session, &reopen, &options);
+        restarted.await.unwrap();
+        live.launcher.take()
+    } else {
+        let (adapter, launcher) = home.launching_adapter_with(runner);
+        let session = on_last_model(find(&adapter.poll_sessions(&RECENT).await.unwrap(), "keep"));
+        let resumed = adapter.resume_session(&session, &reopen, &options);
+        resumed.await.unwrap();
+        launcher.take()
+    };
+
+    let mut args = vec!["--conversation=keep".to_string()];
+    args.extend(expected.map(|model| format!("--model={model}")));
+    assert_eq!(launched[0].args, args);
 }
 
 #[cfg(unix)]
@@ -1494,7 +1662,7 @@ async fn conversation_reopened_since_the_last_poll_is_not_resumed_twice() {
     let err = adapter
         .resume_session(
             &session,
-            None,
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1519,7 +1687,7 @@ async fn conversation_whose_workspace_was_deleted_is_not_resumed_elsewhere() {
     let err = adapter
         .resume_session(
             &session,
-            None,
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1557,7 +1725,7 @@ async fn closed_ide_conversation_is_not_resumed_with_agy() {
     let err = adapter
         .resume_session(
             &session,
-            None,
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1617,7 +1785,11 @@ async fn restart_refusal(
     session: &SessionSnapshot,
 ) -> RestartSessionError {
     match adapter
-        .restart_session(session, None, &LaunchOptions::default())
+        .restart_session(
+            session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
     {
         Err(AdapterError::RestartSession(err)) => err,
@@ -1630,7 +1802,8 @@ async fn restart_refusal(
 async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() {
     let home = AntigravityHome::new();
     let workspace = home.app_dir("workspace");
-    let runner = closed_cli_conversation(&home, "restart-me", &workspace);
+    let runner = closed_cli_conversation(&home, "restart-me", &workspace)
+        .on_program("agy", CommandOutput::ok(NEON_MODELS));
     let live = LiveConversation::open(&home, "restart-me", runner).await;
     assert!(live.adapter.manifest().supports_restart_session);
     let lock = live.lock;
@@ -1640,7 +1813,7 @@ async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() 
         .adapter
         .restart_session(
             &live.session,
-            Some("gemini-4-neon-high"),
+            &ModelChoice::new(Some("gemini-4-neon"), Some("high")).into(),
             &LaunchOptions {
                 anchor_pid: Some(8765),
             },
@@ -1656,7 +1829,11 @@ async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() 
     assert_eq!(launched[0].program, "agy");
     assert_eq!(
         launched[0].args,
-        ["--conversation=restart-me", "--model=gemini-4-neon-high"]
+        [
+            "--conversation=restart-me",
+            "--model=gemini-4-neon",
+            "--effort=high"
+        ]
     );
     assert_eq!(launched[0].cwd, workspace);
     assert_eq!(launched[0].anchor_pid, Some(8765));
@@ -1741,7 +1918,11 @@ async fn restart_stops_nothing_when_the_conversation_exits_during_the_checks() {
     live.launcher.on_check(move || drop(lock));
 
     live.adapter
-        .restart_session(&live.session, None, &LaunchOptions::default())
+        .restart_session(
+            &live.session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -1759,7 +1940,11 @@ async fn restart_of_a_conversation_that_exited_since_the_last_poll_stops_nothing
     drop(live.lock);
 
     live.adapter
-        .restart_session(&live.session, None, &LaunchOptions::default())
+        .restart_session(
+            &live.session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -2044,7 +2229,7 @@ async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resum
     let resume_err = adapter
         .resume_session(
             child,
-            None,
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -2056,6 +2241,104 @@ async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resum
         ),
         "{resume_err:?}"
     );
+}
+
+#[rstest]
+#[case::unknown(Some("gemini-4-neon"), "bogus")]
+#[case::contradicts_the_slug(Some("gemini-4-neon-high"), "low")]
+#[case::no_model(None, "low")]
+#[tokio::test]
+async fn start_refuses_an_effort_agy_would_reject(
+    #[case] model: Option<&str>,
+    #[case] effort: &str,
+) {
+    let home = AntigravityHome::new();
+    let (adapter, launcher) = home.launching_adapter();
+    let params = panoptes_dash_protocol::StartSessionParams {
+        cwd: Some(home.path().display().to_string()),
+        model: model.map(str::to_string),
+        effort: Some(effort.into()),
+        ..Default::default()
+    };
+    let refused = adapter
+        .start_session(&params, &LaunchOptions::default())
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::StartSession(
+                StartSessionError::InvalidEffort(_)
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert!(launcher.take().is_empty());
+}
+
+#[tokio::test]
+async fn set_model_types_one_slug_or_refuses_the_effort() {
+    let home = AntigravityHome::new();
+    let id = "10000000-0000-4000-8000-000000000046";
+    let session = session_snapshot(id, Some(live_pid()));
+    let lock = home.hold_lock("antigravity-cli", id);
+    let runner = FakeRunner::new()
+        .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"))
+        .on_program("agy", CommandOutput::ok(NEON_MODELS));
+    let (adapter, delivery) = home.recording_adapter(runner);
+
+    for (model, effort) in [("gemini-4-neon", "bogus"), ("gemini-4-neon-high", "low")] {
+        let refused = adapter.set_model(&session, model, Some(effort)).await;
+        assert!(
+            matches!(
+                refused,
+                Err(AdapterError::SetModel(SetModelError::InvalidEffort(_)))
+            ),
+            "{refused:?}"
+        );
+    }
+    assert!(delivery.take().is_empty());
+
+    adapter
+        .set_model(&session, "gemini-4-neon", Some("low"))
+        .await
+        .unwrap();
+    let typed = delivery.take();
+    assert_eq!(typed.len(), 1);
+    assert!(
+        format!("{typed:?}").contains("/model gemini-4-neon-low"),
+        "{typed:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restart_refused_for_its_effort_leaves_agy_running() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "keep-me", &workspace);
+    let live = LiveConversation::open(&home, "keep-me", runner).await;
+
+    let refused = live
+        .adapter
+        .restart_session(
+            &live.session,
+            &ModelChoice::new(Some("gemini-4-neon-high"), Some("low")).into(),
+            &LaunchOptions::default(),
+        )
+        .await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::RestartSession(
+                RestartSessionError::InvalidEffort(_)
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert!(live.terminator.take().is_empty());
+    assert!(live.launcher.take().is_empty());
 }
 
 #[tokio::test]
@@ -2072,12 +2355,10 @@ async fn list_models_parses_agy_models_output() {
     let (adapter, _) = home.launching_adapter_with(runner);
     let models = adapter.list_models().await.unwrap();
     assert_eq!(models.len(), 2);
-    assert_eq!(models[0].id, "gemini-4-neon-high");
-    assert_eq!(
-        models[0].display_name.as_deref(),
-        Some("Gemini Neon (High)")
-    );
-    assert_eq!(models[1].id, "claude-opus-5-5-medium");
+    assert_eq!(models[0].id, "gemini-4-neon");
+    assert_eq!(models[0].display_name.as_deref(), Some("Gemini Neon"));
+    assert_eq!(models[0].effort_levels, ["high"]);
+    assert_eq!(models[1].id, "claude-opus-5-5");
 }
 
 #[test]
@@ -2555,10 +2836,128 @@ async fn a_session_that_ends_while_its_message_waits_for_its_turn_is_refused() {
 
     let lock = home.hold_lock("antigravity-cli", id);
     delivery.on_wait(move || drop(lock));
-    let switched = adapter.set_model(&session, "gemini-3-pro").await;
+    let switched = adapter.set_model(&session, "gemini-3-pro", None).await;
     assert!(
         matches!(switched, Err(AdapterError::SetModel(SetModelError::Closed))),
         "{switched:?}"
     );
     assert!(delivery.take().is_empty(), "nothing may be typed");
+}
+
+const NEON_MODELS: &str = "gemini-4-neon-low\tNeon (Low)\ngemini-4-neon-high\tNeon (High)\n";
+
+/// `agy models` output with one model at low and high, and one without levels.
+const LEVELED_MODELS: &str = "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n\
+    claude-opus-5-5-high\tClaude Opus 5.5 (High)\n\
+    plain\tPlain\n";
+
+#[cfg(unix)]
+#[rstest]
+#[case::level_it_lacks("claude-opus-5-5", "max", LEVELED_MODELS, false)]
+#[case::slug_it_lacks("claude-opus-5-5-max", "max", LEVELED_MODELS, false)]
+#[case::no_levels_at_all("plain", "high", LEVELED_MODELS, false)]
+#[case::listed("claude-opus-5-5", "high", LEVELED_MODELS, true)]
+#[case::listed_slug("claude-opus-5-5-high", "high", LEVELED_MODELS, true)]
+#[case::custom_model("my-own", "max", LEVELED_MODELS, true)]
+#[case::no_list("claude-opus-5-5", "max", "", true)]
+#[tokio::test]
+async fn a_level_the_model_lacks_is_refused_before_anything_happens(
+    #[case] model: &str,
+    #[case] effort: &str,
+    #[case] listed: &str,
+    #[case] accepted: bool,
+) {
+    let choice = ModelChoice::new(Some(model), Some(effort));
+    let reopen = choice.clone().into();
+    let options = LaunchOptions::default();
+
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "keep-me", &workspace)
+        .on_program("agy", CommandOutput::ok(listed));
+    let (adapter, launcher) = home.launching_adapter_with(runner);
+    let closed = find(&adapter.poll_sessions(&RECENT).await.unwrap(), "keep-me").clone();
+    let params = panoptes_dash_protocol::StartSessionParams {
+        cwd: Some(workspace.display().to_string()),
+        model: choice.model.clone(),
+        effort: choice.effort.clone(),
+        ..Default::default()
+    };
+    let started = adapter.start_session(&params, &options).await;
+    let resumed = adapter.resume_session(&closed, &reopen, &options).await;
+    if accepted {
+        started.unwrap();
+        resumed.unwrap();
+    } else {
+        assert!(
+            matches!(
+                started,
+                Err(AdapterError::StartSession(
+                    StartSessionError::InvalidEffort(_)
+                ))
+            ),
+            "{started:?}"
+        );
+        assert!(
+            matches!(
+                resumed,
+                Err(AdapterError::ResumeSession(
+                    ResumeSessionError::InvalidEffort(_)
+                ))
+            ),
+            "{resumed:?}"
+        );
+    }
+    assert_eq!(launcher.take().len(), if accepted { 2 } else { 0 });
+
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "keep-me", &workspace)
+        .on_program("agy", CommandOutput::ok(listed));
+    let live = LiveConversation::open(&home, "keep-me", runner).await;
+    let lock = live.lock;
+    live.terminator.on_stop(move || drop(lock));
+    let restarted = live
+        .adapter
+        .restart_session(&live.session, &reopen, &options)
+        .await;
+    if accepted {
+        restarted.unwrap();
+    } else {
+        assert!(
+            matches!(
+                restarted,
+                Err(AdapterError::RestartSession(
+                    RestartSessionError::InvalidEffort(_)
+                ))
+            ),
+            "{restarted:?}"
+        );
+    }
+    assert_eq!(live.terminator.take().is_empty(), !accepted);
+    assert_eq!(live.launcher.take().is_empty(), !accepted);
+}
+
+#[tokio::test]
+async fn a_level_the_model_lacks_is_never_typed() {
+    let home = AntigravityHome::new();
+    let id = "10000000-0000-4000-8000-000000000047";
+    let session = session_snapshot(id, Some(live_pid()));
+    let lock = home.hold_lock("antigravity-cli", id);
+    let runner = FakeRunner::new()
+        .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"))
+        .on_program("agy", CommandOutput::ok(LEVELED_MODELS));
+    let (adapter, delivery) = home.recording_adapter(runner);
+    let refused = adapter
+        .set_model(&session, "claude-opus-5-5", Some("max"))
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::SetModel(SetModelError::InvalidEffort(_)))
+        ),
+        "{refused:?}"
+    );
+    assert!(delivery.take().is_empty());
 }

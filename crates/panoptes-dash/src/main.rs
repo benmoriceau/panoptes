@@ -5,9 +5,11 @@ mod cli;
 mod commands;
 mod control_plane;
 mod factories;
+mod factory_choice;
 mod factory_prompts;
 mod format;
 mod group_summaries;
+mod pending;
 mod session_titles;
 mod tab_groups;
 #[cfg(test)]

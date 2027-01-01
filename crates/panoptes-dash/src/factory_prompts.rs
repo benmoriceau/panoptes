@@ -258,6 +258,8 @@ mod tests {
             attached_documents: docs.into_iter().map(str::to_string).collect(),
             work_in_sub_unit,
             agent_id: None,
+            model: None,
+            effort: None,
         }
     }
 
@@ -297,6 +299,8 @@ mod tests {
                 attached_documents: vec![format!("/very/long/doc/path/{i}/spec.md")],
                 work_in_sub_unit: i % 2 == 0,
                 agent_id: None,
+                model: None,
+                effort: None,
             })
             .collect();
         let prompt = factory_manager_prompt("Mega", &units);

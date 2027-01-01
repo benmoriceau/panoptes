@@ -1,0 +1,7 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/model_picker.rs
+expression: "draw(&empty, None)"
+---
+  Model:  (pick below or type an id)
+  (no model catalog — type a model id above)
+  Effort: (pick a model first)

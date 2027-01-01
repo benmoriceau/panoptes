@@ -6,7 +6,9 @@ use super::test_support::{
     ps_reporting, session_snapshot, set_mtime,
 };
 use super::*;
-use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, LaunchOptions, PollContext};
+use panoptes_dash_core::adapter::{
+    AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice, PollContext, ReopenOptions,
+};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::engine::DashboardEngine;
 use panoptes_dash_core::error::{
@@ -567,7 +569,7 @@ async fn a_session_that_ends_while_its_message_waits_for_its_turn_is_refused() {
     );
 
     end_the_session();
-    let switched = adapter.set_model(&session, "opus").await;
+    let switched = adapter.set_model(&session, "opus", None).await;
     assert!(
         matches!(switched, Err(AdapterError::SetModel(SetModelError::Closed))),
         "{switched:?}"
@@ -683,6 +685,55 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
 }
 
 #[tokio::test]
+async fn start_session_passes_the_effort_after_the_model() {
+    let home = ClaudeHome::new();
+    let (adapter, launcher) = home.launching_adapter();
+    let mut params = panoptes_dash_protocol::StartSessionParams {
+        cwd: Some(home.path().display().to_string()),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+    adapter.start_session(&params, &NO_OPTIONS).await.unwrap();
+    assert_eq!(
+        launcher.launched()[0].args,
+        ["--model=opus", "--effort=high"]
+    );
+
+    params.effort = Some("--yolo".into());
+    let refused = adapter.start_session(&params, &NO_OPTIONS).await;
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::StartSession(
+                StartSessionError::InvalidEffort(_)
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(launcher.launched().len(), 1);
+}
+
+#[tokio::test]
+async fn an_effort_is_never_typed_into_a_live_session() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "s1"));
+    let (adapter, delivery) = home.recording_adapter();
+    let session = session_snapshot("s1", Some(live_pid()));
+
+    let refused = adapter.set_model(&session, "opus", Some("high")).await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::SetModel(SetModelError::EffortNeedsRestart))
+        ),
+        "{refused:?}"
+    );
+    assert!(delivery.delivered().is_empty());
+}
+
+#[tokio::test]
 async fn start_session_passes_title_subagent_policy_and_deduplicated_context_dirs() {
     let home = ClaudeHome::new();
     let workspace = home.path().join("workspace");
@@ -700,6 +751,9 @@ async fn start_session_passes_title_subagent_policy_and_deduplicated_context_dir
 
     // allow_subagents = false adds --disallowed-tools=Agent,Task; external docs add deduplicated
     // --add-dir flags; files directly in cwd are skipped.
+    for file in [&file_in_cwd, &doc_a1, &doc_a2, &doc_b] {
+        fs::write(file, "").unwrap();
+    }
     adapter
         .start_session(
             &panoptes_dash_protocol::StartSessionParams {
@@ -859,7 +913,7 @@ async fn closed_session_is_resumed_with_claude_in_its_project_directory() {
     };
     let res = engine
         .conversation_service()
-        .resume_session(&endpoint, None, None)
+        .resume_session(&endpoint, &ReopenOptions::default(), None)
         .await
         .unwrap();
 
@@ -886,7 +940,7 @@ async fn session_reopened_since_the_last_poll_is_not_resumed_twice() {
     let err = adapter
         .resume_session(
             &session,
-            None,
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -911,7 +965,8 @@ async fn session_is_not_resumed_while_a_live_process_has_a_malformed_pid_file() 
     closed_session_in(&home, "maybe-live", &project);
     let (adapter, launcher) = home.launching_adapter();
     let session = find(&poll(&adapter).await, "maybe-live").clone();
-    let resume = || adapter.resume_session(&session, None, &NO_OPTIONS);
+    let reopen = ReopenOptions::default();
+    let resume = || adapter.resume_session(&session, &reopen, &NO_OPTIONS);
 
     home.write_raw_pid_file(live_pid(), r#"{"pid":"#);
     let err = resume().await.unwrap_err();
@@ -938,7 +993,7 @@ async fn session_whose_project_was_deleted_is_not_resumed_elsewhere() {
     let err = adapter
         .resume_session(
             &session,
-            None,
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -982,7 +1037,11 @@ async fn restart_refusal(
     session: &SessionSnapshot,
 ) -> RestartSessionError {
     match adapter
-        .restart_session(session, None, &LaunchOptions::default())
+        .restart_session(
+            session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
     {
         Err(AdapterError::RestartSession(err)) => err,
@@ -1003,7 +1062,7 @@ async fn restart_stops_the_process_once_and_resumes_in_the_project_directory() {
     let res = adapter
         .restart_session(
             &session,
-            Some("opus"),
+            &ModelChoice::new(Some("opus"), Some("high")).into(),
             &LaunchOptions {
                 anchor_pid: Some(4321),
             },
@@ -1017,7 +1076,10 @@ async fn restart_stops_the_process_once_and_resumes_in_the_project_directory() {
     let launched = launcher.launched();
     assert_eq!(launched.len(), 1);
     assert_eq!(launched[0].program, "claude");
-    assert_eq!(launched[0].args, ["--resume=restart-me", "--model=opus"]);
+    assert_eq!(
+        launched[0].args,
+        ["--resume=restart-me", "--model=opus", "--effort=high"]
+    );
     assert_eq!(launched[0].cwd, project);
     assert_eq!(launched[0].anchor_pid, Some(4321));
 }
@@ -1088,7 +1150,11 @@ async fn restart_without_a_start_time_stops_a_process_that_runs_claude() {
     home.write_pid_file(&PidJson::new(live_pid(), "no-start"));
 
     adapter
-        .restart_session(&session, None, &LaunchOptions::default())
+        .restart_session(
+            &session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -1137,7 +1203,11 @@ async fn restart_stops_nothing_when_the_session_exits_during_the_checks() {
     launcher.on_check(move || fs::remove_file(pid_file).unwrap());
 
     adapter
-        .restart_session(&session, None, &LaunchOptions::default())
+        .restart_session(
+            &session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -1156,7 +1226,11 @@ async fn restart_of_a_session_that_exited_since_the_last_poll_stops_nothing() {
     fs::remove_file(home.sessions_dir().join(format!("{}.json", live_pid()))).unwrap();
 
     adapter
-        .restart_session(&session, None, &LaunchOptions::default())
+        .restart_session(
+            &session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -1266,7 +1340,7 @@ async fn restart_leaves_a_session_that_another_process_may_also_run_running() {
     home.write_raw_pid_file(OTHER_LIVE_PID, r#"{"pid":"#);
 
     let err = adapter
-        .restart_session(&session, None, &NO_OPTIONS)
+        .restart_session(&session, &ReopenOptions::default(), &NO_OPTIONS)
         .await
         .unwrap_err();
 

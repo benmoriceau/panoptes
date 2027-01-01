@@ -1,6 +1,9 @@
 //! Shared builders and fakes for the core crate's unit tests.
 
-use crate::adapter::{AdapterError, AdapterResult, AgentAdapter, LaunchOptions, PollContext};
+use crate::adapter::{
+    AdapterError, AdapterResult, AgentAdapter, LaunchOptions, ModelChoice, PollContext,
+    ReopenOptions,
+};
 use crate::error::{ResumeSessionError, SendError, StartSessionError};
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
@@ -272,11 +275,12 @@ pub(crate) struct FakeAdapter {
     pub(crate) started_options: Mutex<Vec<LaunchOptions>>,
     pub(crate) resume_failure: Mutex<Option<ResumeFailure>>,
     pub(crate) resumed: Mutex<Vec<SessionSnapshot>>,
+    pub(crate) resumed_with: Mutex<Vec<ReopenOptions>>,
     pub(crate) resumed_options: Mutex<Vec<LaunchOptions>>,
-    pub(crate) restarted: Mutex<Vec<(SessionSnapshot, Option<String>)>>,
+    pub(crate) restarted: Mutex<Vec<(SessionSnapshot, ReopenOptions)>>,
     pub(crate) restarted_options: Mutex<Vec<LaunchOptions>>,
     pub(crate) models: Mutex<Vec<panoptes_dash_protocol::ModelOption>>,
-    pub(crate) set_models: Mutex<Vec<(SessionSnapshot, String)>>,
+    pub(crate) set_models: Mutex<Vec<(SessionSnapshot, ModelChoice)>>,
     pub(crate) set_titles: Mutex<Vec<(SessionSnapshot, String)>>,
     /// When set, the note of every successful action, in place of the default one.
     pub(crate) receipt: Mutex<Option<String>>,
@@ -319,6 +323,7 @@ impl FakeAdapter {
             started_options: Mutex::new(Vec::new()),
             resume_failure: Mutex::new(None),
             resumed: Mutex::new(Vec::new()),
+            resumed_with: Mutex::new(Vec::new()),
             resumed_options: Mutex::new(Vec::new()),
             restarted: Mutex::new(Vec::new()),
             restarted_options: Mutex::new(Vec::new()),
@@ -430,7 +435,7 @@ impl FakeAdapter {
         lock(&self.resumed_options).clone()
     }
 
-    pub(crate) fn restarted(&self) -> Vec<(SessionSnapshot, Option<String>)> {
+    pub(crate) fn restarted(&self) -> Vec<(SessionSnapshot, ReopenOptions)> {
         lock(&self.restarted).clone()
     }
 
@@ -438,7 +443,7 @@ impl FakeAdapter {
         lock(&self.restarted_options).clone()
     }
 
-    pub(crate) fn set_models(&self) -> Vec<(SessionSnapshot, String)> {
+    pub(crate) fn set_models(&self) -> Vec<(SessionSnapshot, ModelChoice)> {
         lock(&self.set_models).clone()
     }
 
@@ -470,6 +475,7 @@ impl AgentAdapter for FakeAdapter {
             supports_restart_session: self.supports_restart_session,
             supports_model_selection: self.supports_model_selection,
             supports_set_title: self.supports_set_title,
+            supports_subagent_block: false,
         }
     }
 
@@ -584,10 +590,11 @@ impl AgentAdapter for FakeAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
-        _model: Option<&str>,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         lock(&self.resumed).push(session.clone());
+        lock(&self.resumed_with).push(reopen.clone());
         lock(&self.resumed_options).push(*options);
         match lock(&self.resume_failure).clone() {
             Some(ResumeFailure::Typed(err)) => Err(err.into()),
@@ -606,10 +613,10 @@ impl AgentAdapter for FakeAdapter {
     async fn restart_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<panoptes_dash_protocol::RestartSessionResult> {
-        lock(&self.restarted).push((session.clone(), model.map(str::to_string)));
+        lock(&self.restarted).push((session.clone(), reopen.clone()));
         lock(&self.restarted_options).push(*options);
         Ok(panoptes_dash_protocol::RestartSessionResult {
             ok: true,
@@ -625,8 +632,9 @@ impl AgentAdapter for FakeAdapter {
         &self,
         session: &SessionSnapshot,
         model: &str,
+        effort: Option<&str>,
     ) -> AdapterResult<panoptes_dash_protocol::SetModelResult> {
-        lock(&self.set_models).push((session.clone(), model.to_string()));
+        lock(&self.set_models).push((session.clone(), ModelChoice::new(Some(model), effort)));
         Ok(panoptes_dash_protocol::SetModelResult {
             ok: true,
             detail: self.receipt(format!("fake:model:{}:{model}", session.session_id)),

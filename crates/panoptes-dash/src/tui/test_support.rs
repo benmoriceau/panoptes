@@ -7,7 +7,7 @@ use panoptes_dash_core::adapter::{
 };
 use panoptes_dash_core::engine::{ConversationService, DashboardEngine};
 use panoptes_dash_protocol::{
-    ConversationMessage, DashboardState, LinkDirection, MessageRole, PROTOCOL_VERSION,
+    ConversationMessage, DashboardState, LinkDirection, MessageRole, ModelOption, PROTOCOL_VERSION,
     ProviderManifest, SessionConversation, SessionEndpoint, SessionLink, SessionSnapshot,
     SessionStatus, SessionUsage, StatusCounts,
 };
@@ -140,6 +140,15 @@ impl SessionBuilder {
     }
 }
 
+/// A model `id` with the given effort levels.
+pub fn model_option(id: &str, levels: &[&str]) -> ModelOption {
+    ModelOption {
+        id: id.into(),
+        display_name: None,
+        effort_levels: levels.iter().map(ToString::to_string).collect(),
+    }
+}
+
 /// Usage with context size, limit, total tokens and cost (model `demo-model-pro`).
 pub fn usage(context: u64, limit: u64, total: u64, cost: f64) -> SessionUsage {
     SessionUsage {
@@ -212,6 +221,7 @@ pub fn dashboard(sessions: Vec<SessionSnapshot>) -> DashboardState {
                 supports_restart_session: true,
                 supports_model_selection: true,
                 supports_set_title: false,
+                supports_subagent_block: false,
             },
             ProviderManifest {
                 agent_id: "agent-beta".into(),
@@ -225,6 +235,7 @@ pub fn dashboard(sessions: Vec<SessionSnapshot>) -> DashboardState {
                 supports_restart_session: false,
                 supports_model_selection: false,
                 supports_set_title: false,
+                supports_subagent_block: false,
             },
         ],
         links: Vec::new(),
@@ -490,6 +501,7 @@ impl AgentAdapter for StubAdapter {
             supports_restart_session: false,
             supports_model_selection: false,
             supports_set_title: false,
+            supports_subagent_block: false,
         }
     }
 

@@ -2,6 +2,7 @@
 
 use super::fake_plugin::{FakePlugin, received_methods, received_requests, saw_end_of_stdin};
 use super::*;
+use crate::adapter::{ModelChoice, ReopenOptions};
 use crate::test_support::FakeAdapter;
 use panoptes_dash_protocol::{PROTOCOL_VERSION, SessionStatus, error_codes};
 use serde_json::{Value, json};
@@ -854,7 +855,7 @@ async fn resume_session_calls_plugin_with_the_session_id_and_decodes_result() {
     let result = adapter
         .resume_session(
             &closed("s9"),
-            None,
+            &ReopenOptions::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await
@@ -867,6 +868,53 @@ async fn resume_session_calls_plugin_with_the_session_id_and_decodes_result() {
     );
     let requests = received_requests(&installed.path);
     assert_eq!(requests[1]["params"], json!({ "session_id": "s9" }));
+}
+
+#[tokio::test]
+async fn model_and_effort_reach_the_plugin_on_resume_restart_and_set_model() {
+    let manifest = json!({
+        "agent_id": "chooser",
+        "display_name": "Chooser",
+        "protocol_version": PROTOCOL_VERSION,
+        "supports_resume_session": true,
+        "supports_restart_session": true,
+        "supports_model_selection": true
+    });
+    let ok = json!({ "result": { "ok": true } });
+    let plugin = FakePlugin::new(manifest)
+        .on(methods::RESUME_SESSION, ok.clone())
+        .on(methods::RESTART_SESSION, ok.clone())
+        .on(methods::SET_MODEL, ok);
+    let (adapter, installed) = spawn_plugin(plugin).await;
+    let session = closed("s9");
+    let reopen = ReopenOptions {
+        model: ModelChoice::new(Some("m1"), Some("deep")),
+        allow_subagents: Some(false),
+        context_files: vec!["/docs/a.md".into()],
+    };
+    let options = crate::adapter::LaunchOptions::default();
+
+    adapter
+        .resume_session(&session, &reopen, &options)
+        .await
+        .unwrap();
+    adapter
+        .restart_session(&session, &reopen, &options)
+        .await
+        .unwrap();
+    adapter
+        .set_model(&session, "m1", Some("deep"))
+        .await
+        .unwrap();
+
+    let requests = received_requests(&installed.path);
+    let set = json!({ "session_id": "s9", "model": "m1", "effort": "deep" });
+    let mut reopened = set.clone();
+    reopened["allow_subagents"] = json!(false);
+    reopened["context_files"] = json!(["/docs/a.md"]);
+    let params: Vec<_> = requests[1..].iter().map(|r| r["params"].clone()).collect();
+    assert_eq!(params, [reopened.clone(), reopened, set]);
+    assert_eq!(requests.len(), 4);
 }
 
 #[tokio::test]
@@ -883,7 +931,7 @@ async fn resume_session_never_calls_a_plugin_without_support() {
     let err = adapter
         .resume_session(
             &closed("s1"),
-            None,
+            &ReopenOptions::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await
@@ -903,7 +951,7 @@ async fn resume_session_method_not_found_maps_to_unsupported() {
     let err = adapter
         .resume_session(
             &closed("s1"),
-            None,
+            &ReopenOptions::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await
@@ -926,7 +974,7 @@ async fn resume_session_rpc_failure_maps_to_launch_error() {
     let err = adapter
         .resume_session(
             &closed("s1"),
-            None,
+            &ReopenOptions::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await
@@ -947,7 +995,7 @@ async fn resume_session_malformed_result_maps_to_launch_error() {
     let err = adapter
         .resume_session(
             &closed("s1"),
-            None,
+            &ReopenOptions::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await

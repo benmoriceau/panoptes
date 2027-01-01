@@ -16,8 +16,9 @@
 
 use super::AGENT_ID;
 use super::discovery::session_has_live_process;
-use panoptes_dash_core::adapter::{AdapterError, AdapterResult};
-use panoptes_dash_core::error::ResumeSessionError;
+use panoptes_dash_core::adapter::{AdapterError, AdapterResult, ModelChoice, ReopenOptions};
+use panoptes_dash_core::error::{ResumeSessionError, StartSessionError};
+use panoptes_dash_core::provider_support::add_dir_args;
 use panoptes_dash_protocol::SessionSnapshot;
 use std::path::{Path, PathBuf};
 
@@ -94,14 +95,37 @@ fn verify_reopen_target(
     Ok(project_root(cwd, &transcript).to_string())
 }
 
-/// The `claude` arguments that resume session `session_id` (optionally with `model`), each as
-/// a single `--flag=value` argument so neither value can be read as a separate flag.
-pub(super) fn resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
+/// The `claude` argument that blocks sub-agents.
+pub(super) const NO_SUBAGENTS: &str = "--disallowed-tools=Agent,Task";
+
+/// The `claude` arguments that resume session `session_id` in `dir` with `reopen`, each as a
+/// single `--flag=value` argument so no value can be read as a separate flag. Claude Code
+/// restores neither blocked tools nor added folders, so both are passed again.
+///
+/// # Errors
+/// [`StartSessionError::InvalidContextFile`] for a path with control characters.
+pub(super) fn resume_args(
+    session_id: &str,
+    dir: &str,
+    reopen: &ReopenOptions,
+) -> Result<Vec<String>, StartSessionError> {
     let mut args = vec![format!("--resume={session_id}")];
-    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        args.push(format!("--model={model}"));
+    args.extend(model_args(&reopen.model));
+    if reopen.allow_subagents == Some(false) {
+        args.push(NO_SUBAGENTS.to_string());
     }
-    args
+    args.extend(add_dir_args(&reopen.context_files, Path::new(dir))?);
+    Ok(args)
+}
+
+/// The `claude` flags for `choice`. Claude Code lowers a level its model does not have.
+pub(super) fn model_args(choice: &ModelChoice) -> Vec<String> {
+    let model = choice.model.iter().map(|model| format!("--model={model}"));
+    let effort = choice
+        .effort
+        .iter()
+        .map(|effort| format!("--effort={effort}"));
+    model.chain(effort).collect()
 }
 
 /// Whether `id` can be handed to `claude --resume`: letters, digits, `-` and `_` only, not
@@ -350,11 +374,51 @@ mod tests {
     }
 
     #[test]
-    fn resume_args_keep_the_id_attached_to_its_flag() {
-        assert_eq!(resume_args(ID, None), [format!("--resume={ID}")]);
+    fn resume_args_restore_the_block_and_the_folders() {
+        let root = tempfile::TempDir::new().unwrap();
+        let (docs, work) = (root.path().join("docs"), root.path().join("work"));
+        for (dir, file) in [(&docs, "a.md"), (&work, "b.md")] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        let reopen = ReopenOptions {
+            allow_subagents: Some(false),
+            context_files: vec![
+                docs.join("a.md").display().to_string(),
+                work.join("b.md").display().to_string(),
+            ],
+            ..ReopenOptions::default()
+        };
+        let add_dir = format!("--add-dir={}", docs.display());
         assert_eq!(
-            resume_args(ID, Some("opus")),
-            [format!("--resume={ID}"), "--model=opus".into()]
+            resume_args(ID, &work.display().to_string(), &reopen).unwrap(),
+            [&format!("--resume={ID}"), NO_SUBAGENTS, &add_dir]
+        );
+        let allowed = ReopenOptions {
+            allow_subagents: Some(true),
+            ..ReopenOptions::default()
+        };
+        assert_eq!(resume_args(ID, "/work", &allowed).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn resume_args_keep_the_id_attached_to_its_flag() {
+        assert_eq!(
+            resume_args(ID, "/work", &ReopenOptions::default()).unwrap(),
+            [format!("--resume={ID}")]
+        );
+        assert_eq!(
+            resume_args(
+                ID,
+                "/work",
+                &ModelChoice::new(Some("opus"), Some("high")).into()
+            )
+            .unwrap(),
+            [
+                format!("--resume={ID}"),
+                "--model=opus".into(),
+                "--effort=high".into()
+            ]
         );
     }
 }

@@ -149,6 +149,7 @@ impl PluginHandler for MockCustomAgent {
             supports_restart_session: true,
             supports_model_selection: true,
             supports_set_title: true,
+            supports_subagent_block: false,
         }
     }
 

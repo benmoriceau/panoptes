@@ -79,6 +79,10 @@ fn started_session_prints_a_receipt_and_forwards_params() {
             "/tmp/repo",
             "--prompt",
             "Run tests",
+            "--model",
+            "m1",
+            "--effort",
+            "deep",
         ])
         .assert()
         .success()
@@ -94,7 +98,7 @@ fn started_session_prints_a_receipt_and_forwards_params() {
     assert_eq!(starts.len(), 1, "{starts:?}");
     assert_eq!(
         starts[0]["params"],
-        json!({ "cwd": "/tmp/repo", "prompt": "Run tests" })
+        json!({ "cwd": "/tmp/repo", "prompt": "Run tests", "model": "m1", "effort": "deep" })
     );
 }
 

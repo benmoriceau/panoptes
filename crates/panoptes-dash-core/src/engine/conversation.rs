@@ -3,7 +3,7 @@
 
 use super::send::{self, SendTargets};
 use super::{display, model, restart, resume, start, title};
-use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions};
+use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions, ReopenOptions};
 use crate::clock::now_ms;
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
@@ -251,16 +251,16 @@ impl ConversationService {
     pub async fn resume_session(
         &self,
         endpoint: &SessionEndpoint,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         co_locate_with: Option<&SessionEndpoint>,
     ) -> Result<ResumeSessionResult, ResumeSessionError> {
         let targets = Arc::clone(&self.targets.borrow());
         let options = resolve_launch_options(&targets, co_locate_with, Some(endpoint));
-        resume::resume(&self.registry, &targets, endpoint, model, &options).await
+        resume::resume(&self.registry, &targets, endpoint, reopen, &options).await
     }
 
     /// Restarts the session `endpoint` (stopping any live process and reopening it), optionally
-    /// selecting `model`.
+    /// with the model, effort and restrictions of `reopen`.
     ///
     /// The provider must declare `supports_restart_session`, and the session must be one that
     /// provider's own poll reported. When `co_locate_with` names a different open
@@ -269,12 +269,12 @@ impl ConversationService {
     pub async fn restart_session(
         &self,
         endpoint: &SessionEndpoint,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         co_locate_with: Option<&SessionEndpoint>,
     ) -> Result<RestartSessionResult, RestartSessionError> {
         let targets = Arc::clone(&self.targets.borrow());
         let options = resolve_launch_options(&targets, co_locate_with, Some(endpoint));
-        restart::restart(&self.registry, &targets, endpoint, model, &options).await
+        restart::restart(&self.registry, &targets, endpoint, reopen, &options).await
     }
 
     /// Lists available models advertised by the registered provider for `agent_id`.
@@ -282,7 +282,7 @@ impl ConversationService {
         model::list_models(&self.registry, agent_id).await
     }
 
-    /// Changes the model of a live session `endpoint`.
+    /// Changes the model of a live session `endpoint`, and its effort level if given.
     ///
     /// The provider must declare `supports_model_selection`, and the session must be an open
     /// session that provider's own poll reported.
@@ -290,9 +290,10 @@ impl ConversationService {
         &self,
         endpoint: &SessionEndpoint,
         model: &str,
+        effort: Option<&str>,
     ) -> Result<SetModelResult, SetModelError> {
         let targets = Arc::clone(&self.targets.borrow());
-        model::set_model(&self.registry, &targets, endpoint, model).await
+        model::set_model(&self.registry, &targets, endpoint, model, effort).await
     }
 
     /// Sets a concise functional title (at most 5 words) for session `endpoint` through its

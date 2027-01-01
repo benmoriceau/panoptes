@@ -42,6 +42,8 @@ pub(super) struct ModelCatalog {
     limits: HashMap<String, u64>,
     /// Provider alias (e.g. `opus`) to canonical model id, both lower-cased.
     aliases: HashMap<String, String>,
+    /// Effort levels per lower-cased model id, lowest to highest.
+    effort_levels: HashMap<String, Vec<String>>,
     /// The `model` setting from `settings.json`.
     default_model: Option<String>,
 }
@@ -83,6 +85,7 @@ impl ModelCatalog {
                 .iter()
                 .map(|(a, t)| ((*a).to_string(), (*t).to_string()))
                 .collect(),
+            effort_levels: HashMap::new(),
             default_model: default_model.map(str::to_string),
         }
     }
@@ -111,6 +114,7 @@ impl ModelCatalog {
             out.push(ModelOption {
                 id: alias.to_string(),
                 display_name: Some(resolved),
+                effort_levels: self.effort_levels(alias),
             });
         }
         let mut extra_aliases: Vec<_> = self.aliases.iter().collect();
@@ -120,6 +124,7 @@ impl ModelCatalog {
                 out.push(ModelOption {
                     id: alias.clone(),
                     display_name: Some(format!("alias → {target}")),
+                    effort_levels: self.effort_levels(alias),
                 });
             }
         }
@@ -128,12 +133,19 @@ impl ModelCatalog {
         for id in ids {
             if seen.insert(id.clone()) {
                 out.push(ModelOption {
+                    effort_levels: self.effort_levels(&id),
                     id,
                     display_name: None,
                 });
             }
         }
         out
+    }
+
+    /// The effort levels of a model id or alias, empty when the catalog lists none.
+    fn effort_levels(&self, model: &str) -> Vec<String> {
+        let id = self.aliases.get(model).map_or(model, String::as_str);
+        self.effort_levels.get(id).cloned().unwrap_or_default()
     }
 
     fn merge_catalog_file(&mut self, json: &Value) {
@@ -147,6 +159,16 @@ impl ModelCatalog {
                 .and_then(Value::as_u64);
             if let (Some(id), Some(max_input)) = (id, max_input) {
                 self.limits.insert(id.to_ascii_lowercase(), max_input);
+            }
+            let levels = model
+                .pointer("/runtime/effort_levels")
+                .and_then(Value::as_array);
+            if let (Some(id), Some(levels)) = (id, levels) {
+                let levels = levels.iter().filter_map(Value::as_str);
+                self.effort_levels.insert(
+                    id.to_ascii_lowercase(),
+                    levels.map(str::to_string).collect(),
+                );
             }
         }
 
@@ -328,6 +350,28 @@ mod tests {
             catalog.context_limit_tokens(Some("next"), false),
             Some(750_000)
         );
+    }
+
+    #[test]
+    fn effort_levels_come_from_the_catalog_also_through_aliases() {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path(),
+            "cache/model-catalog/prod-cc.json",
+            include_str!("testdata/model_catalog.json"),
+        );
+
+        let models = ModelCatalog::load(tmp.path()).list_models();
+
+        let levels = |id: &str| {
+            let model = models.iter().find(|m| m.id == id).unwrap();
+            model.effort_levels.join(",")
+        };
+        assert_eq!(levels("claude-next-9"), "low,high,max");
+        assert_eq!(levels("next"), "low,high,max");
+        assert_eq!(levels("opus"), "low,high,max");
+        assert_eq!(levels("claude-small-1"), "");
+        assert_eq!(levels("sonnet"), "", "no built-in guess");
     }
 
     #[test]

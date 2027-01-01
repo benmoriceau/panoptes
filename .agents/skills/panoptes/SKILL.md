@@ -85,7 +85,7 @@ Messages reach only sessions discovered by their own provider (whose manifest se
 
 ```bash
 # Provider agent_id from `list --json` (`.providers[]` with `supports_start_session: true`)
-"$BIN" start <agent_id> --cwd /path/to/repo
+"$BIN" start <agent_id> --cwd /path/to/repo [--model <model> [--effort <level>]]
 "$BIN" start <agent_id> --cwd /path/to/repo --prompt "Audit the API routes" --json
 ```
 
@@ -95,9 +95,11 @@ Messages reach only sessions discovered by their own provider (whose manifest se
 
 ```bash
 # Closed session (status "close") of a provider with `supports_resume_session: true`
-"$BIN" resume <session-id-or-prefix> [--model <model>]
+"$BIN" resume <session-id-or-prefix> [--model <model> [--effort <level>]]
 "$BIN" resume <session-id-or-prefix> --json
 ```
+
+Without `--model`, `resume` and `restart` keep the model the session last ran on, and a Claude Code session of a factory gets the effort its factory sets for that model, or else the one it was launched with. With `--model`, that effort no longer applies, now or later: give `--effort` too, or the agent's default is used. The sub-agent block and documents its factory sets are kept either way (also by `model --set --restart`). A session whose Unit was removed gets the block but no documents. One that a newer session of its Unit, or a new Manager, has replaced keeps both. One that is no longer part of the factory (moved to another group, or its group was deleted) gets neither; moving it back restores both for a Unit's session, but not for a Manager's.
 
 The provider reopens the session with its agent CLI's own resume command in a new terminal tab/pane/window (built in: Claude Code sessions, via `claude --resume=<id>` in the directory the session started in; Antigravity CLI conversations, via `agy --conversation=<id>` in the conversation's workspace). `resume` exits with status `1` and prints `Error: ...` on stderr (nothing on stdout) when the session is unknown, ambiguous or still running (`Error: session is still running`; use it directly instead), its provider cannot resume sessions, the session cannot be resumed (e.g. an Antigravity IDE conversation, a Claude Code session whose transcript was deleted, or a workspace that no longer exists), or the launch fails.
 
@@ -105,18 +107,20 @@ The provider reopens the session with its agent CLI's own resume command in a ne
 
 ```bash
 # Restart a single session (stops live process via SIGTERM, then resumes with optional --model)
-"$BIN" restart <session-id-or-prefix> [--model <model>] [--json]
+"$BIN" restart <session-id-or-prefix> [--model <model> [--effort <level>]] [--json]
 
 # Restart all open sessions (optionally filtered by --agent or --group)
-"$BIN" restart --all [--agent <agent_id>] [--group <group>] [--model <model>] [--json]
+"$BIN" restart --all [--agent <agent_id>] [--group <group>] [--model <model> [--effort <level>]] [--json]
 
-# List available models for a provider
+# List available models for a provider (tab-separated: id, name, effort levels)
 "$BIN" model --list <agent_id> [--json]
 
 # Switch model live (/model <model> in terminal) or via restart (--restart)
-"$BIN" model <session-id-or-prefix> --set <model> [--restart] [--json]
-"$BIN" model --all --set <model> [--agent <agent_id>] [--group <group>] [--restart] [--json]
+"$BIN" model <session-id-or-prefix> --set <model> [--effort <level>] [--restart] [--json]
+"$BIN" model --all --set <model> [--effort <level>] [--agent <agent_id>] [--group <group>] [--restart] [--json]
 ```
+
+With `--all`, a model is refused (exit status `1`, nothing is changed) if the matching sessions belong to several agents: add `--agent`. `--effort` requires a model (`--model` or `--set`) and takes one of the levels that `model --list` shows for it; they differ per model and provider. Claude Code sessions cannot change effort live: `model --set <model> --effort <level>` fails there unless `--restart` is given. For Antigravity, a level that the model lacks, or one that contradicts a full slug such as `gemini-4-neon-high`, is refused before anything is stopped or started. Only for a model that `agy models` does not list, or if that list cannot be read, can `agy` still fail in the terminal after `panoptes` has reported success.
 
 Everything that can refuse a restart is checked before the live process is stopped, so a session that is waiting for input or cannot be reopened (e.g. it has no conversation on disk yet, its workspace no longer exists, it is a subagent or Antigravity IDE conversation, another process also runs it, or there is no supported terminal to launch in) is refused and left running. So is a session whose process cannot be shown to be its own (`ps` or `lsof` fails, or the PID now belongs to another program): no unidentified process is ever stopped.
 
@@ -154,8 +158,8 @@ Everything that can refuse a restart is checked before the live process is stopp
 
 ```bash
 # Create, inspect, and update saved factory blueprints (stored in factories.json)
-"$BIN" factory create "<name>" [--cwd <dir>] [--json]
-"$BIN" factory add-unit "<factory>" --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--json]
+"$BIN" factory create "<name>" [--cwd <dir>] [--agent <id>] [--model <model> [--effort <level>]] [--json]
+"$BIN" factory add-unit "<factory>" --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--agent <id>] [--model <model> [--effort <level>]] [--json]
 "$BIN" factory remove-unit "<factory>" "<unit title>" [--json]
 "$BIN" factory list [--json]
 "$BIN" factory show "<name>" [--json]
@@ -167,7 +171,8 @@ Everything that can refuse a restart is checked before the live process is stopp
 # Send work to a running factory's Factory Manager (dispatches to Units or refuses if no Unit matches)
 "$BIN" factory ask "<name>" "<request>" [--json]
 ```
-```
+
+The Manager and Units run on the blueprint's agent (default `claude-code`), model and effort. `add-unit --agent` or `--model` gives one Unit its own choice, which takes nothing from the blueprint. `add-unit` and `remove-unit` also update a running factory, whose open sessions carry on as they are. A Unit that is removed and added again under the same title is a new one: the next `start` launches a second session for it, even if the old one is still open. Only the dashboard can edit a Unit and keep its session. `start` launches nothing if a needed agent is unavailable or cannot receive messages, or if the factory cannot be saved (exit status `1`), and otherwise only what is not running yet. It waits up to 30 s for the new sessions, gives each one's `result.session_id` with `--json`, and warns on stderr about any it did not find (the exit status is still `0`): check that terminal (it may be asking a question) before starting again, which would launch it twice. Before `start`, check that the `panoptes` on the sessions' `PATH` has `send --from` and `summary`, which they use to report (`panoptes send --help` must list `--from`; the 0.1.0 release has neither, and a newer build can show the same version). For Antigravity, ask the user to trust the folder first, by running `agy` in it once: sessions that wait at the trust question for longer than the 30 s never join the factory. If an Antigravity factory stays silent after the start, `agy` is probably asking in a Unit's window whether it may run `panoptes send`; only the user can answer that, or allow the command permanently. If the user has the dashboard open, ask them to close it before you run `start` or change a blueprint, or to restart it right after: it does not see the change, and its next save undoes it. Documents that do not exist are skipped without a warning. `create`, `add-unit` and `start` print `warning: …` on stderr when an agent cannot block sub-agents itself (Antigravity); `show` marks it `disabled (prompt rule only)`. For a plugin's agent, `create`, `add-unit` and `show` only say that this is checked at start.
 
 `title set` validates the 5-word functional title limit, calls `agent.set_title` when the provider declares `supports_set_title`, and persists the title atomically under `<config_dir>/panoptes/titles.json` so `list` and the dashboard update live across all coding agents.
 

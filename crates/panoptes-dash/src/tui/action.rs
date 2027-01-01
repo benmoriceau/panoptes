@@ -14,6 +14,7 @@ use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use crossterm::event::{Event, KeyEvent, KeyEventKind};
+use panoptes_dash_core::adapter::ReopenOptions;
 use panoptes_dash_protocol::{
     DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
     SessionEndpoint, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
@@ -101,6 +102,10 @@ pub enum Action {
         /// Whether to start the factory right after saving.
         start_after: bool,
     },
+    /// Open the agent, model and effort dialog for the factory editor shown.
+    OpenFactoryModelPicker,
+    /// Load the models of the agent just chosen in that dialog.
+    LoadFactoryModels,
     /// Start the named factory blueprint.
     StartFactory(String),
     /// Delete the named factory blueprint.
@@ -154,6 +159,8 @@ pub enum Effect {
         target: SessionEndpoint,
         /// Short label for notices.
         label: String,
+        /// What to resume it with.
+        reopen: ReopenOptions,
         /// Optional open Control Plane session to co-locate the new shell with.
         co_locate_with: Option<SessionEndpoint>,
     },
@@ -164,8 +171,10 @@ pub enum Effect {
         target: SessionEndpoint,
         /// Short label for notices.
         label: String,
-        /// Optional model to pass when reopening.
-        model: Option<String>,
+        /// Optional model and effort to pass when reopening.
+        reopen: ReopenOptions,
+        /// Whether the user picked a model or effort for it.
+        picked: bool,
         /// Optional open Control Plane session to co-locate the reopened shell with.
         co_locate_with: Option<SessionEndpoint>,
     },
@@ -182,6 +191,8 @@ pub enum Effect {
         label: String,
         /// Model id or alias.
         model: String,
+        /// Effort level for it, if chosen.
+        effort: Option<String>,
     },
     /// Launch a new coding-agent session through a provider; answers [`AppEvent::SessionStarted`].
     StartSession {
@@ -271,8 +282,12 @@ pub enum AppEvent {
     },
     /// [`Effect::RestartSession`] finished.
     SessionRestarted {
+        /// The session.
+        target: SessionEndpoint,
         /// Short label of the session.
         label: String,
+        /// Whether the user picked a model or effort for it.
+        picked: bool,
         /// The restart outcome, or the error.
         result: Result<RestartSessionResult, String>,
     },
@@ -285,6 +300,8 @@ pub enum AppEvent {
     },
     /// [`Effect::SetModel`] finished.
     ModelSet {
+        /// The session.
+        target: SessionEndpoint,
         /// Short label of the session.
         label: String,
         /// Selected model id.
@@ -300,6 +317,8 @@ pub enum AppEvent {
         agent_id: String,
         /// Human-readable provider name.
         display_name: String,
+        /// Where it was launched, with symbolic links followed.
+        folder: Option<String>,
         /// The launch outcome, or the error.
         result: Result<StartSessionResult, String>,
     },

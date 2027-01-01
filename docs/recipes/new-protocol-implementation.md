@@ -85,7 +85,8 @@ Regardless of track, verify every wire mapping against [`../PROTOCOL.md`](../PRO
 - **`ProviderManifest`**:
   - `protocol_version`: `PROTOCOL_VERSION.to_string()` (`"0.1.0"`).
   - `agent_id`: stable lowercase slug; **every** `SessionSnapshot` and `SessionConversation` you emit must carry this exact `agent_id` (foreign `agent_id`s in poll results are dropped and reported in `DashboardState::errors`; in push notifications they are dropped and logged).
-  - `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session`: set accurately. Setting `supports_start_session: true` adds the provider to the TUI's `+` "New Session" picker and `panoptes start`. Setting `supports_resume_session: true` makes `s` on its closed tiles (and `panoptes resume`) reopen the session through the provider.
+  - `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session`: set accurately. Setting `supports_start_session: true` adds the provider to the TUI's `+` "New Session" picker and `panoptes start`. With `supports_send_message: true` as well, factories can run on it. Setting `supports_resume_session: true` makes `s` on its closed tiles (and `panoptes resume`) reopen the session through the provider.
+  - `supports_subagent_block`: set it only if the agent itself enforces `allow_subagents: false`. Without it, users are warned that sub-agents are off only by a rule in the prompt.
 - **`SessionSnapshot`**:
   - Always set all required fields: `session_id`, `agent_id`, `agent_display_name`, `title`, `status`, `updated_at_ms`.
   - Always set `group_id: None` (the engine assigns cluster IDs during `clustering::build_clusters`).
@@ -239,6 +240,10 @@ impl AgentAdapter for MyAgentAdapter {
             supports_send_message: false,
             supports_start_session: false,
             supports_resume_session: false,
+            supports_restart_session: false,
+            supports_model_selection: false,
+            supports_set_title: false,
+            supports_subagent_block: false,
         }
     }
 
@@ -297,6 +302,11 @@ The engine's `start::launch()` already rejects control characters in `cwd` and s
 1. **Run on Tokio's blocking pool**: keep directory checks and terminal launching inside `tokio::task::spawn_blocking`.
 2. **Validate the working directory**: use `panoptes_dash_core::provider_support::resolve_launch_cwd(params.cwd.as_deref(), dirs::home_dir().as_deref(), None)` to expand `~`, fall back to the current directory when omitted, and verify the path is an existing directory (`StartSessionError::InvalidCwd`).
 3. **Avoid flag and shell injection**: build a `LaunchCommand { program, args, cwd }` and pass it to an injectable `provider_support::Launch` callback (`system_launch()` in production, recording fake in tests). Guard positional prompts that begin with `-` using `--` (or pass via a dedicated option such as `--prompt-interactive <prompt>`).
+4. **Honour the other parameters**, which the engine has checked for form only:
+   - `model` and `effort`: pass both, and refuse with `StartSessionError::InvalidEffort` a level you know the agent would reject, such as one the model does not list. At a restart, check this before stopping the process.
+   - `title`: make the session report it as its `title` or `peer_name`, and the launch folder as its `cwd`. Factories find the sessions they launch by both, and use `started_at_ms` to tell apart several that fit.
+   - `allow_subagents: Some(false)`: block sub-agents if the agent can. If it cannot, leave `supports_subagent_block: false` and add a rule to the prompt.
+   - `context_files`: give access to their folders, with `provider_support::add_dir_args` if the CLI takes `--add-dir`.
 
 ### 4A.6 Implementing `resume_session` Safely *(only if `supports_resume_session: true`)*
 
@@ -305,8 +315,11 @@ The engine's `resume::resume()` only calls your adapter for a session that your 
 1. **Run on Tokio's blocking pool**, as for `start_session`.
 2. **Re-verify on disk**: the session may have been reopened (refuse with `ResumeSessionError::StillOpen`) or deleted (`ResumeSessionError::NotResumable`) since the last poll. Refuse kinds of session the agent's CLI cannot resume (for example, conversations owned by an IDE) with `NotResumable` and a reason the user can act on. Reject ids that are not plain identifiers, or that start with `-`, with `NotFound`.
 3. **Launch the agent's own resume command** (`<cli> --resume <id>` or equivalent) as a `LaunchCommand` through the injectable `provider_support::Launch` callback, attaching the id to its flag (`--resume=<id>`) where the CLI allows it. Run it in the session's own workspace (`resolve_launch_cwd`), and refuse rather than fall back to another directory if that workspace no longer exists. Launch failures convert into `ResumeSessionError` with `?`.
+4. **Apply the `ReopenOptions`**: the model and effort (an effort may come without a model), and the sub-agent block and documents of the session's factory. Pass again whatever the agent's CLI does not restore by itself, the model included.
 
 If you also set `supports_restart_session: true`, check everything that can refuse the restart **before** stopping the live process: the re-verification above (only the process you are about to stop may still run the session), the workspace, and the injectable `provider_support::CheckLaunch` callback (`system_check_launch()` in production). A refused session must be left running. Right before sending the signal, verify again that the PID still belongs to the session's own process, and treat evidence you cannot get (`ps` missing, failing or timing out) as a refusal: the checks above take time, and a reused PID can be any program. After the process has exited, run the full resume-time re-verification again before launching.
+
+If you also set `supports_model_selection: true`, return from `list_models` the `effort_levels` of each model, lowest to highest, in the agent's own words, and leave them empty rather than guess. If `set_model` cannot change the effort of a live session in one command, fail with `SetModelError::EffortNeedsRestart` without typing anything.
 
 ### 4A.7 Required Test Matrix for Track A
 
@@ -317,8 +330,8 @@ All tests must run against `tempfile::TempDir`, `FixedClock`, `FakeRunner`, and 
 - **Transcripts & history**: incremental appends, file truncation/reset, `recent_hours = 0` vs `recent_hours > 0`, `ConversationMessage` role/label mapping.
 - **Usage & peer links** *(if supported)*: token deduplication, cost calculation, link direction/counts.
 - **Message sending refusal paths** *(if `supports_send_message: true`)*: closed session, prompt-blocked (`WaitingForInput`) session, dead PID, reused PID, mismatched `agent_id`/`session_id`, delivery error.
-- **Session launch paths** *(if `supports_start_session: true`)*: default `cwd`, explicit `cwd` + `prompt`, leading-dash prompt guard, nonexistent/file `cwd` refusal (`StartSessionError::InvalidCwd`), and launch error propagation.
-- **Session resume paths** *(if `supports_resume_session: true`)*: the exact resume `LaunchCommand` and `cwd`, a session reopened since the last poll (`StillOpen`), a session deleted from disk or of a non-resumable kind (`NotResumable`), a deleted workspace, unsafe ids, and that nothing is launched on any refusal.
+- **Session launch paths** *(if `supports_start_session: true`)*: default `cwd`, explicit `cwd` + `prompt`, leading-dash prompt guard, nonexistent/file `cwd` refusal (`StartSessionError::InvalidCwd`), the exact arguments for `model`, `effort`, `title`, `allow_subagents` and `context_files`, and launch error propagation.
+- **Session resume paths** *(if `supports_resume_session: true`)*: the exact resume `LaunchCommand` and `cwd`, with and without `ReopenOptions`, a session reopened since the last poll (`StillOpen`), a session deleted from disk or of a non-resumable kind (`NotResumable`), a deleted workspace, unsafe ids, and that nothing is launched on any refusal.
 - **Session restart paths** *(if `supports_restart_session: true`)*: the process is stopped exactly once on the happy path, is never stopped on any refusal known in advance or when nothing proves the PID is still the session's (`ps` fails, another program, a PID reused while the checks ran), and nothing is launched when the session was reopened while it was stopping.
 - **Engine & CLI integration**:
   - Test `DashboardEngine::tick_once()` with the adapter registered in `AdapterRegistry`.
@@ -331,7 +344,7 @@ All tests must run against `tempfile::TempDir`, `FixedClock`, `FakeRunner`, and 
 ### 4B.1 Option 1: Rust Plugin (`panoptes_dash_protocol::sdk`)
 
 1. Add `panoptes-dash-protocol` to your plugin crate's dependencies.
-2. Implement `panoptes_dash_protocol::sdk::PluginHandler` (`manifest` and `list_sessions` are required; `list_links`, `get_conversation`, `send_message`, `start_session`, `resume_session`, and `on_shutdown` default to "not available" / empty).
+2. Implement `panoptes_dash_protocol::sdk::PluginHandler` (`manifest` and `list_sessions` are required; `list_links`, `get_conversation`, `send_message`, `start_session`, `resume_session`, `restart_session`, `list_models`, `set_model`, `set_title`, and `on_shutdown` default to "not available" / empty).
 3. Run `panoptes_dash_protocol::sdk::run_stdio_plugin(handler)` from `main()`.
 4. Never print to `stdout` directly (`stdout` is the JSON-RPC stream; log to `stderr` or a file). To push notifications asynchronously from background threads, obtain a `NotificationEmitter` via `panoptes_dash_protocol::sdk::stdout_emitter()`.
 
@@ -357,6 +370,10 @@ impl PluginHandler for MyPlugin {
             supports_send_message: false,
             supports_start_session: false,
             supports_resume_session: false,
+            supports_restart_session: false,
+            supports_model_selection: false,
+            supports_set_title: false,
+            supports_subagent_block: false,
         }
     }
 
@@ -371,6 +388,7 @@ impl PluginHandler for MyPlugin {
             title: "Example task".into(),
             status: SessionStatus::Working,
             status_detail: None,
+            pending_question: None,
             cwd: Some("/path/to/repo".into()),
             pid: None,
             started_at_ms: None,

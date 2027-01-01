@@ -638,6 +638,7 @@ mod tests {
                 supports_restart_session: true,
                 supports_model_selection: true,
                 supports_set_title: true,
+                supports_subagent_block: false,
             }
         }
 
@@ -720,6 +721,7 @@ mod tests {
             Ok(vec![ModelOption {
                 id: "model-a".into(),
                 display_name: Some("Model A".into()),
+                effort_levels: Vec::new(),
             }])
         }
 
@@ -761,6 +763,7 @@ mod tests {
                 supports_restart_session: false,
                 supports_model_selection: false,
                 supports_set_title: false,
+                supports_subagent_block: false,
             }
         }
 
@@ -872,6 +875,9 @@ mod tests {
         let params = ResumeSessionParams {
             session_id: "abc".into(),
             model: None,
+            effort: None,
+            allow_subagents: None,
+            context_files: Vec::new(),
         };
         let err = DefaultHandler.resume_session(params).unwrap_err();
         assert_eq!(err.code(), error_codes::METHOD_NOT_FOUND);
@@ -883,6 +889,9 @@ mod tests {
             .restart_session(RestartSessionParams {
                 session_id: "abc".into(),
                 model: None,
+                effort: None,
+                allow_subagents: None,
+                context_files: Vec::new(),
             })
             .unwrap_err();
         assert_eq!(restart_err.code(), error_codes::METHOD_NOT_FOUND);
@@ -891,6 +900,7 @@ mod tests {
             .set_model(SetModelParams {
                 session_id: "abc".into(),
                 model: "m1".into(),
+                effort: None,
             })
             .unwrap_err();
         assert_eq!(model_err.code(), error_codes::METHOD_NOT_FOUND);

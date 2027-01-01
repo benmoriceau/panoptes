@@ -74,6 +74,9 @@ pub enum StartSessionError {
     /// The requested model identifier is invalid.
     #[error("invalid model: {0}")]
     InvalidModel(String),
+    /// The requested effort level is invalid, or not one the model accepts.
+    #[error("invalid effort: {0}")]
+    InvalidEffort(String),
     /// The requested session title is invalid.
     #[error("invalid title: {0}")]
     InvalidTitle(String),
@@ -114,6 +117,9 @@ pub enum ResumeSessionError {
     /// The requested model identifier is invalid.
     #[error("invalid model: {0}")]
     InvalidModel(String),
+    /// The requested effort level is invalid, or not one the model accepts.
+    #[error("invalid effort: {0}")]
+    InvalidEffort(String),
     /// Reopening the session was attempted and failed.
     #[error("resume failed: {0}")]
     Launch(String),
@@ -144,6 +150,9 @@ pub enum RestartSessionError {
     /// The requested model identifier is invalid.
     #[error("invalid model: {0}")]
     InvalidModel(String),
+    /// The requested effort level is invalid, or not one the model accepts.
+    #[error("invalid effort: {0}")]
+    InvalidEffort(String),
     /// Stopping the running process failed or timed out.
     #[error("failed to stop running session: {0}")]
     StopFailed(String),
@@ -162,6 +171,7 @@ impl From<ResumeSessionError> for RestartSessionError {
             ResumeSessionError::Unsupported { agent_id } => Self::Unsupported { agent_id },
             ResumeSessionError::NotResumable(reason) => Self::NotRestartable(reason),
             ResumeSessionError::InvalidModel(reason) => Self::InvalidModel(reason),
+            ResumeSessionError::InvalidEffort(reason) => Self::InvalidEffort(reason),
             ResumeSessionError::Launch(reason) => Self::Launch(reason),
         }
     }
@@ -174,6 +184,7 @@ impl From<StartSessionError> for RestartSessionError {
                 Self::NotRestartable(format!("invalid working directory: {reason}"))
             }
             StartSessionError::InvalidModel(reason) => Self::InvalidModel(reason),
+            StartSessionError::InvalidEffort(reason) => Self::InvalidEffort(reason),
             StartSessionError::Launch(reason) => Self::Launch(reason),
             other => Self::Launch(other.to_string()),
         }
@@ -199,6 +210,12 @@ pub enum SetModelError {
     /// The requested model identifier is invalid.
     #[error("invalid model: {0}")]
     InvalidModel(String),
+    /// The requested effort level is invalid, or not one the model accepts.
+    #[error("invalid effort: {0}")]
+    InvalidEffort(String),
+    /// The provider cannot change the effort of a live session, only at a restart.
+    #[error("the effort level can only be changed by restarting the session")]
+    EffortNeedsRestart,
     /// The session's provider cannot change models on live sessions.
     #[error("provider '{agent_id}' does not support selecting models")]
     Unsupported {

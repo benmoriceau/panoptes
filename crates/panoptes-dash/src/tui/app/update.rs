@@ -2,7 +2,8 @@
 
 use super::App;
 use crate::control_plane::{control_plane_prompt, worker_registration_prompt};
-use crate::factories::{DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryInstance};
+use crate::factories::{DefaultFactoryBackend, FactoryBackend, FactoryBlueprint};
+use crate::pending::PendingAttachment;
 use crate::tui::action::{Action, Effect};
 use crate::tui::layout::navigation::{SpatialDir, move_spatial};
 use crate::tui::layout::scene::{build_scene, grid_columns};
@@ -11,13 +12,14 @@ use crate::tui::state::{
     ActiveTab, AssignTabGroupState, AssignTarget, BulkScope, ComposerState, ConfirmDeleteState,
     ConfirmDeleteTabGroupState, DetailState, FactoryModalState, FactoryModalView, Modal,
     ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, NewSessionState, NewTabGroupState,
-    PendingAttachment, RestartSessionState, SelectModelState, StatusFilter, endpoint_of,
-    find_session, neighbour_tab, numbered_tab, resumes_on_switch,
+    RestartSessionState, SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab,
+    numbered_tab, resumes_on_switch,
 };
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::error::SendError;
-use panoptes_dash_core::provider_support::process::validate_model_name;
 use panoptes_dash_core::terminal::{ensure_sendable, sanitize_message};
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus, StartSessionParams};
+use std::convert::identity;
 use std::time::Duration;
 
 /// Grid width assumed for spatial navigation before the first frame is laid out.
@@ -109,6 +111,8 @@ impl App {
             Action::SaveFactoryBlueprint { start_after } => {
                 return self.save_factory_blueprint(start_after);
             }
+            Action::OpenFactoryModelPicker => return self.open_factory_model_picker(),
+            Action::LoadFactoryModels => return self.load_factory_models(),
             Action::StartFactory(name) => return self.start_factory(&name),
             Action::DeleteFactoryBlueprint(name) => return self.delete_factory_blueprint(&name),
             Action::BlurFactoryInput => self.factory_input.focused = false,
@@ -200,12 +204,7 @@ impl App {
             && let Some(bp) = self.factories.blueprint(factory_name).cloned().or_else(|| {
                 self.factories
                     .instance(factory_name)
-                    .map(|inst| FactoryBlueprint {
-                        name: inst.group.clone(),
-                        cwd: inst.cwd.clone(),
-                        agent_id: inst.agent_id.clone(),
-                        units: inst.units.clone(),
-                    })
+                    .map(FactoryBlueprint::from_instance)
             })
         {
             self.modal = Modal::Factory(FactoryModalState::add_unit_to(&bp));
@@ -298,6 +297,8 @@ impl App {
             agent_id: agent_id.clone(),
             group: target_group,
             cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
+            resolved_cwd: None,
+            factory_model: ModelChoice::default(),
             known,
             created_ms: self.now_ms,
             is_control_plane: false,
@@ -413,9 +414,13 @@ impl App {
             let target = endpoint_of(&session);
             let co_locate_with = self.co_location_target_for_session(&target);
             self.inform(format!("Resuming {label}…"), NOTICE_MS);
+            let reopen =
+                self.factories
+                    .reopen_options(&self.tab_groups, &target, &ModelChoice::default());
             return vec![Effect::ResumeSession {
                 target,
                 label,
+                reopen,
                 co_locate_with,
             }];
         }
@@ -537,6 +542,8 @@ impl App {
                 agent_id: agent_id.clone(),
                 group: Some(created.clone()),
                 cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
+                resolved_cwd: None,
+                factory_model: ModelChoice::default(),
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: true,
@@ -793,6 +800,8 @@ impl App {
             .count()
             .max(1);
         let agent_id = session.agent_id.clone();
+        let (of_agent, _) =
+            self.targets_in_tab(Some(&agent_id), |s| self.restart_capable(&s.agent_id));
         let target = AssignTarget {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
@@ -802,6 +811,7 @@ impl App {
             target,
             self.active_tab_label(),
             eligible_count,
+            of_agent.len().max(1),
         ));
         vec![Effect::LoadModels { agent_id }]
     }
@@ -812,20 +822,18 @@ impl App {
         let Modal::RestartSession(dialog) = &mut self.modal else {
             return Vec::new();
         };
-        let model = match dialog.chosen_model() {
-            Some(raw) => match validate_model_name(&raw) {
-                Ok(clean) => Some(clean),
-                Err(err) => {
-                    dialog.error = Some(err);
-                    return Vec::new();
-                }
-            },
-            None => None,
+        let choice = match dialog.picker.choice().validated(identity, identity) {
+            Ok(choice) => choice,
+            Err(err) => {
+                dialog.error = Some(err);
+                return Vec::new();
+            }
         };
         let scope = dialog.scope;
         let target = dialog.target.clone();
         self.modal = Modal::None;
 
+        let mut left_out = 0;
         let targets: Vec<(SessionEndpoint, String)> = match scope {
             BulkScope::Selected => vec![(
                 SessionEndpoint {
@@ -834,15 +842,12 @@ impl App {
                 },
                 target.peer_label,
             )],
-            BulkScope::AllInTab => self
-                .visible_sessions()
-                .into_iter()
-                .filter(|s| self.restart_capable(&s.agent_id))
-                .map(|s| {
-                    let label = short_peer_label(&s);
-                    (endpoint_of(&s), label)
-                })
-                .collect(),
+            BulkScope::AllInTab => {
+                let agent = (choice != ModelChoice::default()).then_some(&*target.agent_id);
+                let found = self.targets_in_tab(agent, |s| self.restart_capable(&s.agent_id));
+                left_out = found.1;
+                found.0
+            }
         };
         if targets.is_empty() {
             self.warn("No eligible sessions to restart", NOTICE_MS);
@@ -853,19 +858,42 @@ impl App {
         } else {
             format!("Restarting {} sessions…", targets.len())
         };
-        self.inform(msg, NOTICE_LONG_MS);
+        self.inform(with_left_out(msg, left_out), NOTICE_LONG_MS);
         targets
             .into_iter()
             .map(|(target, label)| {
                 let co_locate_with = self.co_location_target_for_session(&target);
+                let reopen = self
+                    .factories
+                    .reopen_options(&self.tab_groups, &target, &choice);
                 Effect::RestartSession {
                     target,
                     label,
-                    model: model.clone(),
+                    reopen,
+                    picked: choice != ModelChoice::default(),
                     co_locate_with,
                 }
             })
             .collect()
+    }
+
+    /// The sessions of the active tab that pass `eligible`, and how many of them were left out
+    /// for not belonging to `agent`: a model is only known to the agent it was picked for.
+    fn targets_in_tab(
+        &self,
+        agent: Option<&str>,
+        eligible: impl Fn(&SessionSnapshot) -> bool,
+    ) -> (Vec<(SessionEndpoint, String)>, usize) {
+        let mut sessions = self.visible_sessions();
+        sessions.retain(eligible);
+        let all = sessions.len();
+        sessions.retain(|s| agent.is_none_or(|agent| s.agent_id == agent));
+        let left_out = all - sessions.len();
+        let targets = sessions
+            .iter()
+            .map(|s| (endpoint_of(s), short_peer_label(s)))
+            .collect();
+        (targets, left_out)
     }
 
     /// Opens the "select model" dialog and loads the provider's model catalog.
@@ -894,7 +922,7 @@ impl App {
         let eligible_count = self
             .visible_sessions()
             .into_iter()
-            .filter(|s| self.model_capable(&s.agent_id) || self.restart_capable(&s.agent_id))
+            .filter(|s| s.agent_id == session.agent_id)
             .count()
             .max(1);
         let agent_id = session.agent_id.clone();
@@ -910,6 +938,7 @@ impl App {
             self.active_tab_label(),
             eligible_count,
             default_mode,
+            can_restart,
         ));
         vec![Effect::LoadModels { agent_id }]
     }
@@ -920,22 +949,23 @@ impl App {
         let Modal::SelectModel(dialog) = &mut self.modal else {
             return Vec::new();
         };
-        let Some(raw_model) = dialog.chosen_model() else {
-            dialog.error = Some("Pick a model or type a model id".into());
-            return Vec::new();
-        };
-        let model = match validate_model_name(&raw_model) {
-            Ok(clean) => clean,
+        let choice = match dialog.picker.choice().validated(identity, identity) {
+            Ok(choice) => choice,
             Err(err) => {
                 dialog.error = Some(err);
                 return Vec::new();
             }
+        };
+        let Some(model) = choice.model.clone() else {
+            dialog.error = Some("Pick a model or type a model id".into());
+            return Vec::new();
         };
         let scope = dialog.scope;
         let mode = dialog.mode;
         let target = dialog.target.clone();
         self.modal = Modal::None;
 
+        let mut left_out = 0;
         let targets: Vec<(SessionEndpoint, String)> = match scope {
             BulkScope::Selected => vec![(
                 SessionEndpoint {
@@ -944,18 +974,14 @@ impl App {
                 },
                 target.peer_label,
             )],
-            BulkScope::AllInTab => self
-                .visible_sessions()
-                .into_iter()
-                .filter(|s| match mode {
+            BulkScope::AllInTab => {
+                let found = self.targets_in_tab(Some(&target.agent_id), |s| match mode {
                     ModelApplyMode::Live => s.status.is_open() && self.model_capable(&s.agent_id),
                     ModelApplyMode::Restart => self.restart_capable(&s.agent_id),
-                })
-                .map(|s| {
-                    let label = short_peer_label(&s);
-                    (endpoint_of(&s), label)
-                })
-                .collect(),
+                });
+                left_out = found.1;
+                found.0
+            }
         };
         if targets.is_empty() {
             self.warn("No eligible sessions for model switch", NOTICE_MS);
@@ -965,12 +991,16 @@ impl App {
             ModelApplyMode::Live => "Switching model to",
             ModelApplyMode::Restart => "Restarting with model",
         };
-        let msg = if targets.len() == 1 {
-            format!("{action_verb} {model} on {}…", targets[0].1)
-        } else {
-            format!("{action_verb} {model} on {} sessions…", targets.len())
+        let model_label = match &choice.effort {
+            Some(effort) => format!("{model} ({effort})"),
+            None => model.clone(),
         };
-        self.inform(msg, NOTICE_LONG_MS);
+        let msg = if targets.len() == 1 {
+            format!("{action_verb} {model_label} on {}…", targets[0].1)
+        } else {
+            format!("{action_verb} {model_label} on {} sessions…", targets.len())
+        };
+        self.inform(with_left_out(msg, left_out), NOTICE_LONG_MS);
         targets
             .into_iter()
             .map(|(target, label)| match mode {
@@ -978,13 +1008,18 @@ impl App {
                     target,
                     label,
                     model: model.clone(),
+                    effort: choice.effort.clone(),
                 },
                 ModelApplyMode::Restart => {
                     let co_locate_with = self.co_location_target_for_session(&target);
+                    let reopen = self
+                        .factories
+                        .reopen_options(&self.tab_groups, &target, &choice);
                     Effect::RestartSession {
                         target,
                         label,
-                        model: Some(model.clone()),
+                        reopen,
+                        picked: true,
                         co_locate_with,
                     }
                 }
@@ -1008,13 +1043,17 @@ impl App {
 
     /// Saves the blueprint currently open in [`Modal::Factory`] and optionally starts it.
     fn save_factory_blueprint(&mut self, start_after: bool) -> Vec<Effect> {
-        let (candidate, original_name) = match &self.modal {
+        let (candidate, original_name, edits) = match &self.modal {
             Modal::Factory(factory_modal) => match &factory_modal.view {
                 FactoryModalView::BlueprintEditor(bp)
-                | FactoryModalView::UnitEditor { blueprint: bp, .. } => {
-                    (bp.to_blueprint(), bp.original_name.clone())
+                | FactoryModalView::UnitEditor { blueprint: bp, .. } => (
+                    bp.to_blueprint(),
+                    bp.original_name.clone(),
+                    bp.edits.clone(),
+                ),
+                FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => {
+                    return Vec::new();
                 }
-                FactoryModalView::List { .. } => return Vec::new(),
             },
             _ => return Vec::new(),
         };
@@ -1031,7 +1070,7 @@ impl App {
                         FactoryModalView::UnitEditor { unit, .. } => {
                             unit.error = Some(err.to_string());
                         }
-                        FactoryModalView::List { .. } => {}
+                        FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => {}
                     }
                 }
                 return Vec::new();
@@ -1041,11 +1080,19 @@ impl App {
         // Keep any existing instance's unit list synced when saving updates to an active factory.
         let mut effects = Vec::new();
         if let Some(mut instance) = self.factories.instance(&saved.name).cloned() {
-            instance.units = saved.units.clone();
-            instance.cwd = saved.cwd.clone();
+            instance.adopt(&saved, &edits);
             self.factories.upsert_instance(instance);
         }
         effects.push(self.save_factories());
+
+        // The editor stays open if the start is refused, and may save again.
+        if let Modal::Factory(factory_modal) = &mut self.modal
+            && let FactoryModalView::BlueprintEditor(bp)
+            | FactoryModalView::UnitEditor { blueprint: bp, .. } = &mut factory_modal.view
+        {
+            bp.original_name = Some(saved.name.clone());
+            bp.edits.clear();
+        }
 
         if start_after {
             let mut start_effects = self.start_factory(&saved.name);
@@ -1130,26 +1177,12 @@ impl App {
         }
 
         // Ensure the required provider(s) are registered and capable of starting sessions.
-        let mut needed_agents = vec![blueprint.agent_id.clone()];
-        for unit in &blueprint.units {
-            let agent = unit.effective_agent_id(&blueprint.agent_id).to_string();
-            if !needed_agents.contains(&agent) {
-                needed_agents.push(agent);
-            }
-        }
-        for agent_id in &needed_agents {
-            let capable = self
-                .state
-                .providers
-                .iter()
-                .any(|p| p.agent_id == *agent_id && p.supports_start_session);
-            if !capable {
-                self.warn(
-                    format!("Provider '{agent_id}' is not available or cannot start sessions"),
-                    NOTICE_LONG_MS,
-                );
-                return Vec::new();
-            }
+        if let Some(agent_id) = blueprint.missing_agent(&self.state.providers) {
+            self.warn(
+                format!("Provider '{agent_id}' is not available, or cannot start sessions and receive messages"),
+                NOTICE_LONG_MS,
+            );
+            return Vec::new();
         }
 
         let group_name = match self.tab_groups.canonical_group_name(&blueprint.name) {
@@ -1163,20 +1196,7 @@ impl App {
             },
         };
 
-        let existing_bindings = self
-            .factories
-            .instance(&group_name)
-            .map(|inst| inst.unit_sessions.clone())
-            .unwrap_or_default();
-        self.factories.upsert_instance(FactoryInstance {
-            group: group_name.clone(),
-            blueprint_name: blueprint.name.clone(),
-            agent_id: blueprint.agent_id.clone(),
-            cwd: blueprint.cwd.clone(),
-            units: blueprint.units.clone(),
-            started: true,
-            unit_sessions: existing_bindings,
-        });
+        self.factories.start_instance(&blueprint, &group_name);
 
         let mut effects = vec![self.save_tab_groups(), self.save_factories()];
         let backend = DefaultFactoryBackend;
@@ -1197,6 +1217,8 @@ impl App {
                     .cwd
                     .clone()
                     .or_else(|| self.info.default_cwd.clone()),
+                resolved_cwd: None,
+                factory_model: mgr_spec.model_choice(),
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: true,
@@ -1234,6 +1256,8 @@ impl App {
                     .cwd
                     .clone()
                     .or_else(|| self.info.default_cwd.clone()),
+                resolved_cwd: None,
+                factory_model: unit_spec.model_choice(),
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: false,
@@ -1258,10 +1282,17 @@ impl App {
                 NOTICE_MS,
             );
         } else {
-            self.inform(
-                format!("Starting factory '{group_name}' ({launched_count} session(s))…"),
-                NOTICE_LONG_MS,
-            );
+            let starting =
+                format!("Starting factory '{group_name}' ({launched_count} session(s))…");
+            let warnings = blueprint.subagent_warnings(&self.state.providers);
+            if warnings.is_empty() {
+                self.inform(starting, NOTICE_LONG_MS);
+            } else {
+                self.warn(
+                    format!("{starting} {}", warnings.join("; ")),
+                    NOTICE_LONG_MS,
+                );
+            }
         }
         effects
     }
@@ -1318,5 +1349,14 @@ impl App {
             .filter(|s| s.agent_id == agent_id)
             .map(|s| s.session_id.clone())
             .collect()
+    }
+}
+
+/// `message`, with how many sessions a picked model was not meant for.
+fn with_left_out(message: String, left_out: usize) -> String {
+    match left_out {
+        0 => message,
+        1 => format!("{message} 1 of another agent left out"),
+        _ => format!("{message} {left_out} of other agents left out"),
     }
 }

@@ -3,6 +3,7 @@
 
 pub mod dashboard;
 pub mod factory;
+mod factory_attach;
 pub mod list;
 pub mod model;
 pub mod restart;
@@ -17,11 +18,15 @@ mod resolve;
 
 pub use resolve::resolve_session;
 
-use anyhow::{Context, Result};
+use crate::factories::FactoryStore;
+use crate::tab_groups::TabGroupStore;
+use anyhow::{Context, Result, bail};
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::display_text::clean_text;
 use panoptes_dash_core::engine::DashboardEngine;
-use panoptes_dash_protocol::DashboardState;
+use panoptes_dash_protocol::{DashboardState, SessionEndpoint, SessionSnapshot};
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 /// Polls once for a command that looks sessions up. When a provider did not answer, prints the
@@ -89,6 +94,47 @@ pub fn print_warnings(warnings: &[String]) {
     let _ = write_warnings(&mut io::stderr().lock(), warnings);
 }
 
+/// Refuses to give one model to sessions of several agents: each has models of its own.
+fn check_one_agent(targets: &[&SessionSnapshot], choice: &ModelChoice) -> Result<()> {
+    let agents: BTreeSet<&str> = targets.iter().map(|s| s.agent_id.as_str()).collect();
+    if *choice != ModelChoice::default() && agents.len() > 1 {
+        let agents = Vec::from_iter(agents).join(", ");
+        bail!(
+            "a model belongs to one agent, but these are sessions of {agents}; add --agent <AGENT>"
+        );
+    }
+    Ok(())
+}
+
+/// Forgets what a factory launched `sessions` on once they run on `picked` instead. A failure is
+/// only a warning: the sessions have their model.
+fn forget_launched_models(sessions: &[SessionEndpoint], picked: &ModelChoice) {
+    if *picked == ModelChoice::default() {
+        return;
+    }
+    let (mut factories, _) = FactoryStore::load_default();
+    let mut forgotten = false;
+    for session in sessions {
+        forgotten |= factories.forget_model(session);
+    }
+    if forgotten && let Err(err) = factories.save() {
+        print_warnings(&[err.to_string()]);
+    }
+}
+
+/// The saved factories and tab groups, with a warning on stderr for each damaged file.
+pub fn load_factories() -> (FactoryStore, TabGroupStore) {
+    let (factories, factories_warning) = FactoryStore::load_default();
+    let (groups, groups_warning) = TabGroupStore::load_default();
+    let warnings: Vec<String> = [factories_warning, groups_warning]
+        .into_iter()
+        .flatten()
+        .map(|warning| warning.to_string())
+        .collect();
+    print_warnings(&warnings);
+    (factories, groups)
+}
+
 fn write_warnings<W: Write>(w: &mut W, warnings: &[String]) -> io::Result<()> {
     for warning in warnings {
         writeln!(w, "warning: {}", clean_text(warning))?;
@@ -109,6 +155,22 @@ fn write_error<W: Write>(w: &mut W, err: &anyhow::Error) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::test_support::SessionBuilder;
+
+    #[test]
+    fn a_model_is_refused_for_sessions_of_several_agents() {
+        let alpha = SessionBuilder::new("a").build();
+        let beta = SessionSnapshot {
+            agent_id: "agent-beta".into(),
+            ..alpha.clone()
+        };
+        let model = ModelChoice::new(Some("opus"), None);
+        let mixed = [&alpha, &beta];
+        let refused = check_one_agent(&mixed, &model).unwrap_err().to_string();
+        assert!(refused.contains("agent-alpha, agent-beta"), "{refused}");
+        assert!(check_one_agent(&mixed[..1], &model).is_ok());
+        assert!(check_one_agent(&mixed, &ModelChoice::default()).is_ok());
+    }
 
     #[test]
     fn write_json_pretty_prints_with_trailing_newline() {

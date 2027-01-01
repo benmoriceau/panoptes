@@ -6,6 +6,7 @@
 use super::action::{AppEvent, Effect};
 use crate::factories::FactoryStore;
 use crate::group_summaries::{GroupSummaryStore, delete_group_file};
+use crate::pending::resolved_folder;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
@@ -160,12 +161,13 @@ impl EffectRunner {
             Effect::ResumeSession {
                 target,
                 label,
+                reopen,
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .resume_session(&target, None, co_locate_with.as_ref())
+                        .resume_session(&target, &reopen, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::SessionResumed { label, result }
@@ -174,16 +176,22 @@ impl EffectRunner {
             Effect::RestartSession {
                 target,
                 label,
-                model,
+                reopen,
+                picked,
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .restart_session(&target, model.as_deref(), co_locate_with.as_ref())
+                        .restart_session(&target, &reopen, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
-                    AppEvent::SessionRestarted { label, result }
+                    AppEvent::SessionRestarted {
+                        target,
+                        label,
+                        picked,
+                        result,
+                    }
                 });
             }
             Effect::LoadModels { agent_id } => {
@@ -201,14 +209,16 @@ impl EffectRunner {
                 target,
                 label,
                 model,
+                effort,
             } => {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .set_model(&target, &model)
+                        .set_model(&target, &model, effort.as_deref())
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::ModelSet {
+                        target,
                         label,
                         model,
                         result,
@@ -228,10 +238,15 @@ impl EffectRunner {
                         .start_session(&agent_id, &params, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
+                    let folder =
+                        tokio::task::spawn_blocking(move || resolved_folder(params.cwd.as_deref()))
+                            .await
+                            .unwrap_or_default();
                     AppEvent::SessionStarted {
                         ticket,
                         agent_id,
                         display_name,
+                        folder,
                         result,
                     }
                 });
@@ -392,6 +407,7 @@ mod tests {
     use super::*;
     use crate::tui::state::LoadTicket;
     use crate::tui::test_support::{FakeFocus, StubConversations, endpoint, sample_sessions};
+    use panoptes_dash_core::adapter::ReopenOptions;
     use panoptes_dash_protocol::StartSessionParams;
     use rstest::rstest;
     use tempfile::TempDir;
@@ -532,6 +548,7 @@ mod tests {
         h.runner.run(Effect::ResumeSession {
             target: endpoint("gone"),
             label: "gone".into(),
+            reopen: ReopenOptions::default(),
             co_locate_with: None,
         });
         match h.results.recv().await.unwrap() {
@@ -627,18 +644,21 @@ mod tests {
     #[case::resume(Effect::ResumeSession {
         target: endpoint("s1"),
         label: "s1".into(),
+        reopen: ReopenOptions::default(),
         co_locate_with: None,
     })]
     #[case::restart(Effect::RestartSession {
         target: endpoint("s1"),
         label: "s1".into(),
-        model: None,
+        reopen: ReopenOptions::default(),
+        picked: false,
         co_locate_with: None,
     })]
     #[case::model(Effect::SetModel {
         target: endpoint("s1"),
         label: "s1".into(),
         model: "m1".into(),
+        effort: None,
     })]
     #[case::delete_summary(Effect::DeleteGroupSummary {
         dir: std::path::PathBuf::from("/nonexistent"),

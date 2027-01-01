@@ -2,18 +2,19 @@
 
 use super::App;
 use super::events::RELOAD_AFTER_SEND;
+use crate::pending::PENDING_ATTACHMENT_TTL_MS;
 use crate::tab_groups::TabGroupStore;
 use crate::tui::action::{Action, AppEvent, Effect};
 use crate::tui::state::{
-    ActiveTab, ComposerState, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, Notice,
-    PENDING_ATTACHMENT_TTL_MS,
+    ActiveTab, ComposerState, LoadTicket, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS, Notice,
 };
 use crate::tui::test_support::{
     AGENT_ID, CLOSED_ID, FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, act, app,
-    app_with_groups, conversation, ctrl, dashboard, endpoint, key, message, open_detail, press,
-    sample_dashboard, sample_sessions, select, selected_id, type_text,
+    app_with_groups, conversation, ctrl, dashboard, endpoint, key, message, model_option,
+    open_detail, press, sample_dashboard, sample_sessions, select, selected_id, type_text,
 };
 use crossterm::event::KeyCode;
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{
     DashboardState, MessageRole, SessionConversation, SessionEndpoint, SessionStatus,
 };
@@ -920,6 +921,7 @@ fn session_started_events_report_success_and_error() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: 0,
             agent_id: AGENT_ID.into(),
             display_name: "Agent Alpha".into(),
@@ -939,6 +941,7 @@ fn session_started_events_report_success_and_error() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: 1,
             agent_id: "agent-beta".into(),
             display_name: "Agent Beta".into(),
@@ -989,6 +992,7 @@ fn starting_session_from_group_tab_auto_attaches_via_immediate_session_id() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1037,6 +1041,7 @@ fn starting_session_from_group_tab_auto_attaches_on_later_poll() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1138,6 +1143,7 @@ fn starting_session_from_all_or_ungrouped_does_not_auto_attach() {
         let effects = handle(
             &mut app,
             AppEvent::SessionStarted {
+                folder: None,
                 ticket: *ticket,
                 agent_id: agent_id.clone(),
                 display_name: "Agent Alpha".into(),
@@ -1175,6 +1181,7 @@ fn failed_session_start_drops_pending_attachment() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: *ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1239,6 +1246,7 @@ fn deleting_group_before_match_drops_pending_attachment() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1282,6 +1290,7 @@ fn app_only_mode_hides_existing_sessions_and_shows_only_app_started_tiles() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: *ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1348,6 +1357,7 @@ fn app_only_mode_tracks_immediate_session_id_and_control_plane_launches() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: *ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1375,6 +1385,7 @@ fn app_only_mode_tracks_immediate_session_id_and_control_plane_launches() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: cp_ticket,
             agent_id: AGENT_ID.into(),
             display_name: "Agent Alpha".into(),
@@ -1420,6 +1431,7 @@ fn failed_launch_and_resumed_past_session_are_not_marked_app_created() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: *ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1570,6 +1582,7 @@ fn creating_group_with_control_plane_launches_session_and_records_on_immediate_i
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name,
@@ -1624,6 +1637,7 @@ fn creating_group_with_control_plane_records_session_when_discovered_on_poll() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1728,6 +1742,7 @@ fn restart_modal_supports_single_and_bulk_scope_with_optional_model() {
             result: Ok(vec![panoptes_dash_protocol::ModelOption {
                 id: "opus".into(),
                 display_name: Some("Opus".into()),
+                effort_levels: Vec::new(),
             }]),
         },
     );
@@ -1740,7 +1755,7 @@ fn restart_modal_supports_single_and_bulk_scope_with_optional_model() {
     assert_eq!(effects.len(), 4);
     assert!(effects.iter().all(|e| matches!(
         e,
-        Effect::RestartSession { model, .. } if model.as_deref() == Some("opus")
+        Effect::RestartSession { reopen, .. } if reopen.model.model.as_deref() == Some("opus")
     )));
 }
 
@@ -1766,12 +1781,14 @@ fn select_model_modal_switches_live_or_restarts_for_single_or_all() {
             target: endpoint(IDLE_ID),
             label: "sess-idl".into(),
             model: "claude-opus-5-5".into(),
+            effort: None,
         }]
     );
 
     // Open again, type custom model, toggle scope to AllInTab and mode to Restart.
     press(&mut app, key(KeyCode::Char('M')));
     type_text(&mut app, "opus");
+    press(&mut app, key(KeyCode::Tab)); // Effort
     press(&mut app, key(KeyCode::Tab)); // Scope
     press(&mut app, key(KeyCode::Char(' '))); // AllInTab
     press(&mut app, key(KeyCode::Tab)); // Mode
@@ -1780,8 +1797,97 @@ fn select_model_modal_switches_live_or_restarts_for_single_or_all() {
     assert_eq!(effects.len(), 4);
     assert!(effects.iter().all(|e| matches!(
         e,
-        Effect::RestartSession { model, .. } if model.as_deref() == Some("opus")
+        Effect::RestartSession { reopen, .. } if reopen.model.model.as_deref() == Some("opus")
     )));
+}
+
+fn load_models(app: &mut App) {
+    let models = vec![
+        model_option("opus", &["low", "high"]),
+        model_option("sonnet", &["low"]),
+        model_option("haiku", &[]),
+    ];
+    handle(
+        app,
+        AppEvent::ModelsLoaded {
+            agent_id: AGENT_ID.into(),
+            result: Ok(models),
+        },
+    );
+}
+
+#[test]
+fn restart_dialog_passes_the_effort_and_drops_it_for_a_model_without_that_level() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('R')));
+    load_models(&mut app);
+    press(&mut app, key(KeyCode::Down)); // opus
+    press(&mut app, key(KeyCode::Tab)); // Effort
+    press(&mut app, key(KeyCode::Right)); // low
+    press(&mut app, key(KeyCode::Down)); // sonnet keeps low
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(
+        &effects[..],
+        [Effect::RestartSession { reopen, .. }]
+            if reopen.model == ModelChoice::new(Some("sonnet"), Some("low"))
+    ));
+
+    press(&mut app, key(KeyCode::Char('R')));
+    load_models(&mut app);
+    press(&mut app, key(KeyCode::Down)); // opus
+    press(&mut app, key(KeyCode::Tab)); // Effort
+    press(&mut app, key(KeyCode::Right)); // low
+    press(&mut app, key(KeyCode::Up)); // no choice
+    press(&mut app, key(KeyCode::Up)); // haiku has no levels
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(
+        &effects[..],
+        [Effect::RestartSession { reopen, .. }] if reopen.model == ModelChoice::new(Some("haiku"), None)
+    ));
+}
+
+#[test]
+fn picking_an_effort_moves_the_model_dialog_to_restart_and_back_on_request() {
+    let mut app = app();
+    select(&mut app, 2); // idle session on agent-alpha
+    press(&mut app, key(KeyCode::Char('M')));
+    load_models(&mut app);
+    press(&mut app, key(KeyCode::Tab)); // Effort
+    press(&mut app, key(KeyCode::Left)); // wraps to high
+    let Modal::SelectModel(dialog) = &app.modal else {
+        panic!("expected the model dialog");
+    };
+    assert_eq!(dialog.mode, ModelApplyMode::Restart);
+
+    press(&mut app, key(KeyCode::Tab)); // Scope
+    press(&mut app, key(KeyCode::Tab)); // Mode
+    press(&mut app, key(KeyCode::Char(' '))); // back to Live
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(
+        &effects[..],
+        [Effect::SetModel { model, effort, .. }]
+            if model == "opus" && effort.as_deref() == Some("high")
+    ));
+}
+
+#[test]
+fn the_model_dialog_preselects_the_model_and_level_of_a_slug() {
+    let mut app = app();
+    select(&mut app, 2);
+    press(&mut app, key(KeyCode::Char('M')));
+    let Modal::SelectModel(dialog) = &mut app.modal else {
+        panic!("expected the model dialog");
+    };
+    dialog.current_model = Some("opus-high".into());
+    load_models(&mut app);
+    let Modal::SelectModel(dialog) = &app.modal else {
+        panic!("expected the model dialog");
+    };
+    assert_eq!(
+        dialog.picker.choice(),
+        ModelChoice::new(Some("opus"), Some("high"))
+    );
+    assert_eq!(dialog.mode, ModelApplyMode::Live, "nothing was picked yet");
 }
 
 #[test]
@@ -1892,6 +1998,7 @@ fn factory_ready_app() -> App {
             supports_restart_session: true,
             supports_model_selection: true,
             supports_set_title: false,
+            supports_subagent_block: true,
         });
     let mut app = App::new(
         crate::tui::state::AppInfo {
@@ -1922,6 +2029,7 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
     type_text(&mut app, "Backend API");
     press(&mut app, key(KeyCode::Tab)); // Role
     type_text(&mut app, "Builds HTTP endpoints");
+    press(&mut app, key(KeyCode::Tab)); // RunsOn
     press(&mut app, key(KeyCode::Tab)); // DocumentInput
     type_text(&mut app, "/docs/api.md");
     press(&mut app, key(KeyCode::Enter)); // attach doc
@@ -2056,6 +2164,210 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
     assert!(app.factories.blueprint("Acme").is_some());
 }
 
+fn models_loaded(app: &mut App, agent_id: &str, id: &str, levels: &[&str]) {
+    let result = Ok(vec![crate::tui::test_support::model_option(id, levels)]);
+    let agent_id = agent_id.to_string();
+    handle(app, AppEvent::ModelsLoaded { agent_id, result });
+}
+
+fn model_load(agent_id: &str) -> [Effect; 1] {
+    [Effect::LoadModels {
+        agent_id: agent_id.into(),
+    }]
+}
+
+#[test]
+fn factory_editors_choose_what_the_manager_and_each_unit_run_on() {
+    let mut app = factory_ready_app();
+    press(&mut app, key(KeyCode::Char('F')));
+    press(&mut app, key(KeyCode::Char('n')));
+    type_text(&mut app, "Acme");
+
+    // The blueprint: a model and level of the default agent.
+    press(&mut app, key(KeyCode::Tab));
+    press(&mut app, key(KeyCode::Tab));
+    assert_eq!(
+        press(&mut app, key(KeyCode::Enter)),
+        model_load("claude-code")
+    );
+    models_loaded(&mut app, "claude-code", "opus", &["low", "high"]);
+    press(&mut app, key(KeyCode::Down));
+    press(&mut app, key(KeyCode::Tab));
+    press(&mut app, key(KeyCode::Right));
+    press(&mut app, key(KeyCode::Enter));
+
+    // A unit on another agent. A list that arrives for an agent left behind is ignored.
+    press(&mut app, ctrl('a'));
+    type_text(&mut app, "API");
+    press(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "Builds");
+    press(&mut app, key(KeyCode::Tab));
+    assert_eq!(press(&mut app, key(KeyCode::Enter)), []);
+    assert_eq!(
+        press(&mut app, key(KeyCode::Left)),
+        model_load("claude-code")
+    );
+    assert_eq!(press(&mut app, key(KeyCode::Right)), []);
+    assert_eq!(press(&mut app, key(KeyCode::Right)), model_load(AGENT_ID));
+    models_loaded(&mut app, "claude-code", "opus", &["low", "high"]);
+    models_loaded(&mut app, AGENT_ID, "alpha-1", &[]);
+    press(&mut app, key(KeyCode::Down));
+    press(&mut app, key(KeyCode::Enter));
+    press(&mut app, ctrl('s'));
+
+    let starts: Vec<_> = press(&mut app, ctrl('r'))
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::StartSession {
+                agent_id, params, ..
+            } => Some((agent_id, params.model, params.effort)),
+            _ => None,
+        })
+        .collect();
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(
+        starts,
+        [
+            ("claude-code".into(), some("opus"), some("low")),
+            (AGENT_ID.into(), some("alpha-1"), None),
+        ]
+    );
+    let instance = app.factories.instance("Acme").unwrap();
+    assert_eq!(instance.model.as_deref(), Some("opus"));
+}
+
+#[test]
+fn the_subagent_warning_follows_the_checkbox_and_the_agent_and_shows_at_start() {
+    const WARNING: &str = "can't block sub-agents";
+    let mut app = factory_ready_app();
+    let mut bp = crate::factories::FactoryBlueprint::new("Acme", None);
+    bp.units.push(crate::factories::UnitSpec {
+        title: "API".into(),
+        role: "Builds".into(),
+        agent_id: Some(AGENT_ID.into()),
+        ..Default::default()
+    });
+    app.factories.save_blueprint(&bp, None).unwrap();
+    press(&mut app, key(KeyCode::Char('F')));
+    press(&mut app, key(KeyCode::Char('e')));
+    for _ in 0..3 {
+        press(&mut app, key(KeyCode::Tab));
+    }
+    press(&mut app, key(KeyCode::Enter));
+
+    let shown =
+        |app: &mut App| crate::tui::test_support::render_screen(app, 100, 30).contains(WARNING);
+    assert!(shown(&mut app));
+    press(&mut app, key(KeyCode::BackTab)); // Save
+    press(&mut app, key(KeyCode::BackTab)); // WorkInSubUnit
+    press(&mut app, key(KeyCode::Char(' ')));
+    assert!(!shown(&mut app));
+    press(&mut app, key(KeyCode::Char(' ')));
+    assert!(shown(&mut app));
+
+    // "Same as blueprint" is the entry before the first agent, and Claude Code blocks them.
+    act(&mut app, Action::OpenFactoryModelPicker);
+    press(&mut app, key(KeyCode::BackTab));
+    press(&mut app, key(KeyCode::Left));
+    press(&mut app, key(KeyCode::Enter));
+    assert!(!shown(&mut app));
+
+    act(&mut app, Action::StartFactory("Acme".into()));
+    assert!(notice_is_error(&app));
+    assert!(notice_text(&app).contains("Starting factory"));
+    assert!(notice_text(&app).contains("in the prompt (API)"));
+}
+
+#[test]
+fn restarting_and_resuming_a_unit_keep_the_effort_of_its_factory() {
+    let mut app = factory_ready_app();
+    let blueprint = crate::factories::FactoryBlueprint {
+        agent_id: AGENT_ID.into(),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        units: vec![crate::factories::UnitSpec {
+            title: "API".into(),
+            role: "r".into(),
+            ..Default::default()
+        }],
+        ..crate::factories::FactoryBlueprint::new("Acme", None)
+    };
+    let instance = crate::factories::FactoryInstance::started(&blueprint, "Acme");
+    app.factories.upsert_instance(instance);
+    app.tab_groups.create_group("Acme").unwrap();
+    app.tab_groups
+        .assign_session(AGENT_ID, CLOSED_ID, Some("Acme"))
+        .unwrap();
+    app.factories
+        .bind_unit_session("Acme", "API", endpoint(CLOSED_ID));
+    let launched = ModelChoice::new(Some("opus"), Some("high"));
+    app.factories
+        .record_model("Acme", &endpoint(CLOSED_ID), &launched);
+    let kept = ModelChoice::new(None, Some("high"));
+
+    let effects = act(&mut app, Action::SwitchTo(endpoint(CLOSED_ID)));
+    assert!(
+        matches!(&effects[..], [Effect::ResumeSession { reopen, .. }] if reopen.model == kept),
+        "{effects:?}"
+    );
+
+    open_detail(&mut app, CLOSED_ID);
+    act(&mut app, Action::OpenRestartSession);
+    let effects = act(&mut app, Action::SubmitRestartSession);
+    assert!(
+        matches!(&effects[..], [Effect::RestartSession { reopen, .. }] if reopen.model == kept),
+        "{effects:?}"
+    );
+
+    // Asking for another model does not end that effort, as it may be refused.
+    for (model, picked) in [("haiku", true), ("", false)] {
+        open_detail(&mut app, CLOSED_ID);
+        act(&mut app, Action::OpenRestartSession);
+        let Modal::RestartSession(dialog) = &mut app.modal else {
+            panic!("no restart dialog");
+        };
+        dialog.picker.insert(model);
+        let effects = act(&mut app, Action::SubmitRestartSession);
+        let [Effect::RestartSession { reopen, .. }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        let effort = (!picked).then_some("high");
+        assert_eq!(reopen.model.effort.as_deref(), effort);
+    }
+}
+
+#[test]
+fn leaving_the_factory_model_dialog_keeps_the_saved_choice() {
+    let mut app = factory_ready_app();
+    let blueprint = crate::factories::FactoryBlueprint {
+        agent_id: "gone".into(),
+        model: Some("m".into()),
+        effort: Some("high".into()),
+        ..crate::factories::FactoryBlueprint::new("Acme", None)
+    };
+    app.factories.save_blueprint(&blueprint, None).unwrap();
+    press(&mut app, key(KeyCode::Char('F')));
+    press(&mut app, key(KeyCode::Char('e')));
+
+    // Confirmed before any model list arrives, then left with Esc after changing the agent.
+    for leave in [KeyCode::Enter, KeyCode::Esc] {
+        act(&mut app, Action::OpenFactoryModelPicker);
+        if leave == KeyCode::Esc {
+            press(&mut app, ctrl('u'));
+            press(&mut app, key(KeyCode::BackTab));
+            press(&mut app, key(KeyCode::Right));
+        }
+        press(&mut app, key(leave));
+        let Modal::Factory(modal) = &app.modal else {
+            panic!("the factory editor is closed");
+        };
+        let crate::tui::state::FactoryModalView::BlueprintEditor(editor) = &modal.view else {
+            panic!("not back in the editor");
+        };
+        assert_eq!(editor.to_blueprint(), blueprint);
+    }
+}
+
 #[test]
 fn factory_refuses_starting_empty_blueprint_or_colliding_group() {
     let mut app = factory_ready_app();
@@ -2074,6 +2386,8 @@ fn factory_refuses_starting_empty_blueprint_or_colliding_group() {
         attached_documents: Vec::new(),
         work_in_sub_unit: false,
         agent_id: None,
+        model: None,
+        effort: None,
     });
     app.factories.save_blueprint(&taken_bp, None).unwrap();
     let effects = act(&mut app, Action::StartFactory("Taken".into()));
@@ -2092,6 +2406,8 @@ fn plus_on_factory_tab_opens_unit_editor_and_adds_unit_to_blueprint() {
         attached_documents: Vec::new(),
         work_in_sub_unit: false,
         agent_id: None,
+        model: None,
+        effort: None,
     });
     app.factories.save_blueprint(&bp, None).unwrap();
     app.tab_groups.create_group("Acme").unwrap();
@@ -2100,10 +2416,13 @@ fn plus_on_factory_tab_opens_unit_editor_and_adds_unit_to_blueprint() {
             group: "Acme".into(),
             blueprint_name: "Acme".into(),
             agent_id: "claude-code".into(),
+            model: None,
+            effort: None,
             cwd: Some("/tmp/acme".into()),
             units: bp.units.clone(),
             started: true,
             unit_sessions: Vec::new(),
+            launched_models: Vec::new(),
         });
     app.set_active_tab(ActiveTab::TabGroup("Acme".into()));
 
@@ -2136,6 +2455,8 @@ fn factory_tab_renders_summary_manager_input_and_tiles() {
         attached_documents: Vec::new(),
         work_in_sub_unit: false,
         agent_id: None,
+        model: None,
+        effort: None,
     });
     app.factories.save_blueprint(&bp, None).unwrap();
     app.tab_groups.create_group("Acme").unwrap();
@@ -2158,10 +2479,13 @@ fn factory_tab_renders_summary_manager_input_and_tiles() {
             group: "Acme".into(),
             blueprint_name: "Acme".into(),
             agent_id: "claude-code".into(),
+            model: None,
+            effort: None,
             cwd: Some("/tmp/acme".into()),
             units: bp.units.clone(),
             started: true,
             unit_sessions: Vec::new(),
+            launched_models: Vec::new(),
         });
     app.factories
         .bind_unit_session("Acme", "Backend API", unit_ep);
@@ -2191,4 +2515,251 @@ fn factory_tab_renders_summary_manager_input_and_tiles() {
         summary_pos < input_pos,
         "Manager input must appear below Summary"
     );
+}
+
+#[test]
+fn a_factory_offers_only_agents_that_can_receive_messages() {
+    let mut app = factory_ready_app();
+    let mut deaf = app.state.providers[0].clone();
+    deaf.agent_id = "deaf".into();
+    deaf.supports_send_message = false;
+    app.state.providers.push(deaf);
+    let offered = |providers: Vec<panoptes_dash_protocol::ProviderManifest>| {
+        providers.iter().any(|provider| provider.agent_id == "deaf")
+    };
+    assert!(offered(app.launchable_providers()));
+    assert!(!offered(app.factory_providers()));
+}
+
+/// The sample tab with one more session, of an agent whose models are not loaded.
+fn mixed_tab() -> App {
+    let mut app = app();
+    for provider in &mut app.state.providers {
+        provider.supports_restart_session = true;
+        provider.supports_model_selection = true;
+    }
+    let mut other = app.state.sessions[0].clone();
+    other.agent_id = "agent-beta".into();
+    other.session_id = "beta-1".into();
+    app.state.sessions.push(other);
+    app
+}
+
+/// The agents that `effects` restart or switch, without repeats.
+fn agents_changed(effects: &[Effect]) -> Vec<&str> {
+    let mut agents: Vec<&str> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::RestartSession { target, .. } | Effect::SetModel { target, .. } => {
+                Some(target.agent_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    agents.sort_unstable();
+    agents.dedup();
+    agents
+}
+
+#[test]
+fn a_model_picked_for_the_whole_tab_goes_to_one_agent_only() {
+    for (dialog, scope_first) in [('R', true), ('M', false)] {
+        let mut app = mixed_tab();
+        press(&mut app, key(KeyCode::Char(dialog)));
+        load_models(&mut app);
+        if scope_first {
+            press(&mut app, key(KeyCode::Char(' ')));
+            press(&mut app, key(KeyCode::Down)); // opus
+        } else if let Modal::SelectModel(dialog) = &mut app.modal {
+            dialog.scope = crate::tui::state::BulkScope::AllInTab;
+        }
+        let effects = press(&mut app, key(KeyCode::Enter));
+        assert!(!effects.is_empty(), "{dialog}");
+        assert_eq!(agents_changed(&effects), [AGENT_ID], "{dialog}");
+        let notice = app.notice.as_ref().unwrap();
+        assert!(
+            notice.text.contains("1 of another agent left out"),
+            "{notice:?}"
+        );
+    }
+}
+
+#[test]
+fn restarting_a_whole_tab_without_a_model_reaches_every_agent() {
+    let mut app = mixed_tab();
+    press(&mut app, key(KeyCode::Char('R')));
+    load_models(&mut app);
+    press(&mut app, key(KeyCode::Char(' ')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(agents_changed(&effects), [AGENT_ID, "agent-beta"]);
+}
+
+/// Renames the unit at `index` in the blueprint editor that is open.
+fn rename_unit(app: &mut App, index: usize, title: &str) {
+    use crate::tui::state::{BlueprintField, FactoryModalView};
+    let editor = |app: &mut App, edit: &dyn Fn(&mut FactoryModalView)| {
+        let Modal::Factory(modal) = &mut app.modal else {
+            panic!("no factory dialog");
+        };
+        edit(&mut modal.view);
+    };
+    editor(app, &|view| {
+        let FactoryModalView::BlueprintEditor(blueprint) = view else {
+            panic!("no blueprint editor");
+        };
+        blueprint.focus = BlueprintField::Units;
+        blueprint.selected_unit = index;
+    });
+    press(app, key(KeyCode::Enter));
+    editor(app, &|view| {
+        let FactoryModalView::UnitEditor { unit, .. } = view else {
+            panic!("no unit editor");
+        };
+        unit.title.apply(crate::tui::keymap::EditCommand::Clear);
+        unit.title.insert_str(title);
+    });
+    press(app, ctrl('s'));
+}
+
+/// Runs the factory "Acme" on `agent`, with the units API (no sub-agents) and UI.
+fn run_two_units(app: &mut App, agent: &str, ui_sub_agents: bool) {
+    let unit = |title: &str, work_in_sub_unit| crate::factories::UnitSpec {
+        title: title.into(),
+        role: "r".into(),
+        work_in_sub_unit,
+        ..Default::default()
+    };
+    let blueprint = crate::factories::FactoryBlueprint {
+        agent_id: agent.into(),
+        units: vec![unit("API", false), unit("UI", ui_sub_agents)],
+        ..crate::factories::FactoryBlueprint::new("Acme", None)
+    };
+    app.factories.save_blueprint(&blueprint, None).unwrap();
+    app.factories.start_instance(&blueprint, "Acme");
+    app.tab_groups.create_group("Acme").unwrap();
+    for (title, id) in [("API", CLOSED_ID), ("UI", WORKING_ID)] {
+        app.tab_groups
+            .assign_session(AGENT_ID, id, Some("Acme"))
+            .unwrap();
+        app.factories.bind_unit_session("Acme", title, endpoint(id));
+    }
+}
+
+#[test]
+fn a_unit_renamed_in_the_editor_keeps_its_session_and_its_block() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, AGENT_ID, false);
+
+    // Swap the two titles by way of a third one.
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Char('e')));
+    for (index, title) in [(0, "Tmp"), (1, "API"), (0, "UI")] {
+        rename_unit(&mut app, index, title);
+    }
+    act(
+        &mut app,
+        Action::SaveFactoryBlueprint { start_after: false },
+    );
+
+    let instance = app.factories.instance("Acme").unwrap();
+    let title_of = |id: &str| {
+        let bound = instance.unit_sessions.iter().find(|b| b.session_id == id);
+        bound.map(|b| b.unit_title.as_str())
+    };
+    assert_eq!(title_of(CLOSED_ID), Some("UI"));
+    assert_eq!(title_of(WORKING_ID), Some("API"));
+    let reopen = app.factories.reopen_options(
+        &app.tab_groups,
+        &endpoint(CLOSED_ID),
+        &ModelChoice::default(),
+    );
+    assert_eq!(reopen.allow_subagents, Some(false));
+}
+
+#[test]
+fn saving_again_after_a_refused_start_applies_the_renames_once() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, "gone", true);
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Char('e')));
+    for (index, title) in [(0, "Tmp"), (1, "API"), (0, "UI")] {
+        rename_unit(&mut app, index, title);
+    }
+    for start_after in [true, false] {
+        assert!(matches!(app.modal, Modal::Factory(_)));
+        act(&mut app, Action::SaveFactoryBlueprint { start_after });
+        for (id, allowed) in [(CLOSED_ID, false), (WORKING_ID, true)] {
+            let none = ModelChoice::default();
+            let reopen = app
+                .factories
+                .reopen_options(&app.tab_groups, &endpoint(id), &none);
+            assert_eq!(reopen.allow_subagents, Some(allowed), "{id} {start_after}");
+        }
+    }
+}
+
+#[test]
+fn a_new_blueprint_can_be_saved_again_after_a_refused_start() {
+    use crate::tui::state::FactoryModalView;
+    let mut app = factory_ready_app();
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Char('n')));
+    let Modal::Factory(modal) = &mut app.modal else {
+        panic!("no factory dialog");
+    };
+    let FactoryModalView::BlueprintEditor(blueprint) = &mut modal.view else {
+        panic!("no blueprint editor");
+    };
+    blueprint.name.insert_str("Fresh");
+    // Without a unit, the start is refused.
+    act(&mut app, Action::SaveFactoryBlueprint { start_after: true });
+    act(
+        &mut app,
+        Action::SaveFactoryBlueprint { start_after: false },
+    );
+    assert!(notice_text(&app).contains("Saved factory blueprint"));
+    assert_eq!(app.factories.blueprints().len(), 1);
+}
+
+#[rstest::rstest]
+#[case::restart(false)]
+#[case::live_model_change(true)]
+fn only_a_successful_model_change_ends_the_launch_record(#[case] live: bool) {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, AGENT_ID, false);
+    let target = endpoint(WORKING_ID);
+    let launched = ModelChoice::new(Some("opus"), Some("high"));
+    app.factories.record_model("Acme", &target, &launched);
+    let finished = |ok: Option<bool>, picked: bool| {
+        let refused = || "refused".to_string();
+        if live {
+            AppEvent::ModelSet {
+                target: endpoint(WORKING_ID),
+                label: "x".into(),
+                model: "haiku".into(),
+                result: ok
+                    .map(|ok| panoptes_dash_protocol::SetModelResult { ok, detail: None })
+                    .ok_or_else(refused),
+            }
+        } else {
+            AppEvent::SessionRestarted {
+                target: endpoint(WORKING_ID),
+                label: "x".into(),
+                picked,
+                result: ok
+                    .map(|ok| panoptes_dash_protocol::RestartSessionResult { ok, launch: None })
+                    .ok_or_else(refused),
+            }
+        }
+    };
+    for (ok, picked) in [(None, true), (Some(false), true), (Some(true), false)] {
+        // A model change always has a model that was picked.
+        if picked || !live {
+            assert!(handle(&mut app, finished(ok, picked)).is_empty());
+            assert!(app.factories.launched_model(&target).is_some());
+        }
+    }
+    let effects = handle(&mut app, finished(Some(true), true));
+    assert!(matches!(&effects[..], [Effect::SaveFactories(_)]));
+    assert!(app.factories.launched_model(&target).is_none());
 }

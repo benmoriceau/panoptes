@@ -4,6 +4,7 @@ use super::AGENT_ID;
 use super::annotations::AnnotationData;
 use super::discovery::{AppDirKind, HubDaemonRecord, ProcessKind};
 use super::peers::LinkActivity;
+use super::start_prompt::split_title;
 use super::summary_db::{DbSummaryRow, parse_timestamp_ms, parse_workspace_cwd};
 use super::transcript::TranscriptMetadata;
 use panoptes_dash_core::provider_support::process::is_process_alive;
@@ -202,6 +203,7 @@ fn is_transcript_ahead_of_db(tr: &TranscriptMetadata, db: Option<&DbSummaryRow>)
 }
 
 /// Resolves the session title using [`resolve_session_title`]:
+/// - Sessions started with a title: that title, read back from the first prompt.
 /// - Normal / Control Plane sessions: `annotation.title` → `db.title` →
 ///   `transcript.first_user_prompt` → `transcript.last_user_prompt` → `db.preview` (ignoring
 ///   slash commands) → `db.agent_name` → `cwd` basename → `"Untitled session"`.
@@ -218,9 +220,11 @@ pub(super) fn resolve_title(
     let started_with_worker_registration = transcript
         .is_some_and(|t| t.started_with_worker_registration)
         || db.is_some_and(|r| contains_worker_registration(&r.preview));
-    let db_preview = db.and_then(|r| clean_prompt_text(&r.preview));
+    let db_preview = db
+        .filter(|r| split_title(&r.preview).0.is_none())
+        .and_then(|r| clean_prompt_text(&r.preview));
     resolve_session_title(&SessionTitleInputs {
-        explicit_titles: &[],
+        explicit_titles: &[transcript.and_then(|t| t.launch_title.as_deref())],
         auto_titles: &[
             annotation.and_then(|a| a.title.as_deref()),
             db.map(|r| r.title.as_str()),

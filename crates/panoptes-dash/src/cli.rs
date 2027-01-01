@@ -204,6 +204,10 @@ pub struct StartArgs {
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
 
+    /// Effort level for that model, as listed by `model --list` (e.g. low, high)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
+
     /// Output StartSessionResult as JSON
     #[arg(long)]
     pub json: bool,
@@ -217,6 +221,10 @@ pub struct ResumeArgs {
     /// Optional model identifier or alias to pass when reopening the session
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
+
+    /// Effort level for that model, as listed by `model --list` (e.g. low, high)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
 
     /// Output ResumeSessionResult as JSON
     #[arg(long)]
@@ -245,6 +253,10 @@ pub struct RestartArgs {
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
 
+    /// Effort level for that model, as listed by `model --list` (e.g. low, high)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
+
     /// Output result(s) as JSON
     #[arg(long)]
     pub json: bool,
@@ -253,7 +265,7 @@ pub struct RestartArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct ModelArgs {
     /// List available models for the given provider agent_id
-    #[arg(long, value_name = "AGENT_ID", conflicts_with_all = ["session_id", "all", "model", "restart"])]
+    #[arg(long, value_name = "AGENT_ID", conflicts_with_all = ["session_id", "all", "model", "effort", "restart"])]
     pub list: Option<String>,
 
     /// Session ID or unique prefix (omit when using --all or --list)
@@ -287,6 +299,10 @@ pub struct ModelArgs {
         required_unless_present = "list"
     )]
     pub model: Option<String>,
+
+    /// Effort level for that model, as listed by `model --list` (e.g. low, high)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
 
     /// Output result(s) as JSON
     #[arg(long)]
@@ -474,6 +490,18 @@ pub struct FactoryCreateArgs {
     #[arg(long, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
 
+    /// Agent for the manager and units (default: claude-code)
+    #[arg(long, value_name = "AGENT")]
+    pub agent: Option<String>,
+
+    /// Model for the manager and units (default: the agent's own)
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+
+    /// Effort level for that model (see `panoptes model --list <AGENT_ID>`)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
+
     /// Output the created blueprint as JSON
     #[arg(long)]
     pub json: bool,
@@ -495,6 +523,18 @@ pub struct FactoryAddUnitArgs {
     /// Optional document path to attach to the unit's context (repeatable)
     #[arg(long = "doc", value_name = "PATH")]
     pub docs: Vec<PathBuf>,
+
+    /// Agent for this unit alone (default: the factory's agent, model and effort)
+    #[arg(long, value_name = "AGENT")]
+    pub agent: Option<String>,
+
+    /// Model for this unit alone, on the factory's agent unless --agent is given
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+
+    /// Effort level for that model (see `panoptes model --list <AGENT_ID>`)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
 
     /// Enable sub-agents (`work in sub-unit`) for this unit's session
     #[arg(long)]
@@ -636,16 +676,17 @@ mod tests {
             cwd: Some(PathBuf::from("/tmp/work")),
             prompt: Some("Audit".into()),
             model: None,
+            effort: None,
             json: true,
         })
     )]
     #[case::resume(
         &["resume", "abc123"],
-        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, json: false })
+        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, effort: None, json: false })
     )]
     #[case::resume_json(
         &["resume", "abc123", "--json"],
-        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, json: true })
+        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, effort: None, json: true })
     )]
     #[case::restart_single(
         &["restart", "abc123", "--model", "opus"],
@@ -655,6 +696,7 @@ mod tests {
             agent: None,
             group: None,
             model: Some("opus".into()),
+            effort: None,
             json: false,
         })
     )]
@@ -666,6 +708,7 @@ mod tests {
             agent: Some("claude-code".into()),
             group: None,
             model: Some("opus".into()),
+            effort: None,
             json: true,
         })
     )]
@@ -679,6 +722,7 @@ mod tests {
             group: None,
             restart: false,
             model: None,
+            effort: None,
             json: true,
         })
     )]
@@ -692,6 +736,27 @@ mod tests {
             group: None,
             restart: true,
             model: Some("opus".into()),
+            effort: None,
+            json: false,
+        })
+    )]
+    #[case::start_with_effort(
+        &["start", "demo-agent", "--model", "opus", "--effort", "high"],
+        Command::Start(StartArgs {
+            agent_id: "demo-agent".into(),
+            cwd: None,
+            prompt: None,
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            json: false,
+        })
+    )]
+    #[case::resume_with_effort(
+        &["resume", "abc123", "--model=opus", "--effort=low"],
+        Command::Resume(ResumeArgs {
+            session_id: "abc123".into(),
+            model: Some("opus".into()),
+            effort: Some("low".into()),
             json: false,
         })
     )]
@@ -768,7 +833,23 @@ mod tests {
             action: FactoryAction::Create(FactoryCreateArgs {
                 name: "Acme".into(),
                 cwd: Some(PathBuf::from("/tmp/acme")),
+                agent: None,
+                model: None,
+                effort: None,
                 json: true,
+            })
+        })
+    )]
+    #[case::factory_create_with_a_model(
+        &["factory", "create", "Acme", "--agent", "a", "--model", "m", "--effort", "low"],
+        Command::Factory(FactoryArgs {
+            action: FactoryAction::Create(FactoryCreateArgs {
+                name: "Acme".into(),
+                cwd: None,
+                agent: Some("a".into()),
+                model: Some("m".into()),
+                effort: Some("low".into()),
+                json: false,
             })
         })
     )]
@@ -784,6 +865,8 @@ mod tests {
             "--doc",
             "/docs/a.md",
             "--sub-unit",
+            "--model",
+            "m",
         ],
         Command::Factory(FactoryArgs {
             action: FactoryAction::AddUnit(FactoryAddUnitArgs {
@@ -791,6 +874,9 @@ mod tests {
                 title: "Backend API".into(),
                 role: "Builds endpoints".into(),
                 docs: vec![PathBuf::from("/docs/a.md")],
+                agent: None,
+                model: Some("m".into()),
+                effort: None,
                 sub_unit: true,
                 json: false,
             })

@@ -6,11 +6,11 @@
 //!   provider declares `supports_model_selection`;
 //! - only for an open session that provider's own poll reported, exactly as it reported it;
 //! - refuses closed sessions and sessions waiting on an interactive prompt;
-//! - validates the model name once with [`validate_model_name`].
+//! - validates the model and effort once with [`ModelChoice::validated`].
 
 use super::clustering::SessionMap;
 use super::display;
-use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter};
+use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, ModelChoice};
 use crate::error::{SetModelError, error_chain};
 use crate::provider_support::process::validate_model_name;
 use panoptes_dash_protocol::{ModelOption, SessionEndpoint, SessionStatus, SetModelResult};
@@ -30,14 +30,18 @@ pub(super) async fn list_models(
 }
 
 /// Resolves `endpoint` among the provider-verified `targets` and asks its provider to switch
-/// its model to `model`.
+/// its model to `model`, at `effort` if given.
 pub(super) async fn set_model(
     registry: &AdapterRegistry,
     targets: &SessionMap,
     endpoint: &SessionEndpoint,
     model: &str,
+    effort: Option<&str>,
 ) -> Result<SetModelResult, SetModelError> {
     let model = validate_model_name(model).map_err(SetModelError::InvalidModel)?;
+    let effort = ModelChoice::new(None, effort)
+        .validated(SetModelError::InvalidModel, SetModelError::InvalidEffort)?
+        .effort;
     let adapter = model_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(SetModelError::NotFound)?;
     if !target.status.is_open() {
@@ -52,7 +56,7 @@ pub(super) async fn set_model(
         });
     }
     let mut result = adapter
-        .set_model(target, &model)
+        .set_model(target, &model, effort.as_deref())
         .await
         .map_err(into_set_model_error)?;
     display::clean_note(&mut result.detail);
@@ -86,7 +90,7 @@ fn model_capable_adapter(
 
 #[cfg(test)]
 mod tests {
-    use crate::adapter::{AdapterRegistry, PollContext};
+    use crate::adapter::{AdapterRegistry, ModelChoice, PollContext};
     use crate::engine::DashboardEngine;
     use crate::error::SetModelError;
     use crate::test_support::{FakeAdapter, endpoint, session};
@@ -110,6 +114,7 @@ mod tests {
                 .with_models(vec![ModelOption {
                     id: "opus".into(),
                     display_name: Some("Opus".into()),
+                    effort_levels: vec!["low".into(), "high".into()],
                 }])
                 .with_sessions(sessions),
         )
@@ -130,11 +135,14 @@ mod tests {
 
         let res = engine
             .conversation_service()
-            .set_model(&endpoint("ag", "s1"), "opus")
+            .set_model(&endpoint("ag", "s1"), "opus", Some(" high "))
             .await
             .unwrap();
         assert!(res.ok);
-        assert_eq!(adapter.set_models()[0].1, "opus");
+        assert_eq!(
+            adapter.set_models()[0].1,
+            ModelChoice::new(Some("opus"), Some("high"))
+        );
     }
 
     #[tokio::test]
@@ -147,7 +155,8 @@ mod tests {
             .status(SessionStatus::WaitingForInput)
             .detail("dialog")
             .build();
-        let adapter = model_adapter(vec![closed, waiting]);
+        let open = session("ag", "s1").build();
+        let adapter = model_adapter(vec![closed, waiting, open]);
         let mut engine = polled_engine(&adapter).await;
 
         engine
@@ -160,21 +169,27 @@ mod tests {
 
         let svc = engine.conversation_service();
         assert_eq!(
-            svc.set_model(&endpoint("ag", "c1"), "opus").await,
+            svc.set_model(&endpoint("ag", "c1"), "opus", None).await,
             Err(SetModelError::Closed)
         );
         assert_eq!(
-            svc.set_model(&endpoint("ag", "w1"), "opus").await,
+            svc.set_model(&endpoint("ag", "w1"), "opus", None).await,
             Err(SetModelError::WaitingForInput {
                 detail: "dialog".into()
             })
         );
         assert!(matches!(
-            svc.set_model(&endpoint("ag", "c1"), "bad model").await,
+            svc.set_model(&endpoint("ag", "c1"), "bad model", None)
+                .await,
             Err(SetModelError::InvalidModel(_))
         ));
+        assert!(matches!(
+            svc.set_model(&endpoint("ag", "s1"), "opus", Some("-x"))
+                .await,
+            Err(SetModelError::InvalidEffort(_))
+        ));
         assert_eq!(
-            svc.set_model(&endpoint("ag", "pushed"), "opus").await,
+            svc.set_model(&endpoint("ag", "pushed"), "opus", None).await,
             Err(SetModelError::NotFound)
         );
         assert!(adapter.set_models().is_empty());

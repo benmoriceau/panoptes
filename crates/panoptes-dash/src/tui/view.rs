@@ -214,6 +214,7 @@ impl Widget for DashboardScreen<'_> {
             Modal::Factory(modal) => FactoryModal {
                 state: modal,
                 store: &app.factories,
+                providers: &app.state.providers,
                 theme,
             }
             .render(area, buf),

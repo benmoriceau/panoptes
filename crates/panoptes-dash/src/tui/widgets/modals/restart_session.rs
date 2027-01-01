@@ -6,13 +6,15 @@ use crate::tui::layout::centered::centered_fixed;
 use crate::tui::state::{BulkScope, RestartField, RestartSessionState};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
+use crate::tui::widgets::model_picker::{ModelPicker, PickerFocus};
 use crate::tui::widgets::popup::Popup;
+use panoptes_dash_core::adapter::ModelChoice;
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Widget};
 
-const SIZE: (u16, u16) = (74, 19);
+const SIZE: (u16, u16) = (78, 20);
 const MIN_AREA: (u16, u16) = (20, 10);
 const MIN_INNER: (u16, u16) = (12, 6);
 const MAX_VISIBLE_MODELS: usize = 6;
@@ -28,7 +30,8 @@ pub struct RestartSessionModal<'a> {
 }
 
 impl RestartSessionModal<'_> {
-    fn lines(&self, width: usize) -> Vec<Line<'static>> {
+    /// The lines above and below the model picker.
+    fn lines(&self, width: usize) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
         let t = self.theme;
         let s = self.state;
         let mut lines = Vec::new();
@@ -37,7 +40,12 @@ impl RestartSessionModal<'_> {
             BulkScope::Selected => format!("Selected session ({})", s.target.peer_label),
             BulkScope::AllInTab => format!(
                 "All {} eligible sessions in '{}'",
-                s.tab_session_count, s.tab_label
+                if s.picker.choice() == ModelChoice::default() {
+                    s.tab_session_count
+                } else {
+                    s.agent_session_count
+                },
+                s.tab_label
             ),
         };
         let scope_focused = s.focus == RestartField::Scope;
@@ -49,7 +57,7 @@ impl RestartSessionModal<'_> {
         };
         lines.push(Line::from(vec![
             Span::styled(
-                format!("{scope_prefix}Scope: "),
+                format!("{scope_prefix}Scope:  "),
                 if scope_focused {
                     t.bold(t.accent)
                 } else {
@@ -70,70 +78,7 @@ impl RestartSessionModal<'_> {
         ]));
         lines.push(Line::from(""));
 
-        let model_focused = s.focus == RestartField::Model;
-        let model_prefix = if model_focused { "▶ " } else { "  " };
-        let typed = s.custom_model.text();
-        let custom_display = if typed.is_empty() {
-            "(optional — type model id or pick below)".to_string()
-        } else {
-            format!("{typed}_")
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{model_prefix}Model: "),
-                if model_focused {
-                    t.bold(t.accent)
-                } else {
-                    t.dim()
-                },
-            ),
-            Span::styled(
-                truncate_end(&custom_display, width.saturating_sub(10)),
-                if typed.is_empty() {
-                    t.muted()
-                } else {
-                    t.bold(t.text)
-                },
-            ),
-        ]));
-
-        match &s.models {
-            None => {
-                lines.push(Line::from(Span::styled(
-                    truncate_end("  Loading available models…", width),
-                    t.muted(),
-                )));
-            }
-            Some(models) => {
-                let total = models.len() + 1;
-                let window_start = s
-                    .selected_model
-                    .saturating_sub(MAX_VISIBLE_MODELS.saturating_sub(1));
-                let window_end = (window_start + MAX_VISIBLE_MODELS).min(total);
-                for row in window_start..window_end {
-                    let is_sel = row == s.selected_model && typed.is_empty();
-                    let marker = if is_sel { "▸ " } else { "  " };
-                    let text = if row == 0 {
-                        "(keep current / default model)".to_string()
-                    } else {
-                        let m = &models[row - 1];
-                        match &m.display_name {
-                            Some(name) => format!("{}  —  {name}", m.id),
-                            None => m.id.clone(),
-                        }
-                    };
-                    let style = if is_sel {
-                        t.bold(t.accent)
-                    } else {
-                        t.fg(t.text)
-                    };
-                    lines.push(Line::from(Span::styled(
-                        truncate_end(&format!("  {marker}{text}"), width),
-                        style,
-                    )));
-                }
-            }
-        }
+        let head = std::mem::take(&mut lines);
 
         lines.push(Line::from(""));
         if let Some(err) = &s.error {
@@ -153,7 +98,21 @@ impl RestartSessionModal<'_> {
         lines.push(Line::from(""));
         let entries = hints(RESTART_SESSION, Placement::Footer, |_| false);
         lines.push(Line::from(KeyHints::bracketed(&entries, t).spans(width)));
-        lines
+        (head, lines)
+    }
+
+    fn picker(&self) -> ModelPicker<'_> {
+        ModelPicker {
+            state: &self.state.picker,
+            focus: match self.state.focus {
+                RestartField::Model => Some(PickerFocus::Model),
+                RestartField::Effort => Some(PickerFocus::Effort),
+                _ => None,
+            },
+            placeholder: "(optional — type model id or pick below)",
+            max_rows: MAX_VISIBLE_MODELS,
+            theme: self.theme,
+        }
     }
 }
 
@@ -169,6 +128,16 @@ impl Widget for RestartSessionModal<'_> {
         if inner.width < MIN_INNER.0 || inner.height < MIN_INNER.1 {
             return;
         }
-        Paragraph::new(Text::from(self.lines(usize::from(inner.width)))).render(inner, buf);
+        let (head, tail) = self.lines(usize::from(inner.width));
+        let picker = self.picker();
+        let [above, middle, below] = Layout::vertical([
+            Constraint::Length(u16::try_from(head.len()).unwrap_or(u16::MAX)),
+            Constraint::Length(picker.height()),
+            Constraint::Fill(1),
+        ])
+        .areas(inner);
+        Paragraph::new(Text::from(head)).render(above, buf);
+        picker.render(middle, buf);
+        Paragraph::new(Text::from(tail)).render(below, buf);
     }
 }

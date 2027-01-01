@@ -1,6 +1,7 @@
 //! Incremental metadata, waiting-state, usage, and panoptes-protocol peer link extraction from
 //! `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`.
 
+use super::start_prompt::split_title;
 use super::summary_db::parse_timestamp_ms;
 use super::usage::UsageTracker;
 use crate::panoptes_peers::{BodyHash, PanoptesInbound, PanoptesOutbound};
@@ -108,7 +109,11 @@ pub(super) struct TranscriptMetadata {
     pub first_user_prompt: Option<String>,
     pub last_user_prompt: Option<String>,
     pub started_with_worker_registration: bool,
+    /// The title `panoptes` gave the session at launch.
+    pub launch_title: Option<String>,
     seen_first_user_input: bool,
+    /// Step of the first user message, which may be written again.
+    first_user_step: Option<u64>,
     pub last_step_type: Option<String>,
     pub last_step_status: Option<String>,
     pub last_tool_name: Option<String>,
@@ -190,14 +195,23 @@ impl TranscriptMetadata {
         if step_type == "USER_INPUT"
             && let Some(raw_content) = step.content.as_deref()
         {
-            let extracted = extract_user_request(raw_content);
-            if !extracted.trim().is_empty() && !self.seen_first_user_input {
+            let request = extract_user_request(raw_content);
+            let is_first = !self.seen_first_user_input
+                || (step.step_index.is_some() && step.step_index == self.first_user_step);
+            let (title, extracted) = if is_first {
+                split_title(&request)
+            } else {
+                (None, request.as_str())
+            };
+            if !request.is_empty() && !self.seen_first_user_input {
                 self.seen_first_user_input = true;
-                if contains_worker_registration(&extracted) {
+                self.first_user_step = step.step_index;
+                self.launch_title = title.map(str::to_string);
+                if contains_worker_registration(extracted) {
                     self.started_with_worker_registration = true;
                 }
             }
-            if let Some(prompt) = clean_prompt_title(&extracted) {
+            if let Some(prompt) = clean_prompt_title(extracted) {
                 if self.first_user_prompt.is_none() {
                     self.first_user_prompt = Some(prompt.clone());
                 }

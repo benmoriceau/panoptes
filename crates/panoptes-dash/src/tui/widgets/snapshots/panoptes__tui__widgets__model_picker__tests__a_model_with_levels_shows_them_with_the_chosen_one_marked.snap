@@ -1,0 +1,8 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/model_picker.rs
+expression: "draw(&state, Some(PickerFocus::Effort))"
+---
+  Model:  (pick below or type an id)
+  ▸ opus
+    haiku
+▶ Effort: default · [low] · high

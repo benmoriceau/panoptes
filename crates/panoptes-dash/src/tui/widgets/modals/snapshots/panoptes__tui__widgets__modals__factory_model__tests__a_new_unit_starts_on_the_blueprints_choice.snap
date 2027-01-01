@@ -1,0 +1,25 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/factory_model.rs
+expression: draw(&unit_dialog())
+---
+
+
+ ╔ ❖ What This Unit Runs On ══════════════════════════════════════════════════╗
+ ║▶ Agent:  Same as blueprint: Agent Alpha · (its default)                    ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║[Enter] Apply    [Tab] Field    [↓] Select    [Esc] Cancel    [←→] Change   ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ╚════════════════════════════════════════════════════════════════════════════╝

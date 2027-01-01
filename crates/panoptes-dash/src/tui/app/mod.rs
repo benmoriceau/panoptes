@@ -9,18 +9,21 @@
 //! terminal, the disk or the engine, so every behaviour is testable without a terminal.
 
 mod events;
+mod factory_model;
 #[cfg(test)]
 mod tests;
 mod update;
 
 use super::action::{AppEvent, Effect};
 use super::state::{
-    ActiveTab, AppInfo, FactoryInputState, GridView, LoadTicket, Modal, Notice, PendingAttachments,
-    Selection, TabSummary, ViewOptions, tab_index, tab_summaries, visible_sessions,
+    ActiveTab, AppInfo, FactoryInputState, GridView, LoadTicket, Modal, Notice, Selection,
+    TabSummary, ViewOptions, tab_index, tab_summaries, visible_sessions,
 };
 use super::theme::SPINNER_FRAMES;
 use crate::factories::FactoryStore;
+use crate::factory_choice::can_join_factory;
 use crate::group_summaries::GroupSummaryStore;
+use crate::pending::PendingAttachments;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use panoptes_dash_protocol::{DashboardState, ProviderManifest, SessionEndpoint, SessionSnapshot};
@@ -171,28 +174,29 @@ impl App {
                 self.on_session_resumed(&label, result);
                 Vec::new()
             }
-            AppEvent::SessionRestarted { label, result } => {
-                self.on_session_restarted(&label, result);
-                Vec::new()
-            }
+            AppEvent::SessionRestarted {
+                target,
+                label,
+                picked,
+                result,
+            } => self.on_session_restarted(&target, &label, picked, result),
             AppEvent::ModelsLoaded { agent_id, result } => {
                 self.on_models_loaded(&agent_id, result);
                 Vec::new()
             }
             AppEvent::ModelSet {
+                target,
                 label,
                 model,
                 result,
-            } => {
-                self.on_model_set(&label, &model, result);
-                Vec::new()
-            }
+            } => self.on_model_set(&target, &label, &model, result),
             AppEvent::SessionStarted {
                 ticket,
                 agent_id,
                 display_name,
+                folder,
                 result,
-            } => self.on_session_started(ticket, &agent_id, &display_name, result),
+            } => self.on_session_started(ticket, &agent_id, &display_name, folder, result),
             AppEvent::TabGroupsSaved(result) => {
                 self.on_tab_groups_saved(result);
                 Vec::new()
@@ -224,6 +228,13 @@ impl App {
             .filter(|p| p.supports_start_session)
             .cloned()
             .collect()
+    }
+
+    /// Agents a factory can run on.
+    pub fn factory_providers(&self) -> Vec<ProviderManifest> {
+        let mut providers = self.state.providers.clone();
+        providers.retain(can_join_factory);
+        providers
     }
 
     /// Whether the trailing `+` "New Session" tile is shown in the grid.

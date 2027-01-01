@@ -158,6 +158,8 @@ fn cli_simulated_claude_start_spawns_live_session() {
         rig.project_dir().to_str().unwrap(),
         "--prompt",
         "Started from CLI e2e",
+        "--model=opus",
+        "--effort=high",
         "--json",
     ]));
     assert_eq!(start_res["ok"], true, "{start_res}");
@@ -179,15 +181,21 @@ fn cli_simulated_claude_start_spawns_live_session() {
                 .find(|s| {
                     s["agent_id"] == "claude-code"
                         && s["status"] == "idle"
-                        && s["title"]
-                            .as_str()
-                            .is_some_and(|t| t.contains("Started from CLI e2e"))
+                        && s["title"] == "Started from CLI e2e"
                 })
                 .cloned()
         },
     );
     assert!(spawned["usage"]["total_tokens"].as_u64().unwrap_or(0) > 0);
     assert!(spawned["usage"]["cost_usd"].as_f64().unwrap_or(0.0) > 0.0);
+
+    // Claude Code takes no effort live: the refusal names the way that works.
+    let id = spawned["session_id"].as_str().unwrap();
+    rig.panoptes_cmd()
+        .args(["model", id, "--set", "opus", "--effort", "low"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains("--restart"));
 }
 
 #[test]

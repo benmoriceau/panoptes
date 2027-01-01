@@ -19,6 +19,12 @@ impl RestartSessionState {
         }
         if let KeyCode::Char(c) = key.code {
             match self.focus {
+                RestartField::Effort => {
+                    if c == ' ' {
+                        self.picker.step_effort(true);
+                        self.error = None;
+                    }
+                }
                 RestartField::Scope => {
                     if c == ' ' && self.tab_session_count > 1 {
                         self.scope = self.scope.toggle();
@@ -27,7 +33,7 @@ impl RestartSessionState {
                 }
                 RestartField::Model => {
                     let mut buf = [0u8; 4];
-                    self.custom_model.insert_str(c.encode_utf8(&mut buf));
+                    self.picker.insert(c.encode_utf8(&mut buf));
                     self.error = None;
                 }
             }
@@ -38,7 +44,7 @@ impl RestartSessionState {
     /// Inserts pasted text into the optional custom model input.
     pub fn paste(&mut self, text: &str) {
         if self.focus == RestartField::Model {
-            self.custom_model.insert_str(text);
+            self.picker.insert(text);
             self.error = None;
         }
     }
@@ -47,29 +53,29 @@ impl RestartSessionState {
         match command {
             ModelActionCommand::Cancel => return Some(Action::CloseModal),
             ModelActionCommand::Submit => return Some(Action::SubmitRestartSession),
-            ModelActionCommand::NextField | ModelActionCommand::PrevField => {
+            ModelActionCommand::NextField => {
                 self.focus = self.focus.next();
                 self.error = None;
             }
-            ModelActionCommand::SelectNext => {
-                let count = self.model_row_count();
-                if count > 0 {
-                    self.focus = RestartField::Model;
-                    self.selected_model = (self.selected_model + 1) % count;
-                    self.custom_model.apply(EditCommand::Clear);
-                    self.error = None;
-                }
+            ModelActionCommand::PrevField => {
+                self.focus = self.focus.prev();
+                self.error = None;
             }
-            ModelActionCommand::SelectPrev => {
-                let count = self.model_row_count();
-                if count > 0 {
+            ModelActionCommand::SelectNext | ModelActionCommand::SelectPrev => {
+                if self.picker.row_count() > 0 {
                     self.focus = RestartField::Model;
-                    self.selected_model = self.selected_model.checked_sub(1).unwrap_or(count - 1);
-                    self.custom_model.apply(EditCommand::Clear);
+                    self.picker
+                        .move_row(command == ModelActionCommand::SelectNext);
                     self.error = None;
                 }
             }
             ModelActionCommand::Edit(edit) => match self.focus {
+                RestartField::Effort => {
+                    if matches!(edit, EditCommand::Left | EditCommand::Right) {
+                        self.picker.step_effort(edit == EditCommand::Right);
+                        self.error = None;
+                    }
+                }
                 RestartField::Scope => {
                     if matches!(edit, EditCommand::Left | EditCommand::Right)
                         && self.tab_session_count > 1
@@ -79,7 +85,7 @@ impl RestartSessionState {
                     }
                 }
                 RestartField::Model => {
-                    if self.custom_model.apply(edit) {
+                    if self.picker.edit(edit) {
                         self.error = None;
                     }
                 }

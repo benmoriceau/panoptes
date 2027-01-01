@@ -39,7 +39,9 @@ mod test_support;
 mod tests;
 
 use async_trait::async_trait;
-use panoptes_dash_core::adapter::{AdapterResult, AgentAdapter, LaunchOptions, PollContext};
+use panoptes_dash_core::adapter::{
+    AdapterResult, AgentAdapter, LaunchOptions, PollContext, ReopenOptions,
+};
 use panoptes_dash_core::error::{SendError, SetModelError, StartSessionError};
 use panoptes_dash_core::provider_support::run_blocking;
 use panoptes_dash_core::terminal::SanitizedMessage;
@@ -102,6 +104,7 @@ impl AgentAdapter for ClaudeAdapter {
             supports_restart_session: true,
             supports_model_selection: true,
             supports_set_title: false,
+            supports_subagent_block: true,
         }
     }
 
@@ -178,15 +181,15 @@ impl AgentAdapter for ClaudeAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
-        let model = model.map(str::to_string);
+        let reopen = reopen.clone();
         let options = *options;
         run_blocking(AGENT_DISPLAY_NAME, "resume", move || {
-            state.resume_session(&session, model.as_deref(), &options)
+            state.resume_session(&session, &reopen, &options)
         })
         .await
     }
@@ -194,15 +197,15 @@ impl AgentAdapter for ClaudeAdapter {
     async fn restart_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
-        let model = model.map(str::to_string);
+        let reopen = reopen.clone();
         let options = *options;
         run_blocking(AGENT_DISPLAY_NAME, "restart", move || {
-            state.restart_session(&session, model.as_deref(), &options)
+            state.restart_session(&session, &reopen, &options)
         })
         .await
     }
@@ -219,13 +222,17 @@ impl AgentAdapter for ClaudeAdapter {
         &self,
         session: &SessionSnapshot,
         model: &str,
+        effort: Option<&str>,
     ) -> AdapterResult<SetModelResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
         let model = model.to_string();
-        let res = tokio::task::spawn_blocking(move || state.set_model(&session, &model))
-            .await
-            .map_err(|err| SetModelError::Failed(format!("set_model task failed: {err}")))?;
+        let effort = effort.map(str::to_string);
+        let res = tokio::task::spawn_blocking(move || {
+            state.set_model(&session, &model, effort.as_deref())
+        })
+        .await
+        .map_err(|err| SetModelError::Failed(format!("set_model task failed: {err}")))?;
         Ok(res?)
     }
 }

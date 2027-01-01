@@ -1,6 +1,6 @@
 # `panoptes` JSON Schema Reference
 
-Reference schemas matching `crates/panoptes-dash-protocol/src/lib.rs` printed by `panoptes list --json`, `panoptes show <id> --json`, `panoptes send --json`, `panoptes start --json`, and `panoptes resume --json`.
+Reference schemas matching `crates/panoptes-dash-protocol/src/lib.rs` printed by `panoptes list --json`, `panoptes show <id> --json`, `panoptes send --json`, `panoptes start --json`, `panoptes resume --json`, `panoptes restart --json`, and `panoptes model --json`. The bulk and factory outputs at the end are defined in `crates/panoptes-dash/src/commands/` and `factories.rs`.
 
 Text fields carry no terminal escape sequences or control characters, except newlines and tabs in message `content`. `metadata` is passed through as the provider reported it.
 
@@ -108,7 +108,7 @@ Note: `errors` is omitted when empty. An entry that starts with a provider's `ag
 
 ## `ProviderManifest` (`list --json` → `.providers[]`)
 
-Fields: `agent_id`, `display_name`, `protocol_version`, `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session` (`false` when absent: only providers with it set can resume their closed sessions).
+Fields: `agent_id`, `display_name`, `protocol_version`, `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session` (`false` when absent: only providers with it set can resume their closed sessions), `supports_subagent_block` (`false` when absent: the agent cannot enforce that sub-agents are off).
 
 ## `SendMessageParams` & `SendMessageResult` (`send --json`)
 
@@ -140,12 +140,14 @@ Failures print `Error: <reason>` on stderr instead, and exit with status `1`.
 
 ## `StartSessionParams` & `StartSessionResult` (`start --json`)
 
-Parameters built from `--cwd`, `--prompt`, `--model`, and optional factory launch fields (`StartSessionParams`, all fields optional; this is also the `agent.start_session` params object sent to plugins):
+Parameters built from `--cwd`, `--prompt`, `--model`, `--effort`, and optional factory launch fields (`StartSessionParams`, all fields optional; this is also the `agent.start_session` params object sent to plugins):
 
 ```json
 {
   "cwd": "/path/to/repo",
   "prompt": "Audit the API routes",
+  "model": "opus",
+  "effort": "high",
   "title": "Backend API",
   "allow_subagents": false,
   "context_files": ["/docs/api.md"]
@@ -173,4 +175,92 @@ Response (`StartSessionResult`):
 }
 ```
 
-`launch` (how the session was reopened) is omitted when `null`. Failures print `Error: <reason>` on stderr instead, and exit with status `1`: `session is still running`, `provider '<agent_id>' does not support resuming sessions`, `session cannot be resumed: <reason>`, or `resume failed: <reason>`.
+`launch` (how the session was reopened) is omitted when `null`. Failures print `Error: <reason>` on stderr instead, and exit with status `1`: `session is still running`, `provider '<agent_id>' does not support resuming sessions`, `session cannot be resumed: <reason>`, `invalid model: <reason>`, `invalid effort: <reason>`, or `resume failed: <reason>`.
+
+`restart <id> --json` prints the same fields.
+
+## `ModelOption` (`model --list <agent_id> --json`)
+
+An array with one entry per model:
+
+```json
+[
+  { "id": "opus", "display_name": "Opus (latest)", "effort_levels": ["low", "medium", "high"] }
+]
+```
+
+- `display_name` is omitted when `null`.
+- `effort_levels`: what `--effort` accepts for this model, lowest to highest, in the provider's own words. Omitted when empty: its effort cannot be chosen.
+
+## `SetModelResult` (`model <id> --set <model> --json`)
+
+`{ "ok": true, "detail": "..." }`: `detail` says how the change was delivered, and is omitted when `null`.
+
+## Bulk results (`restart --all --json`, `model --all --json`)
+
+An array with one entry per session. The exit status is `1` if any of them failed.
+
+| Field | Type | In | Description |
+| :--- | :--- | :--- | :--- |
+| `agent_id`, `session_id` | `string` | both | The session |
+| `model` | `string` | `model` | Requested model |
+| `effort` | `string?` | `model` | Requested effort level (omitted without `--effort`) |
+| `ok` | `bool` | both | Whether it succeeded |
+| `launch` | `string?` | `restart` | How it was reopened |
+| `detail` | `string?` | `model` | How the change was delivered, or the session reopened |
+| `error` | `string?` | both | Why it failed |
+
+## Factories (`factory … --json`)
+
+`create`, `add-unit`, `remove-unit` and `delete` print the blueprint, `list` an array of them, and `show` `{ "blueprint": …, "instance": … }` (`instance` is `null` until the factory has been started):
+
+```json
+{
+  "name": "Acme",
+  "cwd": "/path/to/repo",
+  "agent_id": "claude-code",
+  "model": "opus",
+  "effort": "high",
+  "units": [
+    {
+      "title": "Backend API",
+      "role": "Builds endpoints",
+      "attached_documents": ["/docs/api.md"],
+      "work_in_sub_unit": false,
+      "agent_id": "antigravity",
+      "model": "gemini-4-neon",
+      "effort": "low"
+    }
+  ]
+}
+```
+
+- `model` and `effort` are omitted when not set: the agent's default applies.
+- A unit without an `agent_id` runs on the blueprint's agent, model and effort. One with an `agent_id` uses only its own.
+
+`instance` has the same `cwd`, `agent_id`, `model`, `effort` and `units`, and:
+
+- `group`, `blueprint_name` (`string`) and `started` (`bool`).
+- `unit_sessions`: `{ "unit_title", "agent_id", "session_id", "removed"?, "replaced"? }` for each session that works or has worked as a Unit, so one title can appear several times. `removed` is `true` if the Unit was removed since, `replaced` if a newer session works as the Unit now; both are omitted otherwise. A Unit's current session has neither.
+- `launched_models`: `{ "agent_id", "session_id", "model", "effort"? }` for each session, the Manager's included, that was launched with a model. An entry goes away when another model is picked for that session.
+
+Both lists are omitted when empty.
+
+`start` prints what this call launched:
+
+```json
+{
+  "factory": "Acme",
+  "launched": [
+    {
+      "role": "manager",
+      "title": "Factory Manager",
+      "agent_id": "claude-code",
+      "result": { "ok": true, "session_id": "...", "launch": "tmux main:2" }
+    }
+  ]
+}
+```
+
+- `role`: `"manager"` or `"unit"`.
+- `result.session_id` is omitted for a session that did not appear within 30 s. That session is not in the factory.

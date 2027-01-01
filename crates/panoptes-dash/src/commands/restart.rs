@@ -2,9 +2,12 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::RestartArgs;
-use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
-use crate::tab_groups::TabGroupStore;
+use crate::commands::{
+    check_one_agent, forget_launched_models, load_factories, poll_sessions, print_warnings,
+    resolve_session, write_json, write_stdout,
+};
 use anyhow::{Result, bail};
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{RestartSessionResult, SessionEndpoint, SessionSnapshot};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -31,6 +34,8 @@ pub struct BulkRestartEntry {
 /// Exits non-zero if a single restart fails or if any session in `--all` fails.
 pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
+    let picked = ModelChoice::new(args.model.as_deref(), args.effort.as_deref());
+    let (factories, groups) = load_factories();
     let state = poll_sessions(&mut runtime.engine).await;
     let svc = runtime.engine.conversation_service();
 
@@ -41,9 +46,9 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
-        let result = svc
-            .restart_session(&endpoint, args.model.as_deref(), None)
-            .await?;
+        let reopen = factories.reopen_options(&groups, &endpoint, &picked);
+        let result = svc.restart_session(&endpoint, &reopen, None).await?;
+        forget_launched_models(&[endpoint], &picked);
         return if args.json {
             write_stdout(|w| write_json(w, &result))
         } else {
@@ -51,10 +56,6 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
         };
     }
 
-    let (groups, warning) = TabGroupStore::load_default();
-    if let Some(warning) = warning {
-        print_warnings(&[warning.to_string()]);
-    }
     let targets: Vec<&SessionSnapshot> = state
         .sessions
         .iter()
@@ -72,6 +73,7 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
                 .is_none_or(|g| groups.group_for(&s.agent_id, &s.session_id) == Some(g))
         })
         .collect();
+    check_one_agent(&targets, &picked)?;
 
     let mut entries = Vec::with_capacity(targets.len());
     let mut failures = 0usize;
@@ -80,17 +82,18 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
-        match svc
-            .restart_session(&endpoint, args.model.as_deref(), None)
-            .await
-        {
-            Ok(res) => entries.push(BulkRestartEntry {
-                agent_id: session.agent_id.clone(),
-                session_id: session.session_id.clone(),
-                ok: res.ok,
-                launch: res.launch,
-                error: None,
-            }),
+        let reopen = factories.reopen_options(&groups, &endpoint, &picked);
+        match svc.restart_session(&endpoint, &reopen, None).await {
+            Ok(res) => {
+                forget_launched_models(&[endpoint], &picked);
+                entries.push(BulkRestartEntry {
+                    agent_id: session.agent_id.clone(),
+                    session_id: session.session_id.clone(),
+                    ok: res.ok,
+                    launch: res.launch,
+                    error: None,
+                });
+            }
             Err(err) => {
                 failures += 1;
                 entries.push(BulkRestartEntry {

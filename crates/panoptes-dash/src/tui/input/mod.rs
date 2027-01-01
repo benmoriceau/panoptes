@@ -11,6 +11,7 @@ mod dashboard;
 mod detail;
 mod factory_input;
 mod factory_modal;
+mod factory_model;
 mod new_session;
 mod new_tab_group;
 mod restart_session;

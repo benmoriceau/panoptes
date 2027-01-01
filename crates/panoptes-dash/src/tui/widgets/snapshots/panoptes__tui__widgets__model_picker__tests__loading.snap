@@ -1,0 +1,7 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/model_picker.rs
+expression: "draw(&ModelPickerState::new(None), None)"
+---
+  Model:  (pick below or type an id)
+  Loading available models…
+  Effort: (pick a model first)

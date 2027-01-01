@@ -1,5 +1,6 @@
 //! Keys and paste handling for [`FactoryModalState`].
 
+use super::factory_model::FactoryModelOutcome;
 use crate::factories::FactoryStore;
 use crate::tui::action::Action;
 use crate::tui::keymap::{
@@ -101,10 +102,8 @@ impl FactoryModalState {
                     })
                 }
                 Some(BlueprintEditorCommand::DeleteUnit) => {
-                    if bp.focus == BlueprintField::Units && bp.selected_unit < bp.units.len() {
-                        bp.units.remove(bp.selected_unit);
-                        bp.selected_unit = bp.selected_unit.min(bp.units.len());
-                        bp.error = None;
+                    if bp.focus == BlueprintField::Units {
+                        bp.remove_selected_unit();
                     }
                     Transition::None
                 }
@@ -117,6 +116,7 @@ impl FactoryModalState {
                         bp.next_field();
                         Transition::None
                     }
+                    BlueprintField::RunsOn => Transition::Action(Action::OpenFactoryModelPicker),
                     BlueprintField::Units => {
                         let unit = if let Some(existing) = bp.units.get(bp.selected_unit) {
                             UnitEditorState::from_unit(bp.selected_unit, existing)
@@ -145,6 +145,7 @@ impl FactoryModalState {
                         }
                         Transition::None
                     }
+                    BlueprintField::RunsOn => Transition::None,
                     BlueprintField::Units => {
                         match cmd {
                             EditCommand::Down => bp.step_unit(true),
@@ -175,19 +176,18 @@ impl FactoryModalState {
                                     bp.error = None;
                                 }
                             }
+                            BlueprintField::RunsOn => {
+                                if ch == ' ' {
+                                    return Some(Action::OpenFactoryModelPicker);
+                                }
+                            }
                             BlueprintField::Units => match ch {
                                 'j' => bp.step_unit(true),
                                 'k' => bp.step_unit(false),
                                 'a' => {
                                     return self.open_add_unit();
                                 }
-                                'd' | 'x' => {
-                                    if bp.selected_unit < bp.units.len() {
-                                        bp.units.remove(bp.selected_unit);
-                                        bp.selected_unit = bp.selected_unit.min(bp.units.len());
-                                        bp.error = None;
-                                    }
-                                }
+                                'd' | 'x' => bp.remove_selected_unit(),
                                 ' ' => {
                                     let unit =
                                         if let Some(existing) = bp.units.get(bp.selected_unit) {
@@ -264,6 +264,7 @@ impl FactoryModalState {
                         }
                         Transition::None
                     }
+                    UnitField::RunsOn => Transition::Action(Action::OpenFactoryModelPicker),
                     UnitField::WorkInSubUnit => {
                         unit.work_in_sub_unit = !unit.work_in_sub_unit;
                         Transition::None
@@ -338,7 +339,7 @@ impl FactoryModalState {
                         }
                         Transition::None
                     }
-                    UnitField::Save => Transition::None,
+                    UnitField::RunsOn | UnitField::Save => Transition::None,
                 },
                 None => {
                     if let Some(ch) = typed_char(&key) {
@@ -381,11 +382,21 @@ impl FactoryModalState {
                                     unit.work_in_sub_unit = !unit.work_in_sub_unit;
                                 }
                             }
+                            UnitField::RunsOn => {
+                                if ch == ' ' {
+                                    return Some(Action::OpenFactoryModelPicker);
+                                }
+                            }
                             UnitField::Save => {}
                         }
                     }
                     Transition::None
                 }
+            },
+            FactoryModalView::ModelPicker(picker) => match picker.handle_key(key) {
+                FactoryModelOutcome::Stay(Some(action)) => Transition::Action(action),
+                FactoryModelOutcome::Stay(None) => Transition::None,
+                FactoryModelOutcome::Leave(view) => Transition::ToView(view),
             },
         };
 
@@ -403,6 +414,7 @@ impl FactoryModalState {
     pub fn paste(&mut self, text: &str) {
         match &mut self.view {
             FactoryModalView::List { .. } => {}
+            FactoryModalView::ModelPicker(picker) => picker.paste(text),
             FactoryModalView::BlueprintEditor(bp) => match bp.focus {
                 BlueprintField::Name => {
                     if bp.name.insert_str(text) > 0 {
@@ -414,7 +426,7 @@ impl FactoryModalState {
                         bp.error = None;
                     }
                 }
-                BlueprintField::Units | BlueprintField::Actions => {}
+                BlueprintField::RunsOn | BlueprintField::Units | BlueprintField::Actions => {}
             },
             FactoryModalView::UnitEditor { unit, .. } => match unit.focus {
                 UnitField::Title => {
@@ -432,7 +444,10 @@ impl FactoryModalState {
                         unit.error = None;
                     }
                 }
-                UnitField::DocumentList | UnitField::WorkInSubUnit | UnitField::Save => {}
+                UnitField::RunsOn
+                | UnitField::DocumentList
+                | UnitField::WorkInSubUnit
+                | UnitField::Save => {}
             },
         }
     }
@@ -488,8 +503,7 @@ fn save_unit_into(
     if let Some(idx) = unit.editing_index
         && idx < blueprint.units.len()
     {
-        blueprint.units[idx] = validated;
-        blueprint.selected_unit = idx;
+        blueprint.replace_unit(idx, validated);
     } else {
         blueprint.units.push(validated);
         blueprint.selected_unit = blueprint.units.len().saturating_sub(1);

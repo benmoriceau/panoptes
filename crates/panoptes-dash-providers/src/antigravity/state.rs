@@ -9,12 +9,18 @@ use super::discovery::{
     is_valid_session_id, list_annotation_files, list_brain_transcripts, list_presence_locks,
     query_lock_owners, read_live_hub_daemons, transcript_path,
 };
+use super::models::{
+    check_effort, check_level, is_listed, model_args, parse_agy_models_output, slug,
+};
 use super::peers::build_links;
 use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::{verify_owner, verify_send_target};
 use super::snapshot::{CandidateInputs, RankedSnapshot, build_snapshot, deduplicate_snapshots};
+use super::start_prompt::start_prompt;
 use super::summary_db::{DbStamp, DbSummaryRow, parse_timestamp_ms, read_summary_db};
-use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
+use panoptes_dash_core::adapter::{
+    AdapterError, AdapterResult, LaunchOptions, ModelChoice, PollContext, ReopenOptions,
+};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
@@ -22,7 +28,7 @@ use panoptes_dash_core::error::{
 use panoptes_dash_core::provider_support::jsonl::modified_ms;
 use panoptes_dash_core::provider_support::process::{is_process_alive, validate_model_name};
 use panoptes_dash_core::provider_support::{
-    CheckLaunch, Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd,
+    CheckLaunch, Deliver, Launch, Terminate, add_dir_args, lock_cache_or_reset, resolve_launch_cwd,
     system_check_launch, system_deliver, system_launch, system_terminate,
 };
 use panoptes_dash_core::terminal::{
@@ -488,31 +494,36 @@ impl AntigravityState {
         (self.env.deliver)(message, &verify)
     }
 
-    /// Launches a new interactive Antigravity CLI (`agy`) session in a terminal window/tab.
+    /// Launches a new interactive Antigravity CLI (`agy`) session in a terminal window/tab. Its
+    /// title and a rule against sub-agents go into the prompt (see `start_prompt`).
     pub fn start_session(
         &self,
         params: &StartSessionParams,
         options: &LaunchOptions,
     ) -> Result<StartSessionResult, StartSessionError> {
         let cwd = resolve_launch_cwd(params.cwd.as_deref(), dirs::home_dir().as_deref(), None)?;
-        let mut args = Vec::new();
-        if let Some(model) = params
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let clean = validate_model_name(model).map_err(StartSessionError::InvalidModel)?;
-            args.push(format!("--model={clean}"));
+        let choice = ModelChoice::new(params.model.as_deref(), params.effort.as_deref())
+            .validated(
+                StartSessionError::InvalidModel,
+                StartSessionError::InvalidEffort,
+            )?;
+        self.check_effort(&choice)
+            .map_err(StartSessionError::InvalidEffort)?;
+        if choice.model.is_none() && choice.effort.is_some() {
+            return Err(StartSessionError::InvalidEffort(
+                "choose a model for it".into(),
+            ));
         }
-        if let Some(prompt) = params
-            .prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        let mut args = model_args(&choice);
+        args.extend(add_dir_args(&params.context_files, &cwd)?);
+        let prompt = start_prompt(
+            params.title.as_deref(),
+            params.prompt.as_deref(),
+            params.allow_subagents != Some(false),
+        )?;
+        if let Some(prompt) = prompt {
             args.push("--prompt-interactive".to_string());
-            args.push(prompt.to_string());
+            args.push(prompt);
         }
         let cmd = LaunchCommand {
             program: "agy".to_string(),
@@ -529,21 +540,26 @@ impl AntigravityState {
     }
 
     /// Resumes a closed Antigravity CLI conversation: after [`verify_resume_target`], runs
-    /// `agy --conversation=<id> [--model=<model>]` in a new terminal window/tab, in the
+    /// `agy --conversation=<id> [--model=<model> [--effort=<level>]]` in a new terminal window/tab, in the
     /// conversation's workspace (the home directory when it has none). A workspace that no
     /// longer exists is refused rather than replaced, so the agent never works in the wrong
     /// directory.
     pub fn resume_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> Result<ResumeSessionResult, ResumeSessionError> {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             ResumeSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         verify_resume_target(&app_dirs, session)?;
-        let cmd = reopen_command(session, model, options)?;
+        let reopen = self
+            .checked_reopen(session, reopen)
+            .map_err(ResumeSessionError::InvalidEffort)?;
+        // Listing the models takes seconds: something may have reopened it meanwhile.
+        verify_resume_target(&app_dirs, session)?;
+        let cmd = reopen_command(session, &reopen, options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -553,7 +569,7 @@ impl AntigravityState {
 
     /// Restarts an Antigravity CLI conversation: if live, re-verifies the presence lock and
     /// `agy` CLI process (refusing IDE hubs), terminates it with `SIGTERM`, and reopens it via
-    /// `agy --conversation=<id> [--model=<model>]`.
+    /// `agy --conversation=<id> [--model=<model> [--effort=<level>]]`.
     ///
     /// Whatever can refuse the restart is checked before the process is stopped, so that a
     /// refused conversation is left running. Those checks take time, so right before the signal
@@ -563,19 +579,22 @@ impl AntigravityState {
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> Result<RestartSessionResult, RestartSessionError> {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             RestartSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         let runner = &*self.env.runner;
+        let reopen = &self
+            .checked_reopen(session, reopen)
+            .map_err(RestartSessionError::InvalidEffort)?;
         if session.status.is_open()
             && let Some(verified) = unless_exited(verify_send_target(&app_dirs, runner, session))?
             && let Some(pid) = verified.pid
         {
             verify_restart_target(&app_dirs, runner, session, pid)?;
-            (self.env.check_launch)(&reopen_command(session, model, options)?)?;
+            (self.env.check_launch)(&reopen_command(session, reopen, options)?)?;
             if let Some((pid, _)) = unless_exited(verify_owner(&app_dirs, runner, session))? {
                 (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
             }
@@ -586,12 +605,45 @@ impl AntigravityState {
             ..session.clone()
         };
         verify_resume_target(&app_dirs, &closed)?;
-        let cmd = reopen_command(session, model, options)?;
+        let cmd = reopen_command(session, reopen, options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(RestartSessionResult {
             ok: true,
             launch: Some(launch),
         })
+    }
+
+    /// `reopen`, on the model `session` last ran on if none is chosen: `agy` does not restore it.
+    /// A model that `agy` no longer lists is left out.
+    ///
+    /// # Errors
+    /// Why `agy` would reject the effort.
+    fn checked_reopen(
+        &self,
+        session: &SessionSnapshot,
+        reopen: &ReopenOptions,
+    ) -> Result<ReopenOptions, String> {
+        let mut reopen = reopen.clone();
+        if reopen.model.model.is_none() {
+            let last = session.usage.as_ref().and_then(|u| u.model.as_deref());
+            let listed = last.filter(|slug| is_listed(&self.list_models(), slug));
+            reopen.model = ModelChoice::new(listed, None);
+        }
+        self.check_effort(&reopen.model)?;
+        Ok(reopen)
+    }
+
+    /// Checks that `agy` can take `choice`. Runs `agy models`, which takes seconds, only if it
+    /// has both a model and an effort.
+    ///
+    /// # Errors
+    /// Why `agy` would reject it.
+    fn check_effort(&self, choice: &ModelChoice) -> Result<(), String> {
+        check_effort(choice)?;
+        if choice.model.is_none() || choice.effort.is_none() {
+            return Ok(());
+        }
+        check_level(&self.list_models(), choice)
     }
 
     /// Lists available models by running `agy models` through [`CommandRunner`].
@@ -606,19 +658,23 @@ impl AntigravityState {
         parse_agy_models_output(&output.stdout_text())
     }
 
-    /// Switches the model of a live Antigravity CLI session by typing `/model <model>` into
-    /// its verified terminal.
+    /// Switches the model of a live Antigravity CLI session by typing `/model <slug>` into
+    /// its verified terminal. The slug carries the effort level, if one is given.
     pub fn set_model(
         &self,
         session: &SessionSnapshot,
         model: &str,
+        effort: Option<&str>,
     ) -> Result<SetModelResult, SetModelError> {
         let clean = validate_model_name(model).map_err(SetModelError::InvalidModel)?;
+        self.check_effort(&ModelChoice::new(Some(&clean), effort))
+            .map_err(SetModelError::InvalidEffort)?;
+        let slug = slug(&clean, effort);
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             SetModelError::Failed(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         let verify = || verify_send_target(&app_dirs, &*self.env.runner, session);
-        let command = sanitize_message(&format!("/model {clean}"))?;
+        let command = sanitize_message(&format!("/model {slug}"))?;
         let sent = (self.env.deliver)(&command, &verify)?;
         Ok(SetModelResult {
             ok: sent.ok,
@@ -646,14 +702,15 @@ fn unless_exited<T>(verified: Result<T, SendError>) -> Result<Option<T>, Restart
 /// exist (the home directory when it has none).
 fn reopen_command(
     session: &SessionSnapshot,
-    model: Option<&str>,
+    reopen: &ReopenOptions,
     options: &LaunchOptions,
 ) -> Result<LaunchCommand, ResumeSessionError> {
     let home = dirs::home_dir();
+    let cwd = resolve_launch_cwd(session.cwd.as_deref(), home.as_deref(), home.as_deref())?;
     Ok(LaunchCommand {
         program: "agy".to_string(),
-        args: resume_args(&session.session_id, model),
-        cwd: resolve_launch_cwd(session.cwd.as_deref(), home.as_deref(), home.as_deref())?,
+        args: resume_args(&session.session_id, &cwd, reopen)?,
+        cwd,
         anchor_pid: options.anchor_pid,
     })
 }
@@ -719,30 +776,6 @@ fn compute_live_sessions(
         }
     }
     live
-}
-
-/// Parses `agy models` stdout (`<id>\t<Display Name>` per line), skipping status lines without
-/// a tab separator or with invalid model ids.
-pub(super) fn parse_agy_models_output(stdout: &str) -> Vec<ModelOption> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for line in stdout.lines() {
-        let Some((raw_id, raw_name)) = line.split_once('\t') else {
-            continue;
-        };
-        let Ok(id) = validate_model_name(raw_id) else {
-            continue;
-        };
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let display_name = raw_name.trim();
-        out.push(ModelOption {
-            id,
-            display_name: (!display_name.is_empty()).then(|| display_name.to_string()),
-        });
-    }
-    out
 }
 
 #[cfg(test)]

@@ -16,8 +16,11 @@ use super::AGENT_ID;
 use super::discovery::{
     AppDir, is_lock_held, is_valid_session_id, query_lock_owners, transcript_path,
 };
+use super::models::model_args;
 use super::snapshot::Surface;
-use panoptes_dash_core::error::ResumeSessionError;
+use panoptes_dash_core::adapter::ReopenOptions;
+use panoptes_dash_core::error::{ResumeSessionError, StartSessionError};
+use panoptes_dash_core::provider_support::add_dir_args;
 use panoptes_dash_core::terminal::CommandRunner;
 use panoptes_dash_protocol::SessionSnapshot;
 use std::path::{Path, PathBuf};
@@ -115,14 +118,21 @@ fn verify_conversation(
     Ok(())
 }
 
-/// The `agy` arguments that resume conversation `session_id` (optionally with `model`), each as
-/// a single `--flag=value` argument so neither value can be read as a separate flag.
-pub(super) fn resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
+/// The `agy` arguments that resume conversation `session_id` in `dir` with `reopen`, each as a
+/// single `--flag=value` argument so no value can be read as a separate flag. A rule against
+/// sub-agents needs no argument: it is in the conversation's first prompt.
+///
+/// # Errors
+/// [`StartSessionError::InvalidContextFile`] for a path with control characters.
+pub(super) fn resume_args(
+    session_id: &str,
+    dir: &Path,
+    reopen: &ReopenOptions,
+) -> Result<Vec<String>, StartSessionError> {
     let mut args = vec![format!("--conversation={session_id}")];
-    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        args.push(format!("--model={model}"));
-    }
-    args
+    args.extend(model_args(&reopen.model));
+    args.extend(add_dir_args(&reopen.context_files, dir)?);
+    Ok(args)
 }
 
 /// The presence locks of conversation `session_id` that a process holds, in any `<appDataDir>`.
@@ -149,6 +159,7 @@ mod tests {
     use crate::antigravity::test_support::{
         AntigravityHome, OTHER_LIVE_PID, live_pid, lsof_output, session_snapshot,
     };
+    use panoptes_dash_core::adapter::ModelChoice;
     use panoptes_dash_core::terminal::testing::FakeRunner;
     use panoptes_dash_protocol::SessionStatus;
     use serde_json::{Value, json};
@@ -297,13 +308,45 @@ mod tests {
     }
 
     #[test]
-    fn resume_args_keep_the_id_attached_to_its_flag() {
-        assert_eq!(resume_args(ID, None), [format!("--conversation={ID}")]);
+    fn resume_args_restore_the_folders_and_need_nothing_for_the_rule() {
+        let root = tempfile::TempDir::new().unwrap();
+        let (docs, work) = (root.path().join("docs"), root.path().join("work"));
+        for (dir, file) in [(&docs, "a.md"), (&work, "b.md")] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        let reopen = ReopenOptions {
+            allow_subagents: Some(false),
+            context_files: vec![
+                docs.join("a.md").display().to_string(),
+                work.join("b.md").display().to_string(),
+            ],
+            ..ReopenOptions::default()
+        };
+        let add_dir = format!("--add-dir={}", docs.display());
         assert_eq!(
-            resume_args(ID, Some("gemini-4-neon-high")),
+            resume_args(ID, &work, &reopen).unwrap(),
+            [format!("--conversation={ID}"), add_dir]
+        );
+    }
+
+    #[test]
+    fn resume_args_keep_the_id_attached_to_its_flag() {
+        assert_eq!(
+            resume_args(ID, Path::new("/work"), &ReopenOptions::default()).unwrap(),
+            [format!("--conversation={ID}")]
+        );
+        assert_eq!(
+            resume_args(
+                ID,
+                Path::new("/work"),
+                &ModelChoice::new(Some("gemini-4-neon"), Some("high")).into()
+            )
+            .unwrap(),
             [
                 format!("--conversation={ID}"),
-                "--model=gemini-4-neon-high".into()
+                "--model=gemini-4-neon".into(),
+                "--effort=high".into()
             ]
         );
     }

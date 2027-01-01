@@ -34,10 +34,13 @@ Identifies an agent provider (returned by `agent.handshake`, and listed in `Dash
 | `protocol_version` | `string` | Required | Protocol version spoken by the provider (currently `"0.1.0"`). |
 | `supports_poll` | `bool` | Optional (`true`) | Core may call `agent.list_sessions`, `agent.list_links`, and `agent.get_conversation`. |
 | `supports_push` | `bool` | Optional (`false`) | Provider emits asynchronous push notifications. |
-| `supports_send_message` | `bool` | Optional (`false`) | Provider implements `agent.send_message`. Core never sends messages to a provider that leaves this `false`. |
+| `supports_send_message` | `bool` | Optional (`false`) | Provider implements `agent.send_message`. Core never sends messages to a provider that leaves this `false`. Factories need this flag and `supports_start_session`. |
 | `supports_start_session` | `bool` | Optional (`false`) | Provider implements `agent.start_session`. Dashboard only offers providers with this flag in the `+` "Start New Session" picker. |
 | `supports_resume_session` | `bool` | Optional (`false`) | Provider implements `agent.resume_session`. Dashboard only resumes closed sessions of providers with this flag (`s` on a closed tile, `panoptes resume`). |
+| `supports_restart_session` | `bool` | Optional (`false`) | Provider implements `agent.restart_session`. Dashboard only restarts sessions of providers with this flag (`R`, `panoptes restart`). |
+| `supports_model_selection` | `bool` | Optional (`false`) | Provider implements `agent.set_model`, and optionally `agent.list_models`. |
 | `supports_set_title` | `bool` | Optional (`false`) | Provider implements `agent.set_title` to update a session's concise functional title (max 5 words). |
+| `supports_subagent_block` | `bool` | Optional (`false`) | The agent itself enforces `allow_subagents: false` of `agent.start_session`. Without it, users are warned that sub-agents are off only by a rule in the prompt. |
 
 ### 2.2 `SessionStatus`
 
@@ -201,6 +204,8 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
 {
   "cwd": "/path/to/repo",
   "prompt": "Add unit tests for the new endpoint",
+  "model": "opus",
+  "effort": "high",
   "title": "Backend API",
   "allow_subagents": false,
   "context_files": ["/docs/api.md"]
@@ -209,9 +214,11 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
 
   - `cwd` (`string?`, optional, omitted when `null`): working directory for the new session. Must not contain control characters; blank strings normalize to `null` (provider default).
   - `prompt` (`string?`, optional, omitted when `null`): initial prompt to pass when starting the session. Blank strings normalize to `null`; non-empty prompts are sanitized with the same rules as `agent.send_message` (max `16_000` chars).
-  - `title` (`string?`, optional, omitted when `null`): display name / tile title to pass when starting the session (for Claude Code, `--name=<title>`). Must not contain control characters; blank strings normalize to `null`.
-  - `allow_subagents` (`bool?`, optional, omitted when `null`): enables (`true`) or disables (`false`) sub-agents in the launched session (for Claude Code, `false` passes `--disallowed-tools=Agent,Task`).
-  - `context_files` (`string[]`, optional, omitted when empty): file paths attached to the session as extra context (for Claude Code, deduplicated `--add-dir=<parent_dir>` flags excluding `cwd`). Must not contain control characters.
+  - `model` (`string?`, optional, omitted when `null`): model identifier or alias to launch with, at most `128` characters, without whitespace or control characters and not starting with `-`. Blank strings normalize to `null` (provider default).
+  - `effort` (`string?`, optional, omitted when `null`): effort level for that model, in the provider's own words (see [2.11](#211-model-selection-and-session-restarts)). The core checks only its form: 1 to 32 ASCII letters, digits, `.`, `_` or `-`, not starting with `-`. The provider decides whether the model accepts the level, and what a level without a `model` means (the Antigravity provider refuses it).
+  - `title` (`string?`, optional, omitted when `null`): display name / tile title to pass when starting the session (for Claude Code, `--name=<title>`; for Antigravity, which has no such option, a first prompt line `[Panoptes Title] <title>` that `panoptes` reads back, so it needs a prompt). Must not contain control characters; blank strings normalize to `null`.
+  - `allow_subagents` (`bool?`, optional, omitted when `null`): enables (`true`) or disables (`false`) sub-agents in the launched session (for Claude Code, `false` passes `--disallowed-tools=Agent,Task`; Antigravity cannot block them, so `false` only adds a rule to the prompt).
+  - `context_files` (`string[]`, optional, omitted when empty): file paths attached to the session as extra context (for Claude Code and Antigravity, deduplicated `--add-dir=<parent_dir>` flags excluding `cwd`; paths that do not exist are left out). Must not contain control characters.
 
 - **`StartSessionResult`**:
 
@@ -231,7 +238,7 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
 
 Used by `agent.resume_session` and `panoptes resume` (`--json` prints the result).
 
-- **`ResumeSessionParams`**: `{ "session_id": string }` (required): the closed session to reopen.
+- **`ResumeSessionParams`**: `{ "session_id": string, "model"?: string, "effort"?: string, "allow_subagents"?: bool, "context_files"?: string[] }`: the closed session to reopen, and optionally the model and effort level to reopen it with (same rules as in `StartSessionParams`). For a session of a factory, `allow_subagents` and `context_files` are always what the factory sets for it now, since an agent may not restore them. If the user picked no model, `effort` comes without a `model`: it belongs to the model the factory launched the session with, so apply it to the model the session already has.
 - **`ResumeSessionResult`**:
 
 ```json
@@ -243,6 +250,28 @@ Used by `agent.resume_session` and `panoptes resume` (`--json` prints the result
 
   - `ok` (`bool`): whether the session was reopened.
   - `launch` (`string?`, omitted when `null`): human-readable launch description (or failure reason when `ok` is `false`).
+
+### 2.11 Model Selection and Session Restarts
+
+- **`ModelOption`** (listed by `agent.list_models` as `{"models": ModelOption[]}`):
+
+```json
+{
+  "id": "opus",
+  "display_name": "Opus (latest)",
+  "effort_levels": ["low", "medium", "high"]
+}
+```
+
+  - `id` (`string`): identifier or alias to pass back as `model`.
+  - `display_name` (`string?`, omitted when `null`): human-readable label.
+  - `effort_levels` (`string[]`, omitted when empty): the effort levels this model accepts, lowest to highest, in the provider's own words. Empty means that its effort cannot be chosen. `panoptes` defines no scale of its own: it shows these names and hands the chosen one back as `effort`. Levels that break the form rules of `effort` are not shown.
+
+- **`RestartSessionParams`**: the same fields as `ResumeSessionParams`. The result, `RestartSessionResult`, has the same fields as `ResumeSessionResult`.
+- **`SetModelParams`**: `{ "session_id": string, "model": string, "effort"?: string }`: the open session to switch to another model.
+- **`SetModelResult`**: `{ "ok": bool, "detail"?: string }`: whether the change was delivered, and how (or why it failed).
+
+`effort` was added without a protocol version change: a plugin that does not know the field ignores it and runs at its own default level. Plugins that list no `effort_levels` are never offered one in the dashboard.
 
 ---
 
@@ -329,10 +358,14 @@ sequenceDiagram
         Plug-->>Core: "{conversation: ...}"
         Core->>Plug: "agent.send_message {session_id, message} (3s timeout)"
         Plug-->>Core: "{ok: true, delivery: ...}"
-        Core->>Plug: "agent.start_session {cwd?, prompt?} (5s timeout)"
+        Core->>Plug: "agent.start_session {cwd?, prompt?, model?, effort?, ...} (5s timeout)"
         Plug-->>Core: "{ok: true, session_id?: ..., launch?: ...}"
-        Core->>Plug: "agent.resume_session {session_id} (5s timeout)"
+        Core->>Plug: "agent.resume_session {session_id, model?, effort?, ...} (5s timeout)"
         Plug-->>Core: "{ok: true, launch?: ...}"
+        Core->>Plug: "agent.restart_session {session_id, model?, effort?, ...} (5s timeout)"
+        Plug-->>Core: "{ok: true, launch?: ...}"
+        Core->>Plug: "agent.set_model {session_id, model, effort?} (3s timeout)"
+        Plug-->>Core: "{ok: true, detail?: ...}"
     end
 
     Core->>Plug: "agent.shutdown (250ms timeout)"
@@ -350,6 +383,9 @@ sequenceDiagram
 | `agent.send_message` | `3 s` | Only invoked if `supports_send_message` is `true` and the session is verified in the plugin's own poll. |
 | `agent.start_session` | `5 s` | Only invoked if `supports_start_session` is `true`. |
 | `agent.resume_session` | `5 s` | Only invoked if `supports_resume_session` is `true`, for a closed session from the plugin's own poll. |
+| `agent.restart_session` | `5 s` | Only invoked if `supports_restart_session` is `true`, for a session from the plugin's own poll that is not waiting for input. |
+| `agent.list_models` | `1500 ms` | On-demand when a model is being chosen, or for `model --list`. |
+| `agent.set_model` | `3 s` | Only invoked if `supports_model_selection` is `true`, for an open session from the plugin's own poll that is not waiting for input. |
 | `agent.shutdown` | `250 ms` RPC + `250 ms` exit wait | The core closes the plugin's `stdin` after the RPC. Process is killed (`SIGKILL`) if it does not exit in time; `kill_on_drop(true)` also cleans up on drop. |
 
 The dashboard waits up to `850 ms` per refresh for `agent.list_sessions` and `agent.list_links` together. An answer that needs longer (but stays within the timeouts above) is used when it arrives.
@@ -367,8 +403,11 @@ All method string constants live in `panoptes_dash_protocol::methods`.
 | `agent.list_links` | `supports_poll` | None | `{"links": SessionLink[]}` | Treated as no links (`[]`). |
 | `agent.get_conversation` | `supports_poll` | Required `{"session_id": string}` | `{"conversation": SessionConversation}` | Treated as empty transcript. |
 | `agent.send_message` | `supports_send_message` | Required `{"session_id": string, "message": string, "from"?: SessionEndpoint}` | `SendMessageResult` | Mapped to `SendError::Unsupported`. |
-| `agent.start_session` | `supports_start_session` | Optional `{"cwd"?: string, "prompt"?: string}` | `StartSessionResult` | Mapped to `StartSessionError::Unsupported`. |
-| `agent.resume_session` | `supports_resume_session` | Required `{"session_id": string}` | `ResumeSessionResult` | Mapped to `ResumeSessionError::Unsupported`. |
+| `agent.start_session` | `supports_start_session` | `StartSessionParams` (every field optional) | `StartSessionResult` | Mapped to `StartSessionError::Unsupported`. |
+| `agent.resume_session` | `supports_resume_session` | Required `{"session_id": string, "model"?: string, "effort"?: string, "allow_subagents"?: bool, "context_files"?: string[]}` | `ResumeSessionResult` | Mapped to `ResumeSessionError::Unsupported`. |
+| `agent.restart_session` | `supports_restart_session` | Required `{"session_id": string, "model"?: string, "effort"?: string, "allow_subagents"?: bool, "context_files"?: string[]}` | `RestartSessionResult` | Mapped to `RestartSessionError::Unsupported`. |
+| `agent.list_models` | Always allowed | None | `{"models": ModelOption[]}` | Treated as no models (`[]`). |
+| `agent.set_model` | `supports_model_selection` | Required `{"session_id": string, "model": string, "effort"?: string}` | `SetModelResult` | Mapped to `SetModelError::Unsupported`. |
 | `agent.shutdown` | Always called | None | `{"ok": true}` | Ignored; host still closes `stdin`, waits `250 ms`, then kills process. |
 
 Behavioral rules:
@@ -382,6 +421,7 @@ Behavioral rules:
 - **Session launching (`agent.start_session`)**:
   - Only called when the plugin's manifest sets `supports_start_session: true`.
   - `cwd` is rejected if it contains control characters; `prompt` (when non-blank) is pre-sanitized by the core with the same rules as `agent.send_message`.
+  - If the answer has no `session_id`, a factory finds its session by `title`: report the session with that `title` or `peer_name` (ASCII case is ignored), and with the folder it was launched in as its `cwd`. A session that reports another `cwd` is not taken, as other factories use the same titles; one that reports none is. Report `started_at_ms` too: if several sessions fit, the launches take them oldest first, and one without a start time last. Without the title, a session can join its Unit only between 10 seconds and 2 minutes after the launch, and only if it reports that folder, is the one new session there, and no other launch of the agent is waiting there.
   - Returning `{"ok": false, "launch": "..."}` is reported as a launch failure (`StartSessionError::Launch`).
 - **Session resuming (`agent.resume_session`)**:
   - Only called when the plugin's manifest sets `supports_resume_session: true`, and only for a session that this plugin's own poll reported and that is `"close"` there (never for pushed-only sessions, and never for open ones: those are switched to instead).
@@ -439,7 +479,7 @@ For a complete, step-by-step implementation playbook covering discovery, protoco
 
 #### Rust SDK (`panoptes_dash_protocol::sdk`)
 
-1. Implement `PluginHandler` — only `manifest` and `list_sessions` are required; `list_links`, `get_conversation`, `send_message`, `start_session`, `resume_session`, and `on_shutdown` have default implementations.
+1. Implement `PluginHandler` — only `manifest` and `list_sessions` are required; `list_links`, `get_conversation`, `send_message`, `start_session`, `resume_session`, `restart_session`, `list_models`, `set_model`, `set_title`, and `on_shutdown` have default implementations.
 2. Start the stdio loop with `panoptes_dash_protocol::sdk::run_stdio_plugin(handler)`.
 3. For background pushes, obtain a `NotificationEmitter` via `stdout_emitter()` (shares the same `Mutex` writer lock as replies, so lines never interleave).
 4. Unit-test handlers with `sdk::handle_request(&mut handler, request)` or `sdk::run_plugin(handler, reader, &emitter)`.

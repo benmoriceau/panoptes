@@ -5,10 +5,11 @@
 
 mod detail;
 mod factory;
+mod factory_model;
 mod filter;
 mod modal;
+mod model_picker;
 mod notice;
-mod pending;
 mod selection;
 mod tabs;
 mod text_area;
@@ -18,16 +19,15 @@ pub use factory::{
     BlueprintActionButton, BlueprintEditorState, BlueprintField, FactoryInputState,
     FactoryModalState, FactoryModalView, UnitEditorState, UnitField,
 };
+pub use factory_model::{FactoryModelField, FactoryModelState};
 pub use filter::{SortMode, StatusFilter};
 pub use modal::{
     AssignTabGroupState, AssignTarget, BulkScope, ConfirmDeleteState, ConfirmDeleteTabGroupState,
     Modal, ModelApplyMode, NewSessionField, NewSessionState, NewTabGroupField, NewTabGroupState,
     RestartField, RestartSessionState, SelectModelField, SelectModelState,
 };
+pub use model_picker::ModelPickerState;
 pub use notice::{NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, Notice};
-#[cfg(test)]
-pub use pending::PENDING_ATTACHMENT_TTL_MS;
-pub use pending::{PendingAttachment, PendingAttachments};
 pub use selection::Selection;
 pub use tabs::{ActiveTab, TabSummary, neighbour_tab, numbered_tab, tab_index, tab_summaries};
 pub use text_area::TextArea;

@@ -4,7 +4,8 @@
 use super::App;
 use crate::tui::action::Effect;
 use crate::tui::state::{
-    ComposerState, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, find_session,
+    ComposerState, FactoryModalView, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS,
+    find_session,
 };
 use panoptes_dash_protocol::{
     DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
@@ -33,21 +34,8 @@ impl App {
             self.now_ms,
         );
         let mut effects = Vec::new();
-        let mut bound_unit = false;
-        for (group, unit_title, ep) in discovered.matched_units {
-            if self.factories.bind_unit_session(&group, &unit_title, ep) {
-                bound_unit = true;
-            }
-        }
-        let mut titled_any = false;
-        for (ep, expected) in discovered.matched_titles {
-            if panoptes_dash_protocol::title::validate_session_title(&expected).is_ok()
-                && self.session_titles.set(&ep, &expected).is_ok()
-            {
-                titled_any = true;
-            }
-        }
-        if bound_unit || titled_any {
+        let recorded = discovered.record(&mut self.factories, &mut self.session_titles);
+        if recorded.units || recorded.titles {
             self.session_titles
                 .apply_to_sessions(&mut self.state.sessions);
             self.factories
@@ -57,10 +45,10 @@ impl App {
         if discovered.assigned_any {
             effects.push(self.save_tab_groups());
         }
-        if bound_unit {
+        if recorded.units {
             effects.push(self.save_factories());
         }
-        if titled_any {
+        if recorded.titles {
             effects.push(Effect::SaveSessionTitles(self.session_titles.clone()));
         }
         if let Some(dir) = self.group_summaries.persist_dir() {
@@ -120,11 +108,24 @@ impl App {
         }
     }
 
+    /// Once `target` runs on a model the user picked, the effort its factory launched it with
+    /// must not follow it there. Returns the save this needs, if any.
+    fn forget_launched_model(&mut self, target: &SessionEndpoint) -> Vec<Effect> {
+        let forgotten = self.factories.forget_model(target);
+        forgotten
+            .then(|| self.save_factories())
+            .into_iter()
+            .collect()
+    }
+
     pub(super) fn on_session_restarted(
         &mut self,
+        target: &SessionEndpoint,
         label: &str,
+        picked: bool,
         result: Result<RestartSessionResult, String>,
-    ) {
+    ) -> Vec<Effect> {
+        let changed = picked && result.as_ref().is_ok_and(|restarted| restarted.ok);
         match result {
             Ok(restarted) => {
                 let via = restarted
@@ -136,6 +137,10 @@ impl App {
             }
             Err(err) => self.warn(format!("Restart failed ({label}): {err}"), NOTICE_LONG_MS),
         }
+        if changed {
+            return self.forget_launched_model(target);
+        }
+        Vec::new()
     }
 
     pub(super) fn on_models_loaded(
@@ -146,21 +151,17 @@ impl App {
         let models = result.unwrap_or_default();
         match &mut self.modal {
             Modal::RestartSession(dialog) if dialog.agent_id == agent_id => {
-                dialog.models = Some(models);
-                let max_row = dialog.model_row_count().saturating_sub(1);
-                dialog.selected_model = dialog.selected_model.min(max_row);
+                dialog.picker.set_models(models, None);
             }
             Modal::SelectModel(dialog) if dialog.agent_id == agent_id => {
-                if let Some(current) = dialog.current_model.as_deref()
-                    && let Some(idx) = models
-                        .iter()
-                        .position(|m| m.id.eq_ignore_ascii_case(current))
-                {
-                    dialog.selected_model = idx;
-                } else {
-                    dialog.selected_model = 0;
+                dialog
+                    .picker
+                    .set_models(models, dialog.current_model.as_deref());
+            }
+            Modal::Factory(modal) => {
+                if let FactoryModalView::ModelPicker(dialog) = &mut modal.view {
+                    dialog.models_loaded(agent_id, models);
                 }
-                dialog.models = Some(models);
             }
             _ => {}
         }
@@ -168,10 +169,12 @@ impl App {
 
     pub(super) fn on_model_set(
         &mut self,
+        target: &SessionEndpoint,
         label: &str,
         model: &str,
         result: Result<SetModelResult, String>,
-    ) {
+    ) -> Vec<Effect> {
+        let changed = result.as_ref().is_ok_and(|set| set.ok);
         match result {
             Ok(set) => {
                 let via = set
@@ -186,6 +189,10 @@ impl App {
                 NOTICE_LONG_MS,
             ),
         }
+        if changed {
+            return self.forget_launched_model(target);
+        }
+        Vec::new()
     }
 
     pub(super) fn on_dismiss_done(&mut self, label: &str, result: Result<(), String>) {
@@ -294,8 +301,10 @@ impl App {
         ticket: u64,
         agent_id: &str,
         display_name: &str,
+        folder: Option<String>,
         result: Result<StartSessionResult, String>,
     ) -> Vec<Effect> {
+        self.pending_attachments.set_resolved_cwd(ticket, folder);
         match result {
             Ok(started) => {
                 let via = started
@@ -333,6 +342,9 @@ impl App {
                                     endpoint.clone(),
                                 );
                             }
+                            bound_unit |=
+                                self.factories
+                                    .record_model(group, &endpoint, &p.factory_model);
                             self.tab_groups.contains_group(group)
                                 && self.tab_groups.group_for(agent_id, &session_id).is_none()
                                 && if p.is_control_plane {

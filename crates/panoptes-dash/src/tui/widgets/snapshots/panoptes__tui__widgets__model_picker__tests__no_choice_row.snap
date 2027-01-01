@@ -1,0 +1,9 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/model_picker.rs
+expression: "draw(&loaded(Some(\"(keep current)\")), None)"
+---
+  Model:  (pick below or type an id)
+  ▸ (keep current)
+    opus
+    haiku
+  Effort: (pick a model first)

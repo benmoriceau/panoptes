@@ -158,25 +158,25 @@ panoptes send <session-id> "Add unit tests for the new endpoint"
 panoptes send <session-id> "Continue" --json
 
 # Start a new session for a launchable provider in a new terminal tab/window
-panoptes start <agent-id> --cwd /path/to/repo [--model <model>]
+panoptes start <agent-id> --cwd /path/to/repo [--model <model> [--effort <level>]]
 panoptes start <agent-id> --cwd /path/to/repo --prompt "Audit the API routes" --json
 
 # Resume a closed session with its agent's resume command, in a new terminal tab/window
 # (full ID or unique prefix; the provider must support resuming)
-panoptes resume <session-id> [--model <model>]
+panoptes resume <session-id> [--model <model> [--effort <level>]]
 panoptes resume <session-id> --json
 
 # Restart one session (stops the live process with SIGTERM and resumes with the latest CLI)
 # or restart all open sessions (optionally filtered by --agent or --group). A session that
 # cannot be reopened, or whose process cannot be identified for certain, is refused and left
 # running.
-panoptes restart <session-id> [--model <model>]
-panoptes restart --all [--agent <agent-id>] [--group <group>] [--model <model>] [--json]
+panoptes restart <session-id> [--model <model> [--effort <level>]]
+panoptes restart --all [--agent <agent-id>] [--group <group>] [--model <model> [--effort <level>]] [--json]
 
-# List available models for a provider, or switch models live (/model) or via --restart
+# List available models for a provider (id, name and effort levels, tab-separated), or switch models live (/model) or via --restart
 panoptes model --list <agent-id> [--json]
-panoptes model <session-id> --set <model> [--restart] [--json]
-panoptes model --all --set <model> [--agent <agent-id>] [--group <group>] [--restart] [--json]
+panoptes model <session-id> --set <model> [--effort <level>] [--restart] [--json]
+panoptes model --all --set <model> [--effort <level>] [--agent <agent-id>] [--group <group>] [--restart] [--json]
 
 # Persist, read, or clear a group control plane's live bullet-list status summary
 panoptes summary set <group> [--action "<ongoing action>"]... [--idle "<idle sessions>"] [--json]
@@ -184,8 +184,8 @@ panoptes summary get [<group>] [--json]
 panoptes summary clear <group> [--json]
 
 # Create, inspect, start, and message factories (blueprints, restricted Manager, and Units)
-panoptes factory create <name> [--cwd <dir>] [--json]
-panoptes factory add-unit <factory> --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--json]
+panoptes factory create <name> [--cwd <dir>] [--agent <id>] [--model <model> [--effort <level>]] [--json]
+panoptes factory add-unit <factory> --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--agent <id>] [--model <model> [--effort <level>]] [--json]
 panoptes factory remove-unit <factory> "<unit title>" [--json]
 panoptes factory list [--json]
 panoptes factory show <name> [--json]
@@ -197,9 +197,74 @@ panoptes factory ask <name> "<request>" [--json]
 panoptes --plugin ./target/release/examples/mock_custom_agent
 ```
 
+`--effort` sets the effort level of the model given with it, in the provider's own words; `model
+--list` shows the levels each model accepts. Claude Code cannot change it in a running session, so
+`model --set <model> --effort <level>` fails there without `--restart`. For Antigravity, `--list` prints one
+row per model with its levels (`gemini-4-neon`); full slugs such as `gemini-4-neon-high` still work as
+a model.
+
+A model belongs to one agent. `restart --all` and `model --all` with a model therefore change nothing and
+exit with status `1` if the matching sessions belong to several agents: choose one with `--agent`.
+
+A factory's Manager and Units run on the agent, model and effort of its blueprint. A Unit with an agent
+of its own takes nothing from the blueprint: what it leaves out is that agent's default. `add-unit
+--model` without `--agent` makes the blueprint's current agent the Unit's own. Saving a blueprint also
+updates its factory if that is running, unless you rename the blueprint: open sessions carry on as they
+are, and the new settings apply to what is launched or restarted from then on. A restart keeps the
+session's model, though, and the effort that goes with it (see below). An attached document that does
+not exist is skipped without a warning, and the agent gets no access to its folder.
+
+`factory start` launches nothing if an agent it needs is not available or cannot receive messages, or
+if the factory cannot be saved. It then waits up to 30 seconds for the sessions it launched to appear
+and adds them to the factory; with `--json`, `result.session_id` names each one. It warns on stderr
+about any it did not find, and still exits with status `0`. Look at the window of such a session before
+you start the factory again, as it may be asking a question: it is not part of the factory, so another
+start would launch it a second time. Sessions that are in the factory and open are never launched
+again. If a launch fails, the command exits with status `1`, and the sessions launched before it stay.
+
+Before you start a factory, check two things:
+
+- The sessions run `panoptes` themselves, to report to each other and to publish the status summary. The
+  `panoptes` on their `PATH` must have `send --from` and `summary`. The 0.1.0 release has neither. A newer
+  build can show the same version number, so check that `panoptes send --help` lists `--from`.
+- Antigravity asks whether you trust a folder that is new to it, and the sessions wait for your answer. If
+  that takes longer than the 30 seconds, they never join the factory. Trust the folder first, by running
+  `agy` in it once, or start the factory from the dashboard, which looks for its sessions for 30 minutes
+  while it stays open.
+
+Antigravity can also ask for approval before a session runs `panoptes send`. The factory then stalls at the
+first report until you answer in that window, unless you allow the command permanently there.
+
+A Unit that you remove and add again, even under the same title, is a new one: the next `factory start`
+launches a session for it, even if the old one is still open. To change a Unit and keep its session, edit
+it in the dashboard.
+
+Close the dashboard before you run `factory start`, or restart it right after, before you change
+anything in it. An open dashboard does not see the sessions the command adds to the factory, and removes
+them from it the next time it saves. The same goes for what `factory create`, `add-unit`, `remove-unit`
+and `delete` change.
+
+The Manager never has sub-agents, nor does a Unit without `--sub-unit`. Claude Code enforces this.
+Antigravity cannot, so there it is only a rule in the prompt; the editors, `factory create`, `add-unit`,
+`show` and every start say so. Those three commands do not start plugins, so for a plugin's agent they
+say that it is checked at start.
+
 Resuming runs the agent CLI's own resume command in a new tab, pane or window of your terminal:
 `claude --resume=<id>` in the directory the session started in for Claude Code,
 `agy --conversation=<id>` for the Antigravity CLI, and `agent.resume_session` for plugins.
+Without `--model`, the session keeps the model it last ran on: Claude Code restores it, and for
+Antigravity `panoptes` passes it, with its effort level, if `agy` still lists it. A session of a factory
+also gets its access to the attached documents back and, in Claude Code, its sub-agent block and its
+effort: the one the factory sets, if it still sets the model the session was launched on, or else the
+one the session was launched with. If you do pick a model, that effort no longer applies, now or later:
+without `--effort`, the agent's default does. `panoptes` cannot tell if you changed the model inside the
+session, with `/model` for example. The block and the documents stay either way. A session whose Unit was
+removed is reopened without sub-agents, even if the Unit allowed them, and without the documents. A
+closed session that a newer one of the same Unit (or a new Manager) has replaced still counts as part of
+the factory, and gets all of this back too. A session that no longer does gets nothing back, not even the
+block: one that you moved to another tab, or one whose factory tab you deleted. Moving it back to the
+factory's tab restores this for a Unit's session, but not for a Manager's. Restarting works the same
+way, and so do the dashboard's `s`, `R` and `M`.
 
 ### Options
 
@@ -251,15 +316,15 @@ On the dashboard:
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `n` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
-| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, and start a factory with its fixed dispatch-only **Factory Manager**). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to the factory, and direct messaging to individual Units is blocked |
+| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort on the **Runs on** row of the blueprint and of each Unit, and start a factory with its fixed dispatch-only **Factory Manager**). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to the factory, and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |
 | `+` | Open the "Start New Session" dialog (sessions started from a group tab are automatically attached to that group): `←/→` or `1`-`9` chooses the agent, `Tab`/`↓`/`↑` moves between Agent, Folder and the optional Prompt, `Enter` starts, `Esc` cancels |
 | `i` / `m` | Open the conversation window and write a message to the selected session |
 | `s` | Switch to the selected session's terminal tab/window; on a closed session that its provider can resume, resume it in a new tab/window instead (the footer then reads `s: Resume`) |
-| `R` | Open the "Restart Session" dialog (selected session or all eligible sessions in the active tab, with optional `--model` override) |
-| `M` | Open the "Select Model" dialog (selected session or all eligible sessions in the active tab; live `/model` switch or restart with `--model`) |
+| `R` | Open the "Restart Session" dialog (selected session or all eligible sessions in the active tab, with an optional model and effort level: `↑/↓` picks the model, `←/→` in the Effort field one of the levels it supports). If you pick a model for the whole tab, only sessions of the selected session's agent are restarted, and the dashboard says how many it left out |
+| `M` | Open the "Select Model" dialog (selected session or all eligible sessions in the active tab): pick a model and optionally an effort level, then apply them live (`/model`) or by a restart (`--model`). For the whole tab, that is every session of the selected session's agent; the dashboard says how many others it left out. Picking an effort level moves the mode to Restart if the agent can restart sessions, because not every agent can change it live. You can move it back: Antigravity then changes both live, while Claude Code refuses. In Claude Code, a live switch also saves the model as the default for new sessions; a restart does not |
 | `x` | Dismiss the selected session tile for this run (asks for confirmation; completely detached from `D` group deletion) |
 | `c` | Hide / show `close` sessions |
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |

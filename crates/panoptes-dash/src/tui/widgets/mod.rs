@@ -12,6 +12,7 @@ pub mod footer;
 pub mod header;
 pub mod key_hints;
 pub mod modals;
+pub mod model_picker;
 pub mod new_session_tile;
 pub mod popup;
 pub mod session_tile;
