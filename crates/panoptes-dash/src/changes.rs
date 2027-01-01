@@ -71,6 +71,11 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Changes<K, V> {
         self.unsaved.values().any(|at| *at > settled)
     }
 
+    /// Whether `key` has an unsaved change after the revision `settled`.
+    pub fn is_changed_after(&self, key: &K, settled: u64) -> bool {
+        self.unsaved.get(key).is_some_and(|at| *at > settled)
+    }
+
     /// `map` with every entry as in `saved`, except those changed here after the revision
     /// `settled`, which `saved` contains already.
     pub fn merge(
@@ -79,7 +84,7 @@ impl<K: Ord + Clone, V: PartialEq + Clone> Changes<K, V> {
         saved: &BTreeMap<K, V>,
         settled: u64,
     ) -> BTreeMap<K, V> {
-        let ours = |key: &K| self.unsaved.get(key).is_some_and(|at| *at > settled);
+        let ours = |key: &K| self.is_changed_after(key, settled);
         let kept = map.iter().filter(|(key, _)| ours(key));
         let taken = saved.iter().filter(|(key, _)| !ours(key));
         kept.chain(taken)

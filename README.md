@@ -262,8 +262,8 @@ session then waits until you answer in its window, unless you allow the command 
 
 The dashboard can stay open meanwhile. It shows what a command changed in the factories and tab groups at
 its next update, and neither undoes what the other has saved. If both change the same blueprint, factory
-or tile at the same moment, the last save counts for all of it, which for a factory includes the record of
-its sessions. A dashboard of an earlier version does undo such changes: restart it after an update of
+or tile at the same moment, the last save counts for all of it. The sessions of a factory are kept one by
+one, so none that either has added is lost. A dashboard of an earlier version does undo such changes: restart it after an update of
 Panoptes.
 
 `factory whoami` is for those sessions. It prints which session runs it, its part in the factory, and the

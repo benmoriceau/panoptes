@@ -5,6 +5,7 @@
 //! effort each session runs on; [`DEFAULT_FACTORY_AGENT_ID`] is the agent of a new blueprint.
 
 mod instances;
+mod session_changes;
 mod sessions;
 mod storage;
 

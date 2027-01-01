@@ -1,6 +1,7 @@
 //! [`FactoryStore`] on disk: what is read from and written to `factories.json`, together with
 //! what other processes have changed there ([`crate::changes`]).
 
+use super::session_changes::{SessionChanges, without_sessions};
 use super::{
     FactoryBlueprint, FactoryInstance, FactoryStore, UnitSpec, checked_model, default_agent_id,
 };
@@ -34,7 +35,9 @@ pub(super) struct UnsavedFactories {
     /// Number of the last change, in any part.
     revision: u64,
     blueprints: Changes<String, FactoryBlueprint>,
+    /// Without their sessions.
     instances: Changes<String, FactoryInstance>,
+    sessions: SessionChanges,
 }
 
 impl FactoryStore {
@@ -49,7 +52,8 @@ impl FactoryStore {
             unsaved: UnsavedFactories {
                 revision: 0,
                 blueprints: Changes::since(&by_lower_name(&blueprints)),
-                instances: Changes::since(&instances),
+                instances: Changes::since(&without_sessions(&instances)),
+                sessions: SessionChanges::since(&instances),
             },
             blueprints,
             instances,
@@ -75,7 +79,10 @@ impl FactoryStore {
         let blueprints = by_lower_name(&self.blueprints);
         let changed = [
             self.unsaved.blueprints.note(&blueprints, next),
-            self.unsaved.instances.note(&self.instances, next),
+            self.unsaved
+                .instances
+                .note(&without_sessions(&self.instances), next),
+            self.unsaved.sessions.note(&self.instances, next),
         ];
         if changed.contains(&true) {
             self.unsaved.revision = next;
@@ -97,15 +104,20 @@ impl FactoryStore {
         } else {
             in_order(blueprints, &saved.blueprints, &[], lower_name)
         };
-        let instances = &self.unsaved.instances;
-        self.instances = instances.merge(&self.instances, &saved.instances, settled);
+        let (ours, theirs) = (&self.instances, &saved.instances);
+        let mut instances = self.unsaved.instances.merge(ours, theirs, settled);
+        let sessions = &self.unsaved.sessions;
+        sessions.merge(ours, theirs, settled, &mut instances);
+        self.instances = instances;
         self.settle(settled);
     }
 
     fn settle(&mut self, settled: u64) {
         let blueprints = by_lower_name(&self.blueprints);
         self.unsaved.blueprints.settle(&blueprints, settled);
-        self.unsaved.instances.settle(&self.instances, settled);
+        let instances = without_sessions(&self.instances);
+        self.unsaved.instances.settle(&instances, settled);
+        self.unsaved.sessions.settle(&self.instances, settled);
     }
 }
 

@@ -39,6 +39,14 @@ pub struct LaunchedModel {
 }
 
 impl LaunchedModel {
+    /// The session this is about.
+    pub fn session(&self) -> SessionEndpoint {
+        SessionEndpoint {
+            agent_id: self.agent_id.clone(),
+            session_id: self.session_id.clone(),
+        }
+    }
+
     /// Whether this is about `session`.
     pub fn is_of(&self, session: &SessionEndpoint) -> bool {
         self.agent_id == session.agent_id && self.session_id == session.session_id
