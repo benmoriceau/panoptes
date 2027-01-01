@@ -63,7 +63,7 @@ pub async fn attach_launched(
             if found.assigned_any {
                 saved.groups.save()?;
             }
-            if recorded.units {
+            if recorded.factories {
                 saved.factories.save()?;
             }
             if recorded.titles {

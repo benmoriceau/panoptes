@@ -114,6 +114,8 @@ pub struct DiscoveryOutcome {
     pub assigned_any: bool,
     /// Factory unit bindings discovered during this pass: `(group, unit_title, endpoint)`.
     pub matched_units: Vec<(String, String, SessionEndpoint)>,
+    /// Factory Managers discovered during this pass: `(group, endpoint)`.
+    pub matched_managers: Vec<(String, SessionEndpoint)>,
     /// What factories launched the matched sessions on: `(group, endpoint, model)`.
     pub matched_models: Vec<(String, SessionEndpoint, ModelChoice)>,
     /// Expected titles discovered for matched sessions: `(endpoint, expected_title)`.
@@ -125,12 +127,12 @@ pub struct DiscoveryOutcome {
 /// Which stores [`DiscoveryOutcome::record`] changed, and so need a save.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Recorded {
-    pub units: bool,
+    pub factories: bool,
     pub titles: bool,
 }
 
 impl DiscoveryOutcome {
-    /// Binds the matched sessions to their units and gives them their expected titles.
+    /// Binds the matched sessions to their factories and gives them their expected titles.
     pub fn record(
         &self,
         factories: &mut FactoryStore,
@@ -138,10 +140,13 @@ impl DiscoveryOutcome {
     ) -> Recorded {
         let mut recorded = Recorded::default();
         for (group, unit_title, session) in &self.matched_units {
-            recorded.units |= factories.bind_unit_session(group, unit_title, session.clone());
+            recorded.factories |= factories.bind_unit_session(group, unit_title, session.clone());
+        }
+        for (group, session) in &self.matched_managers {
+            recorded.factories |= factories.bind_manager(group, session);
         }
         for (group, session, model) in &self.matched_models {
-            recorded.units |= factories.record_model(group, session, model);
+            recorded.factories |= factories.record_model(group, session, model);
         }
         for (session, title) in &self.matched_titles {
             recorded.titles |= session_titles.set(session, title).is_ok();
@@ -280,6 +285,9 @@ impl PendingAttachments {
             }
             if let Some(group) = pending.group.as_deref() {
                 let assigned = if pending.is_control_plane {
+                    outcome
+                        .matched_managers
+                        .push((group.to_string(), ep.clone()));
                     tab_groups
                         .set_control_plane(group, Some(ep.clone()))
                         .is_ok()

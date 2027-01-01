@@ -350,6 +350,7 @@ async fn launch_missing(
                 factories.bind_unit_session(&group, &unit.title, session.clone());
             } else {
                 groups.set_control_plane(&group, Some(session.clone()))?;
+                factories.bind_manager(&group, &session);
                 manager = Some(session.clone());
             }
             factories.record_model(&group, &session, &spec.model_choice());

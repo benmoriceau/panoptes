@@ -161,23 +161,31 @@ impl FactoryBlueprint {
 }
 
 impl FactoryStore {
-    /// How the factory that `session` belongs to would launch it now: as its Manager or as the
-    /// unit it is bound to, without sub-agents if that unit is gone. `None` for a session outside any factory.
+    /// How the factory that launched `session` would launch it now: as its Manager or as the unit
+    /// it is bound to, without sub-agents if that unit is gone. The tab the session is in now does
+    /// not matter, but the factory's own must still exist. `None` if no factory launched it.
     fn launch_of(
         &self,
         tab_groups: &TabGroupStore,
         session: &SessionEndpoint,
     ) -> Option<FactoryLaunchSpec> {
-        let group = tab_groups.group_for(&session.agent_id, &session.session_id)?;
-        let instance = self.instance(group)?;
-        let blueprint = FactoryBlueprint::from_instance(instance);
-        if tab_groups.was_control_plane(&session.agent_id, &session.session_id) {
+        let running = || {
+            self.instances()
+                .filter(|instance| tab_groups.contains_group(&instance.group))
+        };
+        let managed = running()
+            .find(|instance| instance.manager_sessions.contains(session))
+            .or_else(|| self.manager_by_tab(tab_groups, session));
+        if let Some(instance) = managed {
+            let blueprint = FactoryBlueprint::from_instance(instance);
             return Some(DefaultFactoryBackend.manager_launch(&blueprint));
         }
-        let bound = instance
-            .unit_sessions
-            .iter()
-            .find(|binding| binding.endpoint() == *session)?;
+        let (instance, bound) = running().find_map(|instance| {
+            let bound = &instance.unit_sessions;
+            let bound = bound.iter().find(|bound| bound.endpoint() == *session)?;
+            Some((instance, bound))
+        })?;
+        let blueprint = FactoryBlueprint::from_instance(instance);
         let unit = blueprint
             .units
             .iter()
@@ -192,6 +200,18 @@ impl FactoryStore {
             ..UnitSpec::default()
         };
         Some(DefaultFactoryBackend.unit_launch(&blueprint, &bare, None))
+    }
+
+    /// The factory whose tab has `session` as its Manager, now or until a new one came: all that is
+    /// known of one launched by an earlier version.
+    fn manager_by_tab(
+        &self,
+        tab_groups: &TabGroupStore,
+        session: &SessionEndpoint,
+    ) -> Option<&FactoryInstance> {
+        let group = tab_groups.group_for(&session.agent_id, &session.session_id)?;
+        self.instance(group)
+            .filter(|_| tab_groups.was_control_plane(&session.agent_id, &session.session_id))
     }
 
     /// What to restart or resume `session` with: the restrictions and documents its factory
@@ -516,6 +536,63 @@ mod tests {
         let options = store.reopen_options(&groups, &unit, &none);
         assert_eq!(options.model, none);
         assert_eq!(options.allow_subagents, Some(false));
+    }
+
+    /// Where a session is moved to.
+    #[rstest]
+    #[case::another_factory(&[Some("Other")])]
+    #[case::an_ordinary_tab(&[Some("Plain")])]
+    #[case::ungrouped(&[None])]
+    #[case::away_and_back(&[Some("Other"), None, Some("Acme")])]
+    fn a_moved_session_keeps_what_its_factory_set(
+        #[case] moves: &[Option<&str>],
+        #[values("mgr", "a", "mgr2", "a2")] id: &str,
+    ) {
+        let (mut store, mut groups) = running_factory();
+        for id in ["mgr", "mgr2"] {
+            let manager = session("alpha", id);
+            assert!(store.bind_manager("Acme", &manager));
+            groups.set_control_plane("Acme", Some(manager)).unwrap();
+        }
+        store.bind_unit_session("Acme", "A", session("alpha", "a2"));
+        for name in ["Other", "Plain"] {
+            groups.create_group(name).unwrap();
+        }
+        let mut other = blueprint();
+        other.units.push(UnitSpec {
+            work_in_sub_unit: true,
+            title: "A".into(),
+            ..unit(None, None, None)
+        });
+        store.create_factory(&other, "Other", None);
+
+        let moved = session("alpha", id);
+        let launched = ModelChoice::new(Some("big"), Some("high"));
+        store.record_model("Acme", &moved, &launched);
+        let none = ModelChoice::default();
+        let before = store.reopen_options(&groups, &moved, &none);
+        assert_eq!(before.allow_subagents, Some(false));
+        assert_eq!(before.model.effort.as_deref(), Some("high"));
+        assert_eq!(before.context_files.len(), usize::from(id.starts_with('a')));
+        for to in moves {
+            groups.assign_session("alpha", id, *to).unwrap();
+            assert_eq!(store.reopen_options(&groups, &moved, &none), before);
+        }
+    }
+
+    #[rstest]
+    fn a_factory_without_its_tab_restricts_nobody(#[values("mgr", "a")] id: &str) {
+        let (mut store, mut groups) = running_factory();
+        store.bind_manager("Acme", &session("alpha", "mgr"));
+        // The record stays behind, as if an earlier version had left it.
+        groups.delete_group("Acme").unwrap();
+        groups.create_group("Plain").unwrap();
+        for group in [None, Some("Plain")] {
+            groups.assign_session("alpha", id, group).unwrap();
+            let none = ModelChoice::default();
+            let options = store.reopen_options(&groups, &session("alpha", id), &none);
+            assert_eq!(options, ReopenOptions::default());
+        }
     }
 
     #[test]

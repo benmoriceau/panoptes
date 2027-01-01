@@ -17,6 +17,7 @@ impl FactoryInstance {
             units: blueprint.units.clone(),
             started: true,
             unit_sessions: Vec::new(),
+            manager_sessions: Vec::new(),
             launched_models: Vec::new(),
         }
     }
@@ -43,6 +44,11 @@ impl FactoryStore {
     /// What the factory `group` runs on, under its own name.
     pub fn definition(&self, group: &str) -> Option<FactoryBlueprint> {
         self.instance(group).map(FactoryBlueprint::from_instance)
+    }
+
+    /// Every factory, by name. One whose tab is gone is only a leftover record.
+    pub fn instances(&self) -> impl Iterator<Item = &FactoryInstance> {
+        self.instances.values()
     }
 
     /// The factories started from the blueprint `name`.

@@ -267,9 +267,9 @@ without `--effort`, the agent's default does. `panoptes` cannot tell if you chan
 session, with `/model` for example. The block and the documents stay either way. A session whose Unit an
 earlier version of `panoptes` removed from the factory is reopened without sub-agents, even if the Unit
 allowed them, and without the documents. A closed session that a newer one of the same Unit (or a new Manager) has replaced still counts as part of
-the factory, and gets all of this back too. A session that no longer does gets nothing back, not even the
-block: one that you moved to another tab, or one whose factory tab you deleted. Moving it back to the
-factory's tab restores this for a Unit's session, but not for a Manager's. Restarting works the same
+the factory, and gets all of this back too. So does one that you moved to another tab, as long as the
+factory's own tab exists: deleting that tab ends it. The Manager of a factory started by an earlier version
+loses all this for good when you move it. Restarting works the same
 way, and so do the dashboard's `s`, `R` and `M`.
 
 ### Options

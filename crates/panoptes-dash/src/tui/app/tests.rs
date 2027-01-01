@@ -2122,6 +2122,8 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
             .map(|e| e.session_id.as_str()),
         Some("mgr-acme-1")
     );
+    let launched = &app.factories.instance("Acme").unwrap().manager_sessions;
+    assert_eq!(launched[0].session_id, "mgr-acme-1");
 
     // Direct messaging to a non-manager factory unit from detail modal is refused.
     open_detail(&mut app, "u-backend-1");
@@ -2483,6 +2485,7 @@ fn factory_tab_renders_summary_manager_input_and_tiles() {
             units: bp.units.clone(),
             started: true,
             unit_sessions: Vec::new(),
+            manager_sessions: Vec::new(),
             launched_models: Vec::new(),
         });
     app.factories
@@ -2676,6 +2679,41 @@ fn an_edited_blueprint_leaves_its_factory_and_later_launches_as_they_were() {
     act(&mut app, Action::OpenFactories);
     act(&mut app, Action::DeleteFactoryBlueprint("Acme".into()));
     assert_eq!(app.factories.instance("Acme"), Some(&before));
+}
+
+#[test]
+fn a_manager_named_by_its_provider_is_recorded_with_its_factory() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, "claude-code", false);
+    let effects = act(&mut app, Action::StartFactory("Acme".into()));
+    let ticket = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::StartSession { ticket, .. } => Some(*ticket),
+            _ => None,
+        })
+        .unwrap();
+    let effects = handle(
+        &mut app,
+        AppEvent::SessionStarted {
+            ticket,
+            agent_id: "claude-code".into(),
+            display_name: "Claude Code".into(),
+            folder: None,
+            result: Ok(panoptes_dash_protocol::StartSessionResult {
+                ok: true,
+                session_id: Some("m".into()),
+                launch: None,
+            }),
+        },
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::SaveFactories(_)))
+    );
+    let launched = &app.factories.instance("Acme").unwrap().manager_sessions;
+    assert_eq!(launched[0].session_id, "m");
 }
 
 #[test]

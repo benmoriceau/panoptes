@@ -552,6 +552,8 @@ fn cli_factory_start_binds_its_sessions_so_a_second_start_launches_nothing() {
         saved("groups.json")["control_planes"][0]["session_id"],
         id(0)
     );
+    let managers = &saved("factories.json")["instances"][0]["manager_sessions"];
+    assert_eq!(managers[0]["session_id"], id(0));
     let unit = &saved("factories.json")["instances"][0]["unit_sessions"][0];
     assert_eq!(unit["session_id"], id(1));
     assert_eq!(unit["unit_title"], "API");

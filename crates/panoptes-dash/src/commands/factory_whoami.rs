@@ -102,6 +102,7 @@ fn describe(
     let manager = groups
         .control_plane_for(&factory.group)
         .and_then(find)
+        .or_else(|| factory.manager_sessions.last().and_then(find))
         .filter(|session| session.status.is_open())
         .or_else(|| launched_as(FACTORY_MANAGER_TITLE));
     let units: Vec<(&str, Option<&SessionSnapshot>)> = factory
@@ -132,8 +133,9 @@ fn describe(
         .find(|(_, session)| session.is_some_and(is_caller))
         .map(|(title, _)| title.to_string())
         .or_else(|| worked_as.map(|bound| bound.unit_title.clone()));
-    let managed = groups.was_control_plane(&caller.agent_id, &caller.session_id)
-        && groups.group_for(&caller.agent_id, &caller.session_id) == Some(&*factory.group);
+    let managed = factory.manager_sessions.contains(&caller)
+        || groups.was_control_plane(&caller.agent_id, &caller.session_id)
+            && groups.group_for(&caller.agent_id, &caller.session_id) == Some(&*factory.group);
     let role = if managed || manager.is_some_and(is_caller) {
         Some("manager")
     } else {

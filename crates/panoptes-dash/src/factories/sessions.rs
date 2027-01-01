@@ -104,6 +104,17 @@ impl FactoryStore {
         forgotten
     }
 
+    /// Records `session` as launched to be the Manager of the factory `group`. Returns whether
+    /// there is such a factory.
+    pub fn bind_manager(&mut self, group: &str, session: &SessionEndpoint) -> bool {
+        let Some(instance) = self.instance_mut(group) else {
+            return false;
+        };
+        instance.manager_sessions.retain(|known| known != session);
+        instance.manager_sessions.push(session.clone());
+        true
+    }
+
     /// Binds a launched session endpoint to `unit_title` inside the factory instance `group`,
     /// in place of the session that worked as it so far.
     pub fn bind_unit_session(

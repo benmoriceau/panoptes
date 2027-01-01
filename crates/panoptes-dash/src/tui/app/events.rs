@@ -40,7 +40,7 @@ impl App {
         if discovered.assigned_any {
             effects.push(self.save_tab_groups());
         }
-        if recorded.units {
+        if recorded.factories {
             effects.push(self.save_factories());
         }
         if recorded.titles {
@@ -319,7 +319,7 @@ impl App {
                     self.app_created_sessions.insert(endpoint.clone());
                     let pending = self.pending_attachments.take_by_ticket(ticket);
                     let mut effects = Vec::new();
-                    let mut bound_unit = false;
+                    let mut factory_changed = false;
                     let mut titled = false;
                     let assigned = if let Some(p) = pending {
                         if let Some(expected) = p.expected_title.as_deref()
@@ -331,13 +331,16 @@ impl App {
                         }
                         if let Some(group) = p.group.as_deref() {
                             if let Some(unit_title) = p.factory_unit.as_deref() {
-                                bound_unit = self.factories.bind_unit_session(
+                                factory_changed = self.factories.bind_unit_session(
                                     group,
                                     unit_title,
                                     endpoint.clone(),
                                 );
                             }
-                            bound_unit |=
+                            if p.is_control_plane {
+                                factory_changed |= self.factories.bind_manager(group, &endpoint);
+                            }
+                            factory_changed |=
                                 self.factories
                                     .record_model(group, &endpoint, &p.factory_model);
                             self.tab_groups.contains_group(group)
@@ -357,7 +360,7 @@ impl App {
                     } else {
                         false
                     };
-                    if bound_unit || titled {
+                    if factory_changed || titled {
                         self.session_titles
                             .apply_to_sessions(&mut self.state.sessions);
                         self.factories
@@ -367,7 +370,7 @@ impl App {
                     if assigned {
                         effects.push(self.save_tab_groups());
                     }
-                    if bound_unit {
+                    if factory_changed {
                         effects.push(self.save_factories());
                     }
                     if titled {

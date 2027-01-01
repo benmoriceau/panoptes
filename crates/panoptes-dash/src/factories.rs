@@ -204,6 +204,9 @@ pub struct FactoryInstance {
     /// Sessions bound to specific unit titles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unit_sessions: Vec<UnitSessionBinding>,
+    /// Every session launched as its Manager, the newest last. Empty in files of earlier versions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manager_sessions: Vec<SessionEndpoint>,
     /// What the Manager and the units were launched on, as far as it was not their default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launched_models: Vec<LaunchedModel>,
@@ -774,6 +777,11 @@ fn sanitize_loaded_instances(raw: Vec<FactoryInstance>) -> BTreeMap<String, Fact
                     && !b.session_id.trim().is_empty()
             })
             .collect();
+        let manager_sessions = inst
+            .manager_sessions
+            .into_iter()
+            .filter(|s| !s.agent_id.trim().is_empty() && !s.session_id.trim().is_empty())
+            .collect();
         let launched_models = inst
             .launched_models
             .into_iter()
@@ -791,6 +799,7 @@ fn sanitize_loaded_instances(raw: Vec<FactoryInstance>) -> BTreeMap<String, Fact
                 units,
                 started: inst.started,
                 unit_sessions,
+                manager_sessions,
                 launched_models,
             },
         );
@@ -968,6 +977,7 @@ mod tests {
             units: bp.units.clone(),
             started: true,
             unit_sessions: Vec::new(),
+            manager_sessions: Vec::new(),
             launched_models: Vec::new(),
         });
         store.bind_unit_session(
@@ -978,6 +988,11 @@ mod tests {
                 session_id: "u-1".into(),
             },
         );
+        let manager = SessionEndpoint {
+            agent_id: "claude-code".into(),
+            session_id: "m-1".into(),
+        };
+        store.bind_manager("Core", &manager);
         store.save().unwrap();
 
         let (reloaded, warning) = FactoryStore::load_from_path(path);
@@ -987,6 +1002,7 @@ mod tests {
         assert!(inst.started);
         assert_eq!(inst.unit_sessions.len(), 1);
         assert_eq!(inst.unit_sessions[0].unit_title, "Backend");
+        assert_eq!(inst.manager_sessions, [manager]);
     }
 
     #[test]
@@ -1115,6 +1131,7 @@ mod tests {
             units: vec![unit("Backend API", "API")],
             started: true,
             unit_sessions: Vec::new(),
+            manager_sessions: Vec::new(),
             launched_models: Vec::new(),
         });
         store.bind_unit_session("Acme", "Backend API", unit_ep);
