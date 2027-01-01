@@ -9,7 +9,6 @@ use crate::group_summaries::{GroupSummaryStore, delete_group_file};
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
-use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::engine::ConversationService;
 use panoptes_dash_core::terminal::focus_session;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
@@ -161,12 +160,13 @@ impl EffectRunner {
             Effect::ResumeSession {
                 target,
                 label,
+                choice,
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .resume_session(&target, &ModelChoice::default(), co_locate_with.as_ref())
+                        .resume_session(&target, &choice, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::SessionResumed { label, result }
@@ -394,6 +394,7 @@ mod tests {
     use super::*;
     use crate::tui::state::LoadTicket;
     use crate::tui::test_support::{FakeFocus, StubConversations, endpoint, sample_sessions};
+    use panoptes_dash_core::adapter::ModelChoice;
     use panoptes_dash_protocol::StartSessionParams;
     use rstest::rstest;
     use tempfile::TempDir;
@@ -534,6 +535,7 @@ mod tests {
         h.runner.run(Effect::ResumeSession {
             target: endpoint("gone"),
             label: "gone".into(),
+            choice: ModelChoice::default(),
             co_locate_with: None,
         });
         match h.results.recv().await.unwrap() {
@@ -629,6 +631,7 @@ mod tests {
     #[case::resume(Effect::ResumeSession {
         target: endpoint("s1"),
         label: "s1".into(),
+        choice: ModelChoice::default(),
         co_locate_with: None,
     })]
     #[case::restart(Effect::RestartSession {

@@ -14,6 +14,7 @@ use crate::tui::state::{
     PendingAttachment, RestartSessionState, SelectModelState, StatusFilter, endpoint_of,
     find_session, neighbour_tab, numbered_tab, resumes_on_switch,
 };
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::error::SendError;
 use panoptes_dash_core::terminal::{ensure_sendable, sanitize_message};
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus, StartSessionParams};
@@ -410,9 +411,13 @@ impl App {
             let target = endpoint_of(&session);
             let co_locate_with = self.co_location_target_for_session(&target);
             self.inform(format!("Resuming {label}…"), NOTICE_MS);
+            let choice =
+                self.factories
+                    .reopen_choice(&self.tab_groups, &target, &ModelChoice::default());
             return vec![Effect::ResumeSession {
                 target,
                 label,
+                choice,
                 co_locate_with,
             }];
         }
@@ -852,10 +857,13 @@ impl App {
             .into_iter()
             .map(|(target, label)| {
                 let co_locate_with = self.co_location_target_for_session(&target);
+                let choice = self
+                    .factories
+                    .reopen_choice(&self.tab_groups, &target, &choice);
                 Effect::RestartSession {
                     target,
                     label,
-                    choice: choice.clone(),
+                    choice,
                     co_locate_with,
                 }
             })

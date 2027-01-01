@@ -1,9 +1,13 @@
 //! Which agent, model and effort level each session of a factory runs on.
 
-use crate::factories::{FactoryBlueprint, FactoryError, FactoryInstance, UnitSpec};
+use crate::factories::{
+    DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryInstance,
+    FactoryLaunchSpec, FactoryStore, UnitSpec,
+};
 use crate::factory_prompts::FACTORY_MANAGER_TITLE;
+use crate::tab_groups::TabGroupStore;
 use panoptes_dash_core::adapter::ModelChoice;
-use panoptes_dash_protocol::ProviderManifest;
+use panoptes_dash_protocol::{ProviderManifest, SessionEndpoint};
 
 /// An agent, with the model and effort to run it on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +151,54 @@ impl FactoryBlueprint {
             model: instance.model.clone(),
             effort: instance.effort.clone(),
             units: instance.units.clone(),
+        }
+    }
+}
+
+impl FactoryStore {
+    /// How the factory that `session` belongs to would launch it now: as its Manager or as the
+    /// unit it is bound to. `None` for a session outside any factory.
+    fn launch_of(
+        &self,
+        tab_groups: &TabGroupStore,
+        session: &SessionEndpoint,
+    ) -> Option<FactoryLaunchSpec> {
+        let group = tab_groups.group_for(&session.agent_id, &session.session_id)?;
+        let instance = self.instance(group)?;
+        let blueprint = FactoryBlueprint::from_instance(instance);
+        if tab_groups.is_control_plane(&session.agent_id, &session.session_id) {
+            return Some(DefaultFactoryBackend.manager_launch(&blueprint));
+        }
+        let bound = instance
+            .unit_sessions
+            .iter()
+            .find(|binding| binding.endpoint() == *session)?;
+        let unit = blueprint
+            .units
+            .iter()
+            .find(|unit| unit.title.eq_ignore_ascii_case(&bound.unit_title))?;
+        Some(DefaultFactoryBackend.unit_launch(&blueprint, unit, None))
+    }
+
+    /// What to restart or resume `session` with: `picked`, or if nothing was picked the effort
+    /// its factory sets. The model is left out because agents restore it themselves, including
+    /// one changed since the launch.
+    pub fn reopen_choice(
+        &self,
+        tab_groups: &TabGroupStore,
+        session: &SessionEndpoint,
+        picked: &ModelChoice,
+    ) -> ModelChoice {
+        if *picked != ModelChoice::default() {
+            return picked.clone();
+        }
+        let effort = self
+            .launch_of(tab_groups, session)
+            .filter(|launch| launch.agent_id == session.agent_id)
+            .and_then(|launch| launch.params.effort);
+        ModelChoice {
+            model: None,
+            effort,
         }
     }
 }
@@ -312,6 +364,71 @@ mod tests {
                 "Beta can't block sub-agents: \"off\" is only a rule in the prompt (Factory Manager, A)"
             ]
         );
+    }
+
+    fn session(agent_id: &str, session_id: &str) -> SessionEndpoint {
+        SessionEndpoint {
+            agent_id: agent_id.into(),
+            session_id: session_id.into(),
+        }
+    }
+
+    /// The factory "Acme": Manager `mgr` and unit A (`a`) on alpha at high, unit B (`b`) on beta at
+    /// low, unit C bound to `old` of an agent it no longer runs on. `loose` is in its tab only.
+    fn running_factory() -> (FactoryStore, TabGroupStore) {
+        let mut bp = blueprint();
+        for (title, agent, effort) in [("A", None, None), ("B", Some("beta"), Some("low"))] {
+            bp.units.push(UnitSpec {
+                title: title.into(),
+                ..unit(agent, agent.map(|_| "small"), effort)
+            });
+        }
+        bp.units.push(UnitSpec {
+            title: "C".into(),
+            ..unit(None, None, None)
+        });
+        let mut store = FactoryStore::new_in_memory();
+        store.upsert_instance(FactoryInstance::started(&bp, "Acme"));
+        let mut groups = TabGroupStore::new_in_memory();
+        groups.create_group("Acme").unwrap();
+        groups
+            .set_control_plane("Acme", Some(session("alpha", "mgr")))
+            .unwrap();
+        for (title, agent, id) in [
+            ("A", "alpha", "a"),
+            ("B", "beta", "b"),
+            ("C", "beta", "old"),
+        ] {
+            groups.assign_session(agent, id, Some("Acme")).unwrap();
+            store.bind_unit_session("Acme", title, session(agent, id));
+        }
+        groups
+            .assign_session("alpha", "loose", Some("Acme"))
+            .unwrap();
+        (store, groups)
+    }
+
+    #[rstest]
+    #[case::manager("alpha", "mgr", Some("high"))]
+    #[case::unit_on_the_factorys_choice("alpha", "a", Some("high"))]
+    #[case::unit_on_its_own("beta", "b", Some("low"))]
+    #[case::unit_moved_to_another_agent("beta", "old", None)]
+    #[case::only_in_the_tab("alpha", "loose", None)]
+    #[case::elsewhere("alpha", "x", None)]
+    fn a_reopened_session_keeps_the_effort_of_its_factory(
+        #[case] agent: &str,
+        #[case] id: &str,
+        #[case] effort: Option<&str>,
+    ) {
+        let (store, groups) = running_factory();
+        let target = session(agent, id);
+        let reopen = |picked| store.reopen_choice(&groups, &target, &picked);
+        assert_eq!(
+            reopen(ModelChoice::default()),
+            ModelChoice::new(None, effort)
+        );
+        let picked = ModelChoice::new(Some("other"), None);
+        assert_eq!(reopen(picked.clone()), picked);
     }
 
     #[test]

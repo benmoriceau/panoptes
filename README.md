@@ -213,6 +213,9 @@ Antigravity cannot, so there it is only a rule in the prompt; the editors, `fact
 Resuming runs the agent CLI's own resume command in a new tab, pane or window of your terminal:
 `claude --resume=<id>` in the directory the session started in for Claude Code,
 `agy --conversation=<id>` for the Antigravity CLI, and `agent.resume_session` for plugins.
+Without `--model`, the session keeps the model it last ran on: Claude Code restores it, and for
+Antigravity `panoptes` passes it, if `agy` still lists it. A Claude Code session of a factory also keeps
+the effort set there. Restarting works the same way.
 
 ### Options
 

@@ -2,8 +2,9 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::RestartArgs;
-use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
-use crate::tab_groups::TabGroupStore;
+use crate::commands::{
+    load_factories, poll_sessions, print_warnings, resolve_session, write_json, write_stdout,
+};
 use anyhow::{Result, bail};
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{RestartSessionResult, SessionEndpoint, SessionSnapshot};
@@ -32,7 +33,8 @@ pub struct BulkRestartEntry {
 /// Exits non-zero if a single restart fails or if any session in `--all` fails.
 pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
-    let choice = ModelChoice::new(args.model.as_deref(), args.effort.as_deref());
+    let picked = ModelChoice::new(args.model.as_deref(), args.effort.as_deref());
+    let (factories, groups) = load_factories();
     let state = poll_sessions(&mut runtime.engine).await;
     let svc = runtime.engine.conversation_service();
 
@@ -43,6 +45,7 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
+        let choice = factories.reopen_choice(&groups, &endpoint, &picked);
         let result = svc.restart_session(&endpoint, &choice, None).await?;
         return if args.json {
             write_stdout(|w| write_json(w, &result))
@@ -51,10 +54,6 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
         };
     }
 
-    let (groups, warning) = TabGroupStore::load_default();
-    if let Some(warning) = warning {
-        print_warnings(&[warning.to_string()]);
-    }
     let targets: Vec<&SessionSnapshot> = state
         .sessions
         .iter()
@@ -80,6 +79,7 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
+        let choice = factories.reopen_choice(&groups, &endpoint, &picked);
         match svc.restart_session(&endpoint, &choice, None).await {
             Ok(res) => entries.push(BulkRestartEntry {
                 agent_id: session.agent_id.clone(),

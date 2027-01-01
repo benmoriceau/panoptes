@@ -1583,6 +1583,69 @@ async fn closed_cli_conversation_is_resumed_with_agy_in_its_workspace() {
 }
 
 #[cfg(unix)]
+#[rstest]
+#[case::last_model(
+    None,
+    None,
+    "gemini-4-neon-high\tNeon (High)\n",
+    Some("gemini-4-neon-high")
+)]
+#[case::effort_alone_is_ignored(
+    None,
+    Some("low"),
+    "gemini-4-neon-high\tNeon (High)\n",
+    Some("gemini-4-neon-high")
+)]
+#[case::withdrawn(None, None, "other\tOther\n", None)]
+#[case::explicit(
+    Some("other"),
+    None,
+    "gemini-4-neon-high\tNeon (High)\n",
+    Some("other")
+)]
+#[tokio::test]
+async fn a_conversation_is_reopened_on_the_model_it_last_ran_on(
+    #[case] model: Option<&str>,
+    #[case] effort: Option<&str>,
+    #[case] listed: &str,
+    #[case] expected: Option<&str>,
+    #[values(false, true)] restart: bool,
+) {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "keep", &workspace)
+        .on_program("agy", CommandOutput::ok(listed));
+    let choice = ModelChoice::new(model, effort);
+    let options = LaunchOptions::default();
+    let on_last_model = |session: &SessionSnapshot| SessionSnapshot {
+        usage: Some(panoptes_dash_protocol::SessionUsage {
+            model: Some("gemini-4-neon-high".into()),
+            ..Default::default()
+        }),
+        ..session.clone()
+    };
+    let launched = if restart {
+        let live = LiveConversation::open(&home, "keep", runner).await;
+        let lock = live.lock;
+        live.terminator.on_stop(move || drop(lock));
+        let session = on_last_model(&live.session);
+        let restarted = live.adapter.restart_session(&session, &choice, &options);
+        restarted.await.unwrap();
+        live.launcher.take()
+    } else {
+        let (adapter, launcher) = home.launching_adapter_with(runner);
+        let session = on_last_model(find(&adapter.poll_sessions(&RECENT).await.unwrap(), "keep"));
+        let resumed = adapter.resume_session(&session, &choice, &options);
+        resumed.await.unwrap();
+        launcher.take()
+    };
+
+    let mut args = vec!["--conversation=keep".to_string()];
+    args.extend(expected.map(|model| format!("--model={model}")));
+    assert_eq!(launched[0].args, args);
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn conversation_reopened_since_the_last_poll_is_not_resumed_twice() {
     let home = AntigravityHome::new();

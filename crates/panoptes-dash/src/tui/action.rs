@@ -159,6 +159,8 @@ pub enum Effect {
         target: SessionEndpoint,
         /// Short label for notices.
         label: String,
+        /// Model and effort to resume it on.
+        choice: ModelChoice,
         /// Optional open Control Plane session to co-locate the new shell with.
         co_locate_with: Option<SessionEndpoint>,
     },

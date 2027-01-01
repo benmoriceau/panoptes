@@ -17,6 +17,8 @@ mod resolve;
 
 pub use resolve::resolve_session;
 
+use crate::factories::FactoryStore;
+use crate::tab_groups::TabGroupStore;
 use anyhow::{Context, Result};
 use panoptes_dash_core::display_text::clean_text;
 use panoptes_dash_core::engine::DashboardEngine;
@@ -87,6 +89,19 @@ pub fn write_json<W: Write, T: Serialize>(w: &mut W, value: &T) -> io::Result<()
 pub fn print_warnings(warnings: &[String]) {
     // Nothing to do when stderr is closed.
     let _ = write_warnings(&mut io::stderr().lock(), warnings);
+}
+
+/// The saved factories and tab groups, with a warning on stderr for each damaged file.
+pub fn load_factories() -> (FactoryStore, TabGroupStore) {
+    let (factories, factories_warning) = FactoryStore::load_default();
+    let (groups, groups_warning) = TabGroupStore::load_default();
+    let warnings: Vec<String> = [factories_warning, groups_warning]
+        .into_iter()
+        .flatten()
+        .map(|warning| warning.to_string())
+        .collect();
+    print_warnings(&warnings);
+    (factories, groups)
 }
 
 fn write_warnings<W: Write>(w: &mut W, warnings: &[String]) -> io::Result<()> {

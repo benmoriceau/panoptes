@@ -9,7 +9,7 @@ use super::discovery::{
     is_valid_session_id, list_annotation_files, list_brain_transcripts, list_presence_locks,
     query_lock_owners, read_live_hub_daemons, transcript_path,
 };
-use super::models::{check_effort, model_args, parse_agy_models_output, slug};
+use super::models::{check_effort, is_listed, model_args, parse_agy_models_output, slug};
 use super::peers::build_links;
 use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::{verify_owner, verify_send_target};
@@ -551,7 +551,7 @@ impl AntigravityState {
             ResumeSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         verify_resume_target(&app_dirs, session)?;
-        let cmd = reopen_command(session, choice, options)?;
+        let cmd = reopen_command(session, &self.reopen_choice(session, choice), options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -578,6 +578,7 @@ impl AntigravityState {
             RestartSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         let runner = &*self.env.runner;
+        let choice = &self.reopen_choice(session, choice);
         if session.status.is_open()
             && let Some(verified) = unless_exited(verify_send_target(&app_dirs, runner, session))?
             && let Some(pid) = verified.pid
@@ -600,6 +601,19 @@ impl AntigravityState {
             ok: true,
             launch: Some(launch),
         })
+    }
+
+    /// `choice`, or the model `session` last ran on if none is chosen: `agy` does not restore it.
+    /// A model that `agy` no longer lists is left out.
+    fn reopen_choice(&self, session: &SessionSnapshot, choice: &ModelChoice) -> ModelChoice {
+        if choice.model.is_some() {
+            return choice.clone();
+        }
+        let last = session.usage.as_ref().and_then(|u| u.model.as_deref());
+        ModelChoice::new(
+            last.filter(|slug| is_listed(&self.list_models(), slug)),
+            None,
+        )
     }
 
     /// Lists available models by running `agy models` through [`CommandRunner`].

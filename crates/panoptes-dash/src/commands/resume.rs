@@ -2,7 +2,9 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::ResumeArgs;
-use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
+use crate::commands::{
+    load_factories, poll_sessions, print_warnings, resolve_session, write_json, write_stdout,
+};
 use anyhow::Result;
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{ResumeSessionResult, SessionEndpoint, SessionSnapshot};
@@ -27,14 +29,13 @@ pub async fn run(mut runtime: Runtime, args: &ResumeArgs) -> Result<()> {
         agent_id: session.agent_id.clone(),
         session_id: session.session_id.clone(),
     };
+    let picked = ModelChoice::new(args.model.as_deref(), args.effort.as_deref());
+    let (factories, groups) = load_factories();
+    let choice = factories.reopen_choice(&groups, &endpoint, &picked);
     let result = runtime
         .engine
         .conversation_service()
-        .resume_session(
-            &endpoint,
-            &ModelChoice::new(args.model.as_deref(), args.effort.as_deref()),
-            None,
-        )
+        .resume_session(&endpoint, &choice, None)
         .await?;
 
     if args.json {

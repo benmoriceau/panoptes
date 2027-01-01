@@ -89,6 +89,16 @@ pub(super) fn check_effort(choice: &ModelChoice) -> Result<(), String> {
     }
 }
 
+/// Whether `slug`, which may include an effort level, is one of `models`.
+pub(super) fn is_listed(models: &[ModelOption], slug: &str) -> bool {
+    models.iter().any(|model| {
+        model.id == slug
+            || split_slug(slug).is_some_and(|(base, level)| {
+                model.id == base && model.effort_levels.iter().any(|known| known == level)
+            })
+    })
+}
+
 /// The slug that stands for `model` at `effort`, as `/model` takes it.
 pub(super) fn slug(model: &str, effort: Option<&str>) -> String {
     match effort {
@@ -161,6 +171,17 @@ mod tests {
     #[case::no_label("m-high\t\n", &["m-high||"])]
     fn other_rows_are_left_as_they_are(#[case] stdout: &str, #[case] expected: &[&str]) {
         assert_eq!(summary(stdout), expected);
+    }
+
+    #[rstest]
+    #[case::with_level("gemini-4-neon-high", true)]
+    #[case::without_levels("gemini-pro-orchestrator", true)]
+    #[case::base_alone("gemini-4-neon", true)]
+    #[case::withdrawn_level("gemini-4-neon-max", false)]
+    #[case::withdrawn_model("gemini-3-high", false)]
+    #[case::display_name("Gemini Neon (High)", false)]
+    fn a_slug_is_looked_up_with_its_level(#[case] slug: &str, #[case] listed: bool) {
+        assert_eq!(is_listed(&parse_agy_models_output(MODELS), slug), listed);
     }
 
     #[rstest]

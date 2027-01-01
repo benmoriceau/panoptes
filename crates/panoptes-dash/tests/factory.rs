@@ -8,6 +8,7 @@ use common::json_stdout;
 use common::sim_claude::{SimClaudeOpts, SimRig};
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::thread;
@@ -386,4 +387,78 @@ fn cli_factory_ask_delivers_message_to_factory_manager() {
     ]));
     assert_eq!(res["ok"], true);
     mgr.stop();
+}
+
+/// Saves a started factory "Acme" on `model: opus, effort: high`, whose Manager is `manager` and
+/// whose unit "API" is `unit`.
+fn write_running_factory(rig: &SimRig, manager: &str, unit: &str) {
+    let member = |id: &str| serde_json::json!({ "agent_id": "claude-code", "session_id": id, "group": "Acme" });
+    let groups = serde_json::json!({
+        "version": 1,
+        "groups": ["Acme"],
+        "assignments": [member(manager), member(unit)],
+        "control_planes": [member(manager)]
+    });
+    let factories = serde_json::json!({
+        "version": 1,
+        "blueprints": [],
+        "instances": [{
+            "group": "Acme",
+            "blueprint_name": "Acme",
+            "agent_id": "claude-code",
+            "model": "opus",
+            "effort": "high",
+            "units": [{ "title": "API", "role": "Builds", "work_in_sub_unit": false }],
+            "started": true,
+            "unit_sessions": [
+                { "unit_title": "API", "agent_id": "claude-code", "session_id": unit }
+            ]
+        }]
+    });
+    let dir = config_dir(rig);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("groups.json"), groups.to_string()).unwrap();
+    fs::write(dir.join("factories.json"), factories.to_string()).unwrap();
+}
+
+#[test]
+fn cli_restart_and_resume_keep_what_the_factory_set() {
+    const MANAGER: &str = "facmgr00-0000-4000-8000-000000000002";
+    const UNIT: &str = "facunit0-0000-4000-8000-000000000003";
+    const OUTSIDE: &str = "outside0-0000-4000-8000-000000000004";
+    let mut rig = SimRig::new();
+    for session_id in [MANAGER, UNIT, OUTSIDE] {
+        rig.spawn_claude(SimClaudeOpts {
+            session_id: Some(session_id),
+            prompt: Some("Standing by"),
+            ..Default::default()
+        })
+        .stop();
+    }
+    write_running_factory(&rig, MANAGER, UNIT);
+
+    // The simulated terminal records a pid before it returns, and the agent once more.
+    let mut known: HashSet<u32> = wait_for_spawned_count(&rig, 3, Duration::from_secs(15))
+        .into_iter()
+        .collect();
+    for (command, session_id, extra, expected) in [
+        ("resume", MANAGER, &[][..], &["--effort=high"][..]),
+        ("restart", UNIT, &[], &["--effort=high"]),
+        ("restart", UNIT, &["--model=sonnet"], &["--model=sonnet"]),
+        ("resume", OUTSIDE, &[], &[]),
+    ] {
+        let run = rig
+            .panoptes_cmd()
+            .args([command, session_id])
+            .args(extra)
+            .assert();
+        run.success();
+        let mut pids = wait_for_spawned_count(&rig, 1, Duration::from_secs(15));
+        pids.retain(|pid| known.insert(*pid));
+        let args = wait_for_args_logs(&rig, &pids, Duration::from_secs(15));
+        assert_eq!(args.len(), 1);
+        let mut wanted = vec![format!("--resume={session_id}")];
+        wanted.extend(expected.iter().map(|arg| arg.to_string()));
+        assert_eq!(args[0], wanted, "{command} {extra:?}");
+    }
 }

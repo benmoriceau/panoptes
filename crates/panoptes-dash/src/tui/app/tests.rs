@@ -2266,6 +2266,45 @@ fn the_subagent_warning_follows_the_checkbox_and_the_agent_and_shows_at_start() 
 }
 
 #[test]
+fn restarting_and_resuming_a_unit_keep_the_effort_of_its_factory() {
+    let mut app = factory_ready_app();
+    let blueprint = crate::factories::FactoryBlueprint {
+        agent_id: AGENT_ID.into(),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        units: vec![crate::factories::UnitSpec {
+            title: "API".into(),
+            role: "r".into(),
+            ..Default::default()
+        }],
+        ..crate::factories::FactoryBlueprint::new("Acme", None)
+    };
+    let instance = crate::factories::FactoryInstance::started(&blueprint, "Acme");
+    app.factories.upsert_instance(instance);
+    app.tab_groups.create_group("Acme").unwrap();
+    app.tab_groups
+        .assign_session(AGENT_ID, CLOSED_ID, Some("Acme"))
+        .unwrap();
+    app.factories
+        .bind_unit_session("Acme", "API", endpoint(CLOSED_ID));
+    let kept = ModelChoice::new(None, Some("high"));
+
+    let effects = act(&mut app, Action::SwitchTo(endpoint(CLOSED_ID)));
+    assert!(
+        matches!(&effects[..], [Effect::ResumeSession { choice, .. }] if *choice == kept),
+        "{effects:?}"
+    );
+
+    open_detail(&mut app, CLOSED_ID);
+    act(&mut app, Action::OpenRestartSession);
+    let effects = act(&mut app, Action::SubmitRestartSession);
+    assert!(
+        matches!(&effects[..], [Effect::RestartSession { choice, .. }] if *choice == kept),
+        "{effects:?}"
+    );
+}
+
+#[test]
 fn leaving_the_factory_model_dialog_keeps_the_saved_choice() {
     let mut app = factory_ready_app();
     let blueprint = crate::factories::FactoryBlueprint {
