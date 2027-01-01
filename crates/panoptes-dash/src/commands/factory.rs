@@ -154,10 +154,6 @@ fn run_add_unit(store: &mut FactoryStore, args: &FactoryAddUnitArgs) -> Result<(
         effort: args.effort.clone(),
     };
     let updated = store.add_unit(&args.factory, &unit)?;
-    if let Some(mut inst) = store.instance(&updated.name).cloned() {
-        inst.adopt(&updated, &[]);
-        store.upsert_instance(inst);
-    }
     store.save()?;
     let added = FactoryBlueprint {
         units: updated.units.last().cloned().into_iter().collect(),
@@ -180,10 +176,6 @@ fn run_add_unit(store: &mut FactoryStore, args: &FactoryAddUnitArgs) -> Result<(
 
 fn run_remove_unit(store: &mut FactoryStore, args: &FactoryRemoveUnitArgs) -> Result<()> {
     let updated = store.remove_unit(&args.factory, &args.title)?;
-    if let Some(mut inst) = store.instance(&updated.name).cloned() {
-        inst.adopt(&updated, &[]);
-        store.upsert_instance(inst);
-    }
     store.save()?;
     if args.json {
         write_stdout(|w| write_json(w, &updated))
@@ -218,13 +210,17 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
         runtime.warnings.push(err.to_string());
     }
 
-    let blueprint =
-        factories
-            .blueprint(&args.name)
-            .cloned()
-            .ok_or_else(|| FactoryError::UnknownBlueprint {
-                name: args.name.clone(),
-            })?;
+    // A factory that runs already keeps its own definition.
+    let running = groups
+        .canonical_group_name(&args.name)
+        .and_then(|group| factories.definition(group));
+    let blueprint = running
+        .as_ref()
+        .or_else(|| factories.blueprint(&args.name))
+        .cloned()
+        .ok_or_else(|| FactoryError::UnknownBlueprint {
+            name: args.name.clone(),
+        })?;
     if blueprint.units.is_empty() {
         return Err(FactoryError::NoUnits {
             blueprint: blueprint.name,
@@ -232,7 +228,7 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
         .into());
     }
     if let Some(existing) = groups.canonical_group_name(&blueprint.name)
-        && !factories.is_factory(existing)
+        && running.is_none()
     {
         bail!("tab group '{existing}' already exists and is not a factory");
     }
@@ -244,12 +240,14 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
         );
     }
     print_warnings(&blueprint.subagent_warnings(&state.providers));
-    let group_name = match groups.canonical_group_name(&blueprint.name) {
-        Some(existing) => existing.to_string(),
-        None => groups.create_group(&blueprint.name)?,
+    let blueprint = match running {
+        Some(running) => running,
+        None => {
+            let group = groups.create_group(&blueprint.name)?;
+            factories.create_factory(&blueprint, &group, blueprint.cwd.clone())
+        }
     };
-
-    factories.start_instance(&blueprint, &group_name);
+    let group_name = blueprint.name.clone();
     groups.save()?;
     factories.save()?;
 

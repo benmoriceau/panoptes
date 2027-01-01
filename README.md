@@ -208,11 +208,14 @@ exit with status `1` if the matching sessions belong to several agents: choose o
 
 A factory's Manager and Units run on the agent, model and effort of its blueprint. A Unit with an agent
 of its own takes nothing from the blueprint: what it leaves out is that agent's default. `add-unit
---model` without `--agent` makes the blueprint's current agent the Unit's own. Saving a blueprint also
-updates its factory if that is running, unless you rename the blueprint: open sessions carry on as they
-are, and the new settings apply to what is launched or restarted from then on. A restart keeps the
-session's model, though, and the effort that goes with it (see below). An attached document that does
-not exist is skipped without a warning, and the agent gets no access to its folder.
+--model` without `--agent` makes the blueprint's current agent the Unit's own. An attached document that
+does not exist is skipped without a warning, and the agent gets no access to its folder.
+
+A factory keeps the blueprint as it was at its start. Editing, renaming or deleting the blueprint, in the
+dashboard or with `add-unit`, `remove-unit` and `delete`, changes nothing in the factory, not even for
+sessions launched or restarted later. To add a Unit to a running factory, press `+` on its tab: it joins
+that factory only, and not the blueprint. Nothing else in a running factory can be changed, but `M` and
+`R` still work on each session.
 
 `factory start` launches nothing if an agent it needs is not available or cannot receive messages, or
 if the factory cannot be saved. It then waits up to 30 seconds for the sessions it launched to appear
@@ -235,10 +238,6 @@ Before you start a factory, check two things:
 Antigravity can also ask for approval before a session runs `panoptes send`. The factory then stalls at the
 first report until you answer in that window, unless you allow the command permanently there.
 
-A Unit that you remove and add again, even under the same title, is a new one: the next `factory start`
-launches a session for it, even if the old one is still open. To change a Unit and keep its session, edit
-it in the dashboard.
-
 Close the dashboard before you run `factory start`, or restart it right after, before you change
 anything in it. An open dashboard does not see the sessions the command adds to the factory, and removes
 them from it the next time it saves. The same goes for what `factory create`, `add-unit`, `remove-unit`
@@ -255,12 +254,11 @@ Resuming runs the agent CLI's own resume command in a new tab, pane or window of
 Without `--model`, the session keeps the model it last ran on: Claude Code restores it, and for
 Antigravity `panoptes` passes it, with its effort level, if `agy` still lists it. A session of a factory
 also gets its access to the attached documents back and, in Claude Code, its sub-agent block and its
-effort: the one the factory sets, if it still sets the model the session was launched on, or else the
-one the session was launched with. If you do pick a model, that effort no longer applies, now or later:
+effort: the one it was launched with. If you do pick a model, that effort no longer applies, now or later:
 without `--effort`, the agent's default does. `panoptes` cannot tell if you changed the model inside the
-session, with `/model` for example. The block and the documents stay either way. A session whose Unit was
-removed is reopened without sub-agents, even if the Unit allowed them, and without the documents. A
-closed session that a newer one of the same Unit (or a new Manager) has replaced still counts as part of
+session, with `/model` for example. The block and the documents stay either way. A session whose Unit an
+earlier version of `panoptes` removed from the factory is reopened without sub-agents, even if the Unit
+allowed them, and without the documents. A closed session that a newer one of the same Unit (or a new Manager) has replaced still counts as part of
 the factory, and gets all of this back too. A session that no longer does gets nothing back, not even the
 block: one that you moved to another tab, or one whose factory tab you deleted. Moving it back to the
 factory's tab restores this for a Unit's session, but not for a Manager's. Restarting works the same
@@ -316,7 +314,7 @@ On the dashboard:
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `n` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
-| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort on the **Runs on** row of the blueprint and of each Unit, and start a factory with its fixed dispatch-only **Factory Manager**). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to the factory, and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
+| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort on the **Runs on** row of the blueprint and of each Unit, and start a factory with its fixed dispatch-only **Factory Manager**). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to that factory only (not to its blueprint), and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |

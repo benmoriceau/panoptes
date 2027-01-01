@@ -2,7 +2,7 @@
 
 use crate::factories::{
     DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryInstance,
-    FactoryLaunchSpec, FactoryStore, UnitEdit, UnitSpec,
+    FactoryLaunchSpec, FactoryStore, UnitSpec,
 };
 use crate::factory_prompts::FACTORY_MANAGER_TITLE;
 use crate::tab_groups::TabGroupStore;
@@ -195,9 +195,8 @@ impl FactoryStore {
     }
 
     /// What to restart or resume `session` with: the restrictions and documents its factory
-    /// sets, and `picked`, or if nothing was picked the effort for the model it was launched on:
-    /// the one its factory sets, if that is still for this model, or else the one it had. The
-    /// model itself is left out because agents restore it.
+    /// sets, and `picked`, or if nothing was picked the effort it was launched with. The model
+    /// itself is left out because agents restore it.
     pub fn reopen_options(
         &self,
         tab_groups: &TabGroupStore,
@@ -211,63 +210,13 @@ impl FactoryStore {
         if model == ModelChoice::default()
             && let Some(launched) = self.launched_model(session)
         {
-            let same_model = launch.agent_id == session.agent_id
-                && launch.params.model.as_ref() == Some(&launched.model);
-            model.effort = if same_model {
-                launch.params.effort
-            } else {
-                launched.effort.clone()
-            };
+            model.effort.clone_from(&launched.effort);
         }
         ReopenOptions {
             model,
             allow_subagents: launch.params.allow_subagents,
             context_files: launch.params.context_files,
         }
-    }
-}
-
-impl FactoryInstance {
-    /// A started instance of `blueprint` in the tab group `group`.
-    pub fn started(blueprint: &FactoryBlueprint, group: &str) -> Self {
-        let mut instance = Self {
-            group: group.to_string(),
-            blueprint_name: blueprint.name.clone(),
-            agent_id: String::new(),
-            model: None,
-            effort: None,
-            cwd: None,
-            units: Vec::new(),
-            started: true,
-            unit_sessions: Vec::new(),
-            launched_models: Vec::new(),
-        };
-        instance.adopt(blueprint, &[]);
-        instance
-    }
-
-    /// Takes over the folder, choices and units of `blueprint`. Sessions follow their unit
-    /// through `edits`, in order.
-    pub fn adopt(&mut self, blueprint: &FactoryBlueprint, edits: &[UnitEdit]) {
-        for edit in edits {
-            for bound in &mut self.unit_sessions {
-                match edit {
-                    UnitEdit::Renamed { from, to } if bound.is_for(from) => {
-                        bound.unit_title.clone_from(to);
-                    }
-                    UnitEdit::Removed(title) if bound.is_for(title) => bound.removed = true,
-                    _ => {}
-                }
-            }
-        }
-        for bound in &mut self.unit_sessions {
-            bound.removed |= !blueprint.units.iter().any(|unit| bound.is_for(&unit.title));
-        }
-        self.cwd.clone_from(&blueprint.cwd);
-        self.agent_id.clone_from(&blueprint.agent_id);
-        self.model.clone_from(&blueprint.model);
-        self.effort.clone_from(&blueprint.effort);
-        self.units.clone_from(&blueprint.units);
     }
 }
 
@@ -516,13 +465,20 @@ mod tests {
         assert_eq!(FactoryBlueprint::from_instance(&instance), bp);
     }
 
-    #[test]
-    fn a_removed_unit_keeps_its_block() {
+    #[rstest]
+    #[case::marked_by_an_earlier_version(true)]
+    #[case::only_missing(false)]
+    fn a_removed_unit_keeps_its_block(#[case] marked: bool) {
         let (mut store, groups) = running_factory();
         let mut instance = store.instance("Acme").unwrap().clone();
-        let mut bp = FactoryBlueprint::from_instance(&instance);
-        bp.units.clear();
-        instance.adopt(&bp, &[]);
+        if marked {
+            for bound in &mut instance.unit_sessions {
+                bound.removed = true;
+            }
+            instance.units[0].work_in_sub_unit = true;
+        } else {
+            instance.units.clear();
+        }
         store.upsert_instance(instance);
         for id in ["a", "b"] {
             let agent = if id == "a" { "alpha" } else { "beta" };
@@ -537,52 +493,17 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_that_takes_over_a_title_does_not_take_over_the_session() {
+    fn a_reopened_session_gets_the_effort_it_was_launched_with() {
         let (mut store, groups) = running_factory();
+        // As an earlier version left it, after an edit of the blueprint.
         let mut instance = store.instance("Acme").unwrap().clone();
-        let mut bp = FactoryBlueprint::from_instance(&instance);
-        // A is deleted, and C, which may have sub-agents, becomes the new A.
-        bp.units.remove(0);
-        bp.units[1].title = "A".into();
-        let edits = [
-            UnitEdit::Removed("A".into()),
-            UnitEdit::Renamed {
-                from: "C".into(),
-                to: "A".into(),
-            },
-        ];
-        instance.adopt(&bp, &edits);
-        store.upsert_instance(instance);
-        let allowed = |agent, id| {
-            let none = ModelChoice::default();
-            let options = store.reopen_options(&groups, &session(agent, id), &none);
-            options.allow_subagents
-        };
-        assert_eq!(allowed("alpha", "a"), Some(false));
-        assert_eq!(allowed("beta", "old"), Some(true));
-    }
-
-    #[rstest]
-    #[case::another_model(Some("tiny"), Some("max"), Some("high"))]
-    #[case::another_level(Some("big"), Some("low"), Some("low"))]
-    #[case::no_level_any_more(Some("big"), None, None)]
-    #[case::no_model_any_more(None, None, Some("high"))]
-    fn an_edited_level_reaches_only_sessions_on_its_model(
-        #[case] model: Option<&str>,
-        #[case] effort: Option<&str>,
-        #[case] expected: Option<&str>,
-        #[values("mgr", "a")] id: &str,
-    ) {
-        let (mut store, groups) = running_factory();
-        let mut instance = store.instance("Acme").unwrap().clone();
-        let mut bp = FactoryBlueprint::from_instance(&instance);
-        bp.model = model.map(str::to_string);
-        bp.effort = effort.map(str::to_string);
-        instance.adopt(&bp, &[]);
+        instance.effort = Some("low".into());
         store.upsert_instance(instance);
         let none = ModelChoice::default();
-        let options = store.reopen_options(&groups, &session("alpha", id), &none);
-        assert_eq!(options.model, ModelChoice::new(None, expected));
+        for id in ["mgr", "a"] {
+            let options = store.reopen_options(&groups, &session("alpha", id), &none);
+            assert_eq!(options.model, ModelChoice::new(None, Some("high")));
+        }
     }
 
     #[test]
@@ -600,8 +521,6 @@ mod tests {
     #[test]
     fn replaced_sessions_keep_their_restrictions_and_documents() {
         let (mut store, mut groups) = running_factory();
-        let bp = FactoryBlueprint::from_instance(store.instance("Acme").unwrap());
-        store.start_instance(&bp, "Acme");
         store.bind_unit_session("Acme", "A", session("alpha", "a2"));
         groups.assign_session("alpha", "a2", Some("Acme")).unwrap();
         groups

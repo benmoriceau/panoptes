@@ -51,14 +51,16 @@ impl FactoryModelState {
         let (current, inherited) = match &back {
             FactoryModalView::BlueprintEditor(bp) => (Some(bp.choice()), None),
             FactoryModalView::UnitEditor { blueprint, unit } => {
-                (unit.choice(), Some(blueprint.choice().label(providers)))
+                let inherited = blueprint.choice().label(providers);
+                let label = format!("Same as {}: {inherited}", blueprint.owner());
+                (unit.choice(), Some(label))
             }
             FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => return None,
         };
         let mut agents: Vec<AgentEntry> = inherited
             .map(|label| AgentEntry {
                 agent_id: None,
-                label: format!("Same as blueprint: {label}"),
+                label,
             })
             .into_iter()
             .chain(providers.iter().map(|provider| AgentEntry {

@@ -1,6 +1,6 @@
 //! Which sessions a running factory has: the unit each one works as, and what it was launched on.
 
-use super::{FactoryBlueprint, FactoryInstance, FactoryStore};
+use super::FactoryStore;
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,8 @@ pub struct UnitSessionBinding {
     pub agent_id: String,
     /// Session identifier within `agent_id`.
     pub session_id: String,
-    /// The unit was removed since. Kept so that the session's restrictions are, too.
+    /// Set by earlier versions when the unit was removed. Read so that the session stays
+    /// restricted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
     /// A newer session works as the unit. Kept so that this one's restrictions are, too.
@@ -43,20 +44,6 @@ impl LaunchedModel {
     }
 }
 
-/// A change to the units of a blueprint that its running factory must follow.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UnitEdit {
-    /// The unit has another title.
-    Renamed {
-        /// Title before.
-        from: String,
-        /// Title now.
-        to: String,
-    },
-    /// The unit with this title is gone, even if another one has taken the title.
-    Removed(String),
-}
-
 impl UnitSessionBinding {
     /// Whether the session works, or has worked, as the unit titled `unit_title`.
     pub fn is_for(&self, unit_title: &str) -> bool {
@@ -73,13 +60,6 @@ impl UnitSessionBinding {
 }
 
 impl FactoryStore {
-    fn instance_mut(&mut self, group: &str) -> Option<&mut FactoryInstance> {
-        self.instances
-            .iter_mut()
-            .find(|(name, _)| name.eq_ignore_ascii_case(group))
-            .map(|(_, instance)| instance)
-    }
-
     /// Records what the factory `group` launched `session` on. Returns whether there was
     /// anything to record.
     pub fn record_model(
@@ -122,17 +102,6 @@ impl FactoryStore {
             forgotten |= models.len() != before;
         }
         forgotten
-    }
-
-    /// Marks the factory of `blueprint` as running in the tab group `group`. Sessions it
-    /// already has stay bound.
-    pub fn start_instance(&mut self, blueprint: &FactoryBlueprint, group: &str) {
-        let mut instance = FactoryInstance::started(blueprint, group);
-        if let Some(before) = self.instance(group) {
-            instance.unit_sessions.clone_from(&before.unit_sessions);
-            instance.launched_models.clone_from(&before.launched_models);
-        }
-        self.upsert_instance(instance);
     }
 
     /// Binds a launched session endpoint to `unit_title` inside the factory instance `group`,

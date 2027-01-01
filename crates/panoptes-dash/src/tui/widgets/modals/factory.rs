@@ -289,7 +289,7 @@ impl FactoryModal<'_> {
                 unit.focus == UnitField::RunsOn,
                 "Runs on:   ",
                 &unit.choice().map_or_else(
-                    || format!("(blueprint: {})", bp.choice().label(self.providers)),
+                    || format!("({}: {})", bp.owner(), bp.choice().label(self.providers)),
                     |choice| choice.label(self.providers),
                 ),
                 width,
@@ -548,7 +548,7 @@ mod tests {
             FactoryModal {
                 state: &FactoryModalState {
                     view: FactoryModalView::BlueprintEditor(Box::new(
-                        BlueprintEditorState::from_blueprint(&bp, false),
+                        BlueprintEditorState::from_blueprint(&bp),
                     )),
                 },
                 store: &store,
@@ -567,7 +567,7 @@ mod tests {
             FactoryModal {
                 state: &FactoryModalState {
                     view: FactoryModalView::UnitEditor {
-                        blueprint: Box::new(BlueprintEditorState::from_blueprint(&bp, false)),
+                        blueprint: Box::new(BlueprintEditorState::from_blueprint(&bp)),
                         unit: Box::new(UnitEditorState::from_unit(0, &bp.units[0])),
                     },
                 },
@@ -601,7 +601,7 @@ mod tests {
             });
         }
         bp.units[1].agent_id = Some(agent.agent_id.clone());
-        let editor = BlueprintEditorState::from_blueprint(&bp, false);
+        let editor = BlueprintEditorState::from_blueprint(&bp);
         let unit = FactoryModalView::UnitEditor {
             blueprint: Box::new(editor.clone()),
             unit: Box::new(UnitEditorState::from_unit(0, &bp.units[0])),

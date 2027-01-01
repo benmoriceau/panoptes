@@ -9,7 +9,7 @@
 
 use super::layout::navigation::SpatialDir;
 use super::state::LoadTicket;
-use crate::factories::FactoryStore;
+use crate::factories::{FactoryStore, UnitSpec};
 use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
@@ -101,6 +101,13 @@ pub enum Action {
     SaveFactoryBlueprint {
         /// Whether to start the factory right after saving.
         start_after: bool,
+    },
+    /// Add a unit to a running factory, not to its blueprint.
+    AddFactoryUnit {
+        /// The factory's name.
+        factory: String,
+        /// The unit, as entered.
+        unit: UnitSpec,
     },
     /// Open the agent, model and effort dialog for the factory editor shown.
     OpenFactoryModelPicker,

@@ -2397,50 +2397,38 @@ fn factory_refuses_starting_empty_blueprint_or_colliding_group() {
 }
 
 #[test]
-fn plus_on_factory_tab_opens_unit_editor_and_adds_unit_to_blueprint() {
+fn plus_on_factory_tab_adds_a_unit_to_that_factory_only() {
     let mut app = factory_ready_app();
-    let mut bp = crate::factories::FactoryBlueprint::new("Acme", Some("/tmp/acme".into()));
-    bp.units.push(crate::factories::UnitSpec {
-        title: "API".into(),
-        role: "Builds API".into(),
-        attached_documents: Vec::new(),
-        work_in_sub_unit: false,
-        agent_id: None,
-        model: None,
-        effort: None,
-    });
-    app.factories.save_blueprint(&bp, None).unwrap();
-    app.tab_groups.create_group("Acme").unwrap();
-    app.factories
-        .upsert_instance(crate::factories::FactoryInstance {
-            group: "Acme".into(),
-            blueprint_name: "Acme".into(),
-            agent_id: "claude-code".into(),
-            model: None,
-            effort: None,
-            cwd: Some("/tmp/acme".into()),
-            units: bp.units.clone(),
-            started: true,
-            unit_sessions: Vec::new(),
-            launched_models: Vec::new(),
-        });
+    run_two_units(&mut app, "claude-code", false);
+    let blueprint = app.factories.blueprint("Acme").cloned();
     app.set_active_tab(ActiveTab::TabGroup("Acme".into()));
 
     press(&mut app, key(KeyCode::Char('+')));
-    assert!(matches!(
-        &app.modal,
-        Modal::Factory(m) if matches!(m.view, crate::tui::state::FactoryModalView::UnitEditor { .. })
-    ));
-    type_text(&mut app, "QA");
+    let screen = crate::tui::test_support::render_screen(&mut app, 100, 30);
+    assert!(screen.contains("(factory: Claude Code"), "{screen}");
+    // A title that is taken is refused, and can be corrected.
+    type_text(&mut app, "ui");
     press(&mut app, key(KeyCode::Tab));
     type_text(&mut app, "Runs tests");
+    assert_eq!(press(&mut app, ctrl('s')), []);
+    let screen = crate::tui::test_support::render_screen(&mut app, 100, 30);
+    assert!(screen.contains("Unit 'UI' already exists"), "{screen}");
+    press(&mut app, key(KeyCode::BackTab));
+    press(&mut app, ctrl('u'));
+    type_text(&mut app, "QA");
     let effects = press(&mut app, ctrl('s'));
-    assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::SaveFactories(_)))
+    assert!(matches!(&effects[..], [Effect::SaveFactories(_)]));
+    assert!(matches!(app.modal, Modal::None));
+    assert_eq!(
+        notice_text(&app),
+        "Added 'QA' to 'Acme' only. Press F, then Enter, to start it."
     );
-    assert_eq!(app.factories.blueprint("Acme").unwrap().units.len(), 2);
+    assert_eq!(app.factories.instance("Acme").unwrap().units.len(), 3);
+    assert_eq!(app.factories.blueprint("Acme").cloned(), blueprint);
+
+    press(&mut app, key(KeyCode::Char('F')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(launched_titles(&effects).contains(&"QA"), "{effects:?}");
 }
 
 #[test]
@@ -2594,31 +2582,15 @@ fn restarting_a_whole_tab_without_a_model_reaches_every_agent() {
     assert_eq!(agents_changed(&effects), [AGENT_ID, "agent-beta"]);
 }
 
-/// Renames the unit at `index` in the blueprint editor that is open.
-fn rename_unit(app: &mut App, index: usize, title: &str) {
-    use crate::tui::state::{BlueprintField, FactoryModalView};
-    let editor = |app: &mut App, edit: &dyn Fn(&mut FactoryModalView)| {
-        let Modal::Factory(modal) = &mut app.modal else {
-            panic!("no factory dialog");
-        };
-        edit(&mut modal.view);
-    };
-    editor(app, &|view| {
-        let FactoryModalView::BlueprintEditor(blueprint) = view else {
-            panic!("no blueprint editor");
-        };
-        blueprint.focus = BlueprintField::Units;
-        blueprint.selected_unit = index;
-    });
-    press(app, key(KeyCode::Enter));
-    editor(app, &|view| {
-        let FactoryModalView::UnitEditor { unit, .. } = view else {
-            panic!("no unit editor");
-        };
-        unit.title.apply(crate::tui::keymap::EditCommand::Clear);
-        unit.title.insert_str(title);
-    });
-    press(app, ctrl('s'));
+/// The titles of the sessions that `effects` start.
+fn launched_titles(effects: &[Effect]) -> Vec<&str> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::StartSession { params, .. } => params.title.as_deref(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Runs the factory "Acme" on `agent`, with the units API (no sub-agents) and UI.
@@ -2635,7 +2607,7 @@ fn run_two_units(app: &mut App, agent: &str, ui_sub_agents: bool) {
         ..crate::factories::FactoryBlueprint::new("Acme", None)
     };
     app.factories.save_blueprint(&blueprint, None).unwrap();
-    app.factories.start_instance(&blueprint, "Acme");
+    app.factories.create_factory(&blueprint, "Acme", None);
     app.tab_groups.create_group("Acme").unwrap();
     for (title, id) in [("API", CLOSED_ID), ("UI", WORKING_ID)] {
         app.tab_groups
@@ -2646,56 +2618,62 @@ fn run_two_units(app: &mut App, agent: &str, ui_sub_agents: bool) {
 }
 
 #[test]
-fn a_unit_renamed_in_the_editor_keeps_its_session_and_its_block() {
+fn an_edited_blueprint_leaves_its_factory_and_later_launches_as_they_were() {
     let mut app = factory_ready_app();
     run_two_units(&mut app, AGENT_ID, false);
-
-    // Swap the two titles by way of a third one.
-    act(&mut app, Action::OpenFactories);
-    press(&mut app, key(KeyCode::Char('e')));
-    for (index, title) in [(0, "Tmp"), (1, "API"), (0, "UI")] {
-        rename_unit(&mut app, index, title);
-    }
-    act(
-        &mut app,
-        Action::SaveFactoryBlueprint { start_after: false },
-    );
-
-    let instance = app.factories.instance("Acme").unwrap();
-    let title_of = |id: &str| {
-        let bound = instance.unit_sessions.iter().find(|b| b.session_id == id);
-        bound.map(|b| b.unit_title.as_str())
+    let before = app.factories.instance("Acme").unwrap().clone();
+    let edited = crate::factories::FactoryBlueprint {
+        model: Some("new".into()),
+        units: vec![crate::factories::UnitSpec {
+            title: "API".into(),
+            role: "new".into(),
+            attached_documents: vec!["/new.md".into()],
+            work_in_sub_unit: true,
+            ..Default::default()
+        }],
+        ..crate::factories::FactoryBlueprint::new("Acme", None)
     };
-    assert_eq!(title_of(CLOSED_ID), Some("UI"));
-    assert_eq!(title_of(WORKING_ID), Some("API"));
-    let reopen = app.factories.reopen_options(
-        &app.tab_groups,
-        &endpoint(CLOSED_ID),
-        &ModelChoice::default(),
+    let mut editor = crate::tui::state::BlueprintEditorState::from_blueprint(&edited);
+    editor.original_name = Some("Acme".into());
+    app.modal = Modal::Factory(crate::tui::state::FactoryModalState {
+        view: crate::tui::state::FactoryModalView::BlueprintEditor(Box::new(editor)),
+    });
+    let save = Action::SaveFactoryBlueprint { start_after: false };
+    act(&mut app, save);
+    assert_eq!(
+        notice_text(&app),
+        "Saved. 1 running factory keeps the version it started with."
     );
-    assert_eq!(reopen.allow_subagents, Some(false));
+    assert_eq!(app.factories.blueprint("Acme"), Some(&edited));
+    assert_eq!(app.factories.instance("Acme"), Some(&before));
+
+    // The closed unit is launched again, from the factory's own definition.
+    app.state.providers[0].supports_start_session = true;
+    app.state.providers[0].supports_send_message = true;
+    let effects = act(&mut app, Action::StartFactory("Acme".into()));
+    assert_eq!(launched_titles(&effects), ["Factory Manager", "API"]);
+    let Some(Effect::StartSession { params, .. }) = effects.last() else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(params.model, None);
+    assert_eq!(params.allow_subagents, Some(false));
+    assert!(params.context_files.is_empty());
+    assert!(!params.prompt.as_ref().unwrap().contains("new"));
+
+    act(&mut app, Action::OpenFactories);
+    act(&mut app, Action::DeleteFactoryBlueprint("Acme".into()));
+    assert_eq!(app.factories.instance("Acme"), Some(&before));
 }
 
 #[test]
-fn saving_again_after_a_refused_start_applies_the_renames_once() {
+fn starting_where_an_earlier_factory_left_a_record_takes_over_no_session() {
     let mut app = factory_ready_app();
-    run_two_units(&mut app, "gone", true);
-    act(&mut app, Action::OpenFactories);
-    press(&mut app, key(KeyCode::Char('e')));
-    for (index, title) in [(0, "Tmp"), (1, "API"), (0, "UI")] {
-        rename_unit(&mut app, index, title);
-    }
-    for start_after in [true, false] {
-        assert!(matches!(app.modal, Modal::Factory(_)));
-        act(&mut app, Action::SaveFactoryBlueprint { start_after });
-        for (id, allowed) in [(CLOSED_ID, false), (WORKING_ID, true)] {
-            let none = ModelChoice::default();
-            let reopen = app
-                .factories
-                .reopen_options(&app.tab_groups, &endpoint(id), &none);
-            assert_eq!(reopen.allow_subagents, Some(allowed), "{id} {start_after}");
-        }
-    }
+    run_two_units(&mut app, "claude-code", false);
+    app.tab_groups.delete_group("Acme").unwrap();
+    let effects = act(&mut app, Action::StartFactory("Acme".into()));
+    assert_eq!(launched_titles(&effects), ["Factory Manager", "API", "UI"]);
+    let factory = app.factories.instance("Acme").unwrap();
+    assert!(factory.unit_sessions.is_empty());
 }
 
 #[test]

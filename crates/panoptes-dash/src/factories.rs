@@ -4,9 +4,10 @@
 //! Manager (a strictly restricted Control Plane). `factory_choice` decides which agent, model and
 //! effort each session runs on; [`DEFAULT_FACTORY_AGENT_ID`] is the agent of a new blueprint.
 
+mod instances;
 mod sessions;
 
-pub use sessions::{LaunchedModel, UnitEdit, UnitSessionBinding};
+pub use sessions::{LaunchedModel, UnitSessionBinding};
 
 use crate::factory_choice::checked_model;
 use crate::factory_prompts::{factory_manager_prompt, factory_manager_title, factory_unit_prompt};
@@ -56,6 +57,12 @@ pub enum FactoryError {
     #[error("Factory blueprint '{name}' does not exist")]
     UnknownBlueprint {
         /// Requested blueprint name.
+        name: String,
+    },
+    /// No factory is running under the requested name.
+    #[error("Factory '{name}' does not exist")]
+    UnknownFactory {
+        /// Requested factory name.
         name: String,
     },
     /// A unit title is empty after trimming and removing control characters.
@@ -188,7 +195,7 @@ pub struct FactoryInstance {
     /// Working directory used when launching sessions for this factory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Units currently belonging to this factory instance.
+    /// This factory's own units, whatever its blueprint has now.
     #[serde(default)]
     pub units: Vec<UnitSpec>,
     /// Whether this factory has been started at least once.
@@ -489,7 +496,8 @@ impl FactoryStore {
     }
 
     /// Validates and saves a blueprint (creating a new one when `original_name` is `None`, or
-    /// updating/renaming the existing blueprint named `original_name`).
+    /// updating/renaming the existing blueprint named `original_name`). Its factories only follow
+    /// its name.
     pub fn save_blueprint(
         &mut self,
         blueprint: &FactoryBlueprint,
@@ -556,7 +564,8 @@ impl FactoryStore {
             units,
         };
         if let Some(idx) = existing_pos {
-            self.blueprints[idx] = saved.clone();
+            let before = std::mem::replace(&mut self.blueprints[idx], saved.clone());
+            self.relink_factories(&before.name, &saved.name);
         } else {
             self.blueprints.push(saved.clone());
         }

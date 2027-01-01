@@ -641,3 +641,27 @@ fn cli_resume_keeps_the_block_of_sessions_that_a_later_start_replaced() {
         assert_eq!(args, [wanted]);
     }
 }
+
+#[test]
+fn cli_blueprint_commands_leave_a_running_factory_as_it_is() {
+    let rig = SimRig::new();
+    write_running_factory(&rig, "mgr", "unit", Path::new("/docs/spec.md"));
+    let instances = || -> serde_json::Value {
+        let text = fs::read(config_dir(&rig).join("factories.json")).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&text).unwrap()["instances"].clone()
+    };
+    let before = instances();
+    for args in [
+        &["create", "Acme"][..],
+        &["add-unit", "Acme", "--title", "QA", "--role", "Tests"],
+        &["remove-unit", "Acme", "QA"],
+        &["delete", "Acme"],
+    ] {
+        rig.panoptes_cmd()
+            .arg("factory")
+            .args(args)
+            .assert()
+            .success();
+        assert_eq!(instances(), before, "{args:?}");
+    }
+}

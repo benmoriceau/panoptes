@@ -2,7 +2,7 @@
 
 use super::App;
 use crate::control_plane::{control_plane_prompt, worker_registration_prompt};
-use crate::factories::{DefaultFactoryBackend, FactoryBackend, FactoryBlueprint};
+use crate::factories::{DefaultFactoryBackend, FactoryBackend, FactoryInstance, UnitSpec};
 use crate::pending::PendingAttachment;
 use crate::tui::action::{Action, Effect};
 use crate::tui::layout::navigation::{SpatialDir, move_spatial};
@@ -111,6 +111,9 @@ impl App {
             Action::SaveFactoryBlueprint { start_after } => {
                 return self.save_factory_blueprint(start_after);
             }
+            Action::AddFactoryUnit { factory, unit } => {
+                return self.add_factory_unit(&factory, &unit);
+            }
             Action::OpenFactoryModelPicker => return self.open_factory_model_picker(),
             Action::LoadFactoryModels => return self.load_factory_models(),
             Action::StartFactory(name) => return self.start_factory(&name),
@@ -197,17 +200,14 @@ impl App {
         ));
     }
 
-    /// Opens the "start new session" dialog, or on a Factory tab opens the unit editor to add
-    /// a new Unit to that factory's blueprint.
+    /// Opens the "start new session" dialog, or on a Factory tab the unit editor, to add a unit
+    /// to that factory only.
     fn open_new_session(&mut self) {
-        if let Some(factory_name) = self.active_factory_name()
-            && let Some(bp) = self.factories.blueprint(factory_name).cloned().or_else(|| {
-                self.factories
-                    .instance(factory_name)
-                    .map(FactoryBlueprint::from_instance)
-            })
+        if let Some(definition) = self
+            .active_factory_name()
+            .and_then(|factory| self.factories.definition(factory))
         {
-            self.modal = Modal::Factory(FactoryModalState::add_unit_to(&bp));
+            self.modal = Modal::Factory(FactoryModalState::add_unit_to(&definition));
             return;
         }
         let providers = self.launchable_providers();
@@ -1041,62 +1041,31 @@ impl App {
         self.modal = Modal::Factory(FactoryModalState::list(selected_idx));
     }
 
-    /// Saves the blueprint currently open in [`Modal::Factory`] and optionally starts it.
+    /// Saves the blueprint in the editor and optionally starts it. Its factories keep their own
+    /// definition.
     fn save_factory_blueprint(&mut self, start_after: bool) -> Vec<Effect> {
-        let (candidate, original_name, edits) = match &self.modal {
-            Modal::Factory(factory_modal) => match &factory_modal.view {
-                FactoryModalView::BlueprintEditor(bp)
-                | FactoryModalView::UnitEditor { blueprint: bp, .. } => (
-                    bp.to_blueprint(),
-                    bp.original_name.clone(),
-                    bp.edits.clone(),
-                ),
-                FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => {
-                    return Vec::new();
-                }
-            },
-            _ => return Vec::new(),
+        let Modal::Factory(FactoryModalState {
+            view: FactoryModalView::BlueprintEditor(editor),
+        }) = &mut self.modal
+        else {
+            return Vec::new();
         };
-
         let saved = match self
             .factories
-            .save_blueprint(&candidate, original_name.as_deref())
+            .save_blueprint(&editor.to_blueprint(), editor.original_name.as_deref())
         {
             Ok(saved) => saved,
             Err(err) => {
-                if let Modal::Factory(factory_modal) = &mut self.modal {
-                    match &mut factory_modal.view {
-                        FactoryModalView::BlueprintEditor(bp) => bp.error = Some(err.to_string()),
-                        FactoryModalView::UnitEditor { unit, .. } => {
-                            unit.error = Some(err.to_string());
-                        }
-                        FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => {}
-                    }
-                }
+                editor.error = Some(err.to_string());
                 return Vec::new();
             }
         };
-
-        // Keep any existing instance's unit list synced when saving updates to an active factory.
-        let mut effects = Vec::new();
-        if let Some(mut instance) = self.factories.instance(&saved.name).cloned() {
-            instance.adopt(&saved, &edits);
-            self.factories.upsert_instance(instance);
-        }
-        effects.push(self.save_factories());
-
         // The editor stays open if the start is refused, and may save again.
-        if let Modal::Factory(factory_modal) = &mut self.modal
-            && let FactoryModalView::BlueprintEditor(bp)
-            | FactoryModalView::UnitEditor { blueprint: bp, .. } = &mut factory_modal.view
-        {
-            bp.original_name = Some(saved.name.clone());
-            bp.edits.clear();
-        }
+        editor.original_name = Some(saved.name.clone());
+        let mut effects = vec![self.save_factories()];
 
         if start_after {
-            let mut start_effects = self.start_factory(&saved.name);
-            effects.append(&mut start_effects);
+            effects.append(&mut self.start_factory(&saved.name));
         } else {
             let idx = self
                 .factories
@@ -1105,12 +1074,45 @@ impl App {
                 .position(|bp| bp.name.eq_ignore_ascii_case(&saved.name))
                 .unwrap_or(0);
             self.modal = Modal::Factory(FactoryModalState::list(idx));
-            self.inform(
-                format!("Saved factory blueprint '{}'", saved.name),
-                NOTICE_MS,
-            );
+            let notice = match self.factories_of(&saved.name).count() {
+                0 => format!("Saved factory blueprint '{}'", saved.name),
+                1 => "Saved. 1 running factory keeps the version it started with.".into(),
+                n => format!("Saved. {n} running factories keep the version they started with."),
+            };
+            self.inform(notice, NOTICE_MS);
         }
         effects
+    }
+
+    /// The factories started from the blueprint `name` whose tab still exists.
+    fn factories_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a FactoryInstance> {
+        self.factories
+            .factories_of(name)
+            .filter(|factory| self.tab_groups.contains_group(&factory.group))
+    }
+
+    /// Adds a unit to a running factory only, from the unit editor.
+    fn add_factory_unit(&mut self, factory: &str, unit: &UnitSpec) -> Vec<Effect> {
+        match self.factories.add_factory_unit(factory, unit) {
+            Ok(title) => {
+                self.modal = Modal::None;
+                self.inform(
+                    format!(
+                        "Added '{title}' to '{factory}' only. Press F, then Enter, to start it."
+                    ),
+                    NOTICE_LONG_MS,
+                );
+                vec![self.save_factories()]
+            }
+            Err(err) => {
+                if let Modal::Factory(modal) = &mut self.modal
+                    && let FactoryModalView::UnitEditor { unit, .. } = &mut modal.view
+                {
+                    unit.error = Some(err.to_string());
+                }
+                Vec::new()
+            }
+        }
     }
 
     /// Deletes a saved factory blueprint (leaving any active instance untouched).
@@ -1140,13 +1142,21 @@ impl App {
         }
     }
 
-    /// Starts the factory described by `blueprint_name`: creates its tab group if needed,
-    /// launches a restricted Factory Manager if none is open, and launches every defined Unit
-    /// that does not already have an open session.
-    fn start_factory(&mut self, blueprint_name: &str) -> Vec<Effect> {
-        let Some(blueprint) = self.factories.blueprint(blueprint_name).cloned() else {
+    /// Starts what the factory `name` is missing, from its own definition: its restricted
+    /// Factory Manager and every Unit without an open session. If there is none, creates it from
+    /// the blueprint of that name, with its tab group.
+    fn start_factory(&mut self, name: &str) -> Vec<Effect> {
+        let running = self
+            .tab_groups
+            .canonical_group_name(name)
+            .and_then(|group| self.factories.definition(group));
+        let Some(blueprint) = running
+            .as_ref()
+            .or_else(|| self.factories.blueprint(name))
+            .cloned()
+        else {
             self.warn(
-                format!("Factory blueprint '{blueprint_name}' does not exist"),
+                format!("Factory blueprint '{name}' does not exist"),
                 NOTICE_MS,
             );
             return Vec::new();
@@ -1167,7 +1177,7 @@ impl App {
 
         // Refuse colliding with an existing non-factory tab group.
         if let Some(existing_group) = self.tab_groups.canonical_group_name(&blueprint.name)
-            && !self.factories.is_factory(existing_group)
+            && running.is_none()
         {
             self.warn(
                 format!("Tab group '{existing_group}' already exists and is not a factory"),
@@ -1185,18 +1195,20 @@ impl App {
             return Vec::new();
         }
 
-        let group_name = match self.tab_groups.canonical_group_name(&blueprint.name) {
-            Some(existing) => existing.to_string(),
+        let blueprint = match running {
+            Some(running) => running,
             None => match self.tab_groups.create_group(&blueprint.name) {
-                Ok(created) => created,
+                Ok(group) => {
+                    let cwd = blueprint.cwd.clone();
+                    self.factories.create_factory(&blueprint, &group, cwd)
+                }
                 Err(err) => {
                     self.warn(format!("Cannot create factory tab: {err}"), NOTICE_LONG_MS);
                     return Vec::new();
                 }
             },
         };
-
-        self.factories.start_instance(&blueprint, &group_name);
+        let group_name = blueprint.name.clone();
 
         let mut effects = vec![self.save_tab_groups(), self.save_factories()];
         let backend = DefaultFactoryBackend;
