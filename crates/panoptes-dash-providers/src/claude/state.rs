@@ -11,7 +11,7 @@ use super::discovery::{
 use super::model_catalog::ModelCatalog;
 use super::peers::{PeerSession, compute_links};
 use super::process_start::process_start_ms;
-use super::resume::{resume_args, verify_restart_target, verify_resume_target};
+use super::resume::{model_args, resume_args, verify_restart_target, verify_resume_target};
 use super::send::verify_send_target;
 use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
 use super::stop::process_to_stop;
@@ -320,16 +320,12 @@ impl ClaudeState {
         options: &LaunchOptions,
     ) -> Result<StartSessionResult, StartSessionError> {
         let cwd = resolve_launch_cwd(params.cwd.as_deref(), dirs::home_dir().as_deref(), None)?;
-        let mut args = Vec::new();
-        if let Some(model) = params
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let clean = validate_model_name(model).map_err(StartSessionError::InvalidModel)?;
-            args.push(format!("--model={clean}"));
-        }
+        let choice = ModelChoice::new(params.model.as_deref(), params.effort.as_deref())
+            .validated(
+                StartSessionError::InvalidModel,
+                StartSessionError::InvalidEffort,
+            )?;
+        let mut args = model_args(&choice);
         if let Some(title) = params
             .title
             .as_deref()
@@ -406,7 +402,7 @@ impl ClaudeState {
     }
 
     /// Re-verifies on disk that `session` is closed and resumable, then runs
-    /// `claude --resume=<id> [--model=<model>]` in a terminal window/tab, in the directory
+    /// `claude --resume=<id> [--model=<model>] [--effort=<level>]` in a terminal window/tab, in the directory
     /// Claude Code filed the session under. Refusals are typed [`ResumeSessionError`]s.
     pub fn resume_session(
         &self,
@@ -425,7 +421,7 @@ impl ClaudeState {
     }
 
     /// Restarts `session`: if live, sends `SIGTERM` to its process and waits for it to exit,
-    /// then reopens it via `claude --resume=<id> [--model=<model>]`.
+    /// then reopens it via `claude --resume=<id> [--model=<model>] [--effort=<level>]`.
     ///
     /// Whatever can refuse the restart is checked before the process is stopped, so that a
     /// refused session is left running. Those checks take time, so the PID is verified again
@@ -498,7 +494,8 @@ impl ClaudeState {
     }
 
     /// Switches the model of a live Claude Code session by typing `/model <model>` into its
-    /// verified terminal.
+    /// verified terminal. The effort would need a second command, which a confirmation of the
+    /// first could swallow, so it is refused.
     pub fn set_model(
         &self,
         session: &SessionSnapshot,

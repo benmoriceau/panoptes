@@ -94,14 +94,22 @@ fn verify_reopen_target(
     Ok(project_root(cwd, &transcript).to_string())
 }
 
-/// The `claude` arguments that resume session `session_id` (optionally with `model`), each as
-/// a single `--flag=value` argument so neither value can be read as a separate flag.
+/// The `claude` arguments that resume session `session_id` (optionally with `choice`), each as
+/// a single `--flag=value` argument so no value can be read as a separate flag.
 pub(super) fn resume_args(session_id: &str, choice: &ModelChoice) -> Vec<String> {
     let mut args = vec![format!("--resume={session_id}")];
-    if let Some(model) = &choice.model {
-        args.push(format!("--model={model}"));
-    }
+    args.extend(model_args(choice));
     args
+}
+
+/// The `claude` flags for `choice`. Claude Code lowers a level its model does not have.
+pub(super) fn model_args(choice: &ModelChoice) -> Vec<String> {
+    let model = choice.model.iter().map(|model| format!("--model={model}"));
+    let effort = choice
+        .effort
+        .iter()
+        .map(|effort| format!("--effort={effort}"));
+    model.chain(effort).collect()
 }
 
 /// Whether `id` can be handed to `claude --resume`: letters, digits, `-` and `_` only, not
@@ -356,8 +364,12 @@ mod tests {
             [format!("--resume={ID}")]
         );
         assert_eq!(
-            resume_args(ID, &ModelChoice::new(Some("opus"), None)),
-            [format!("--resume={ID}"), "--model=opus".into()]
+            resume_args(ID, &ModelChoice::new(Some("opus"), Some("high"))),
+            [
+                format!("--resume={ID}"),
+                "--model=opus".into(),
+                "--effort=high".into()
+            ]
         );
     }
 }

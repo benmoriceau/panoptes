@@ -685,6 +685,55 @@ async fn start_session_launches_claude_with_cwd_and_optional_prompt() {
 }
 
 #[tokio::test]
+async fn start_session_passes_the_effort_after_the_model() {
+    let home = ClaudeHome::new();
+    let (adapter, launcher) = home.launching_adapter();
+    let mut params = panoptes_dash_protocol::StartSessionParams {
+        cwd: Some(home.path().display().to_string()),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+    adapter.start_session(&params, &NO_OPTIONS).await.unwrap();
+    assert_eq!(
+        launcher.launched()[0].args,
+        ["--model=opus", "--effort=high"]
+    );
+
+    params.effort = Some("--yolo".into());
+    let refused = adapter.start_session(&params, &NO_OPTIONS).await;
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::StartSession(
+                StartSessionError::InvalidEffort(_)
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(launcher.launched().len(), 1);
+}
+
+#[tokio::test]
+async fn an_effort_is_never_typed_into_a_live_session() {
+    let home = ClaudeHome::new();
+    home.write_pid_file(&PidJson::new(live_pid(), "s1"));
+    let (adapter, delivery) = home.recording_adapter();
+    let session = session_snapshot("s1", Some(live_pid()));
+
+    let refused = adapter.set_model(&session, "opus", Some("high")).await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::SetModel(SetModelError::EffortNeedsRestart))
+        ),
+        "{refused:?}"
+    );
+    assert!(delivery.delivered().is_empty());
+}
+
+#[tokio::test]
 async fn start_session_passes_title_subagent_policy_and_deduplicated_context_dirs() {
     let home = ClaudeHome::new();
     let workspace = home.path().join("workspace");
@@ -1006,7 +1055,7 @@ async fn restart_stops_the_process_once_and_resumes_in_the_project_directory() {
     let res = adapter
         .restart_session(
             &session,
-            &ModelChoice::new(Some("opus"), None),
+            &ModelChoice::new(Some("opus"), Some("high")),
             &LaunchOptions {
                 anchor_pid: Some(4321),
             },
@@ -1020,7 +1069,10 @@ async fn restart_stops_the_process_once_and_resumes_in_the_project_directory() {
     let launched = launcher.launched();
     assert_eq!(launched.len(), 1);
     assert_eq!(launched[0].program, "claude");
-    assert_eq!(launched[0].args, ["--resume=restart-me", "--model=opus"]);
+    assert_eq!(
+        launched[0].args,
+        ["--resume=restart-me", "--model=opus", "--effort=high"]
+    );
     assert_eq!(launched[0].cwd, project);
     assert_eq!(launched[0].anchor_pid, Some(4321));
 }

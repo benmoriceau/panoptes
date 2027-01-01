@@ -1358,7 +1358,8 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
             &panoptes_dash_protocol::StartSessionParams {
                 cwd: Some(home.path().display().to_string()),
                 prompt: Some("Refactor parser".into()),
-                model: Some("gemini-4-neon-high".into()),
+                model: Some("gemini-4-neon".into()),
+                effort: Some("high".into()),
                 ..Default::default()
             },
             &panoptes_dash_core::adapter::LaunchOptions {
@@ -1387,7 +1388,8 @@ async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
     assert_eq!(
         launched[0].args,
         [
-            "--model=gemini-4-neon-high",
+            "--model=gemini-4-neon",
+            "--effort=high",
             "--prompt-interactive",
             "Refactor parser"
         ]
@@ -1642,7 +1644,7 @@ async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() 
         .adapter
         .restart_session(
             &live.session,
-            &ModelChoice::new(Some("gemini-4-neon-high"), None),
+            &ModelChoice::new(Some("gemini-4-neon"), Some("high")),
             &LaunchOptions {
                 anchor_pid: Some(8765),
             },
@@ -1658,7 +1660,11 @@ async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() 
     assert_eq!(launched[0].program, "agy");
     assert_eq!(
         launched[0].args,
-        ["--conversation=restart-me", "--model=gemini-4-neon-high"]
+        [
+            "--conversation=restart-me",
+            "--model=gemini-4-neon",
+            "--effort=high"
+        ]
     );
     assert_eq!(launched[0].cwd, workspace);
     assert_eq!(launched[0].anchor_pid, Some(8765));
@@ -2068,6 +2074,103 @@ async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resum
     );
 }
 
+#[rstest]
+#[case::unknown(Some("gemini-4-neon"), "bogus")]
+#[case::contradicts_the_slug(Some("gemini-4-neon-high"), "low")]
+#[case::no_model(None, "low")]
+#[tokio::test]
+async fn start_refuses_an_effort_agy_would_reject(
+    #[case] model: Option<&str>,
+    #[case] effort: &str,
+) {
+    let home = AntigravityHome::new();
+    let (adapter, launcher) = home.launching_adapter();
+    let params = panoptes_dash_protocol::StartSessionParams {
+        cwd: Some(home.path().display().to_string()),
+        model: model.map(str::to_string),
+        effort: Some(effort.into()),
+        ..Default::default()
+    };
+    let refused = adapter
+        .start_session(&params, &LaunchOptions::default())
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::StartSession(
+                StartSessionError::InvalidEffort(_)
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert!(launcher.take().is_empty());
+}
+
+#[tokio::test]
+async fn set_model_types_one_slug_or_refuses_the_effort() {
+    let home = AntigravityHome::new();
+    let id = "10000000-0000-4000-8000-000000000046";
+    let session = session_snapshot(id, Some(live_pid()));
+    let lock = home.hold_lock("antigravity-cli", id);
+    let runner = FakeRunner::new()
+        .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+    let (adapter, delivery) = home.recording_adapter(runner);
+
+    for (model, effort) in [("gemini-4-neon", "bogus"), ("gemini-4-neon-high", "low")] {
+        let refused = adapter.set_model(&session, model, Some(effort)).await;
+        assert!(
+            matches!(
+                refused,
+                Err(AdapterError::SetModel(SetModelError::InvalidEffort(_)))
+            ),
+            "{refused:?}"
+        );
+    }
+    assert!(delivery.take().is_empty());
+
+    adapter
+        .set_model(&session, "gemini-4-neon", Some("low"))
+        .await
+        .unwrap();
+    let typed = delivery.take();
+    assert_eq!(typed.len(), 1);
+    assert!(
+        format!("{typed:?}").contains("/model gemini-4-neon-low"),
+        "{typed:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restart_refused_for_its_effort_leaves_agy_running() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "keep-me", &workspace);
+    let live = LiveConversation::open(&home, "keep-me", runner).await;
+
+    let refused = live
+        .adapter
+        .restart_session(
+            &live.session,
+            &ModelChoice::new(Some("gemini-4-neon-high"), Some("low")),
+            &LaunchOptions::default(),
+        )
+        .await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::RestartSession(
+                RestartSessionError::InvalidEffort(_)
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert!(live.terminator.take().is_empty());
+    assert!(live.launcher.take().is_empty());
+}
+
 #[tokio::test]
 async fn list_models_parses_agy_models_output() {
     let home = AntigravityHome::new();
@@ -2082,12 +2185,10 @@ async fn list_models_parses_agy_models_output() {
     let (adapter, _) = home.launching_adapter_with(runner);
     let models = adapter.list_models().await.unwrap();
     assert_eq!(models.len(), 2);
-    assert_eq!(models[0].id, "gemini-4-neon-high");
-    assert_eq!(
-        models[0].display_name.as_deref(),
-        Some("Gemini Neon (High)")
-    );
-    assert_eq!(models[1].id, "claude-opus-5-5-medium");
+    assert_eq!(models[0].id, "gemini-4-neon");
+    assert_eq!(models[0].display_name.as_deref(), Some("Gemini Neon"));
+    assert_eq!(models[0].effort_levels, ["high"]);
+    assert_eq!(models[1].id, "claude-opus-5-5");
 }
 
 #[test]

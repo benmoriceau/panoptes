@@ -2,10 +2,15 @@
   "catalog": {
     "config": {
       "models": [
-        { "id": "claude-next-9", "runtime": { "max_input_tokens": 750000 } }
+        {
+          "id": "claude-next-9",
+          "runtime": { "max_input_tokens": 750000, "effort_levels": ["low", "high", "max"] }
+        },
+        { "id": "claude-small-1", "runtime": { "max_input_tokens": 200000 } }
       ],
       "provider_alias_targets": {
-        "next": { "default": "claude-next-9" }
+        "next": { "default": "claude-next-9" },
+        "opus": { "default": "claude-next-9" }
       }
     }
   }

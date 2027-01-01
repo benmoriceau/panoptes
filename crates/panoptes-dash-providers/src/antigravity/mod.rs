@@ -13,6 +13,8 @@
 //!   (`panoptes_dash_core::provider_support::jsonl`, `transcript`, `conversation`, `usage`,
 //!   panoptes-protocol `peers`).
 //!
+//! `models` groups the output of `agy models` into models with effort levels.
+//!
 //! `state` does all the work, keeping what it parsed in `cache`.
 //!
 //! All blocking I/O runs on Tokio's blocking pool (`tokio::task::spawn_blocking`). Message
@@ -27,6 +29,7 @@ mod annotations;
 mod cache;
 mod conversation;
 mod discovery;
+mod models;
 mod peers;
 mod quota;
 mod resume;
