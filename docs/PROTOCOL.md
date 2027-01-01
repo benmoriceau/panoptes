@@ -71,7 +71,7 @@ Normalized snapshot of a single coding-agent session. Only `session_id`, `agent_
 | `pending_question` | `string?` | Optional (`null`, omitted) | Pending question the coding agent asked the user (via a question tool or a plain-text reply without requiring tool output). See [Section 2.3.2](#232-pending-questions). |
 | `cwd` | `string?` | Optional (`null`, omitted) | Session working directory. |
 | `pid` | `u32?` | Optional (`null`, omitted) | Process ID for display (`null`/omitted when closed). |
-| `started_at_ms` | `u64?` | Optional (`null`, omitted) | Session start timestamp (Unix epoch milliseconds). |
+| `started_at_ms` | `u64?` | Optional (`null`, omitted) | Session start timestamp (Unix epoch milliseconds). Without it, `panoptes factory whoami` finds a session of a new factory only once the session has joined it. |
 | `updated_at_ms` | `u64` | Required | Last activity timestamp (Unix epoch milliseconds). On `agent.session_upsert`, `0` is stamped with the engine's current time. |
 | `peer_name` | `string?` | Optional (`null`, omitted) | Handle other sessions use to address this session in peer messages. |
 | `group_id` | `string?` | Optional (`null`, omitted) | Communication cluster ID assigned by the dashboard engine (`"cluster:<agent_id>/<session_id>"`). Overwritten on publish. |

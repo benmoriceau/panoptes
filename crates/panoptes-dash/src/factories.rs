@@ -201,6 +201,10 @@ pub struct FactoryInstance {
     /// Whether this factory has been started at least once.
     #[serde(default)]
     pub started: bool,
+    /// When it was started from its blueprint, in Unix milliseconds: tells it from an earlier one
+    /// of the same name. Not in files of earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<u64>,
     /// Sessions bound to specific unit titles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unit_sessions: Vec<UnitSessionBinding>,
@@ -835,6 +839,7 @@ mod tests {
             cwd: Some("/tmp/core".into()),
             units: bp.units.clone(),
             started: true,
+            created_at_ms: None,
             unit_sessions: Vec::new(),
             manager_sessions: Vec::new(),
             launched_models: Vec::new(),
@@ -989,6 +994,7 @@ mod tests {
             cwd: None,
             units: vec![unit("Backend API", "API")],
             started: true,
+            created_at_ms: None,
             unit_sessions: Vec::new(),
             manager_sessions: Vec::new(),
             launched_models: Vec::new(),

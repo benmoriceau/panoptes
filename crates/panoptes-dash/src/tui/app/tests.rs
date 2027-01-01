@@ -2527,7 +2527,7 @@ fn save_and_start_asks_for_a_name_when_the_blueprint_has_a_factory() {
 fn saved_by_a_command(app: &App) -> (TabGroupStore, crate::factories::FactoryStore) {
     let (mut groups, mut factories) = (app.tab_groups.clone(), app.factories.clone());
     let blueprint = factories.blueprint("Acme").unwrap().clone();
-    factories.create_factory(&blueprint, "Acme 0", None);
+    factories.create_factory(&blueprint, "Acme 0", None, 0);
     groups.create_group("Acme 0").unwrap();
     let manager = Some(endpoint(IDLE_ID));
     groups.set_control_plane("Acme 0", manager).unwrap();
@@ -2617,9 +2617,9 @@ fn the_factory_list_and_the_dialog_for_another_factory() {
     let mut old = blueprint.clone();
     old.units.pop();
     app.factories
-        .create_factory(&old, "Acme 2", Some("/srv/other".into()));
+        .create_factory(&old, "Acme 2", Some("/srv/other".into()), 0);
     let gone = crate::factories::FactoryBlueprint::new("Gone", None);
-    app.factories.create_factory(&gone, "Website", None);
+    app.factories.create_factory(&gone, "Website", None, 0);
     for name in ["Acme 2", "Website"] {
         app.tab_groups.create_group(name).unwrap();
     }
@@ -2714,6 +2714,7 @@ fn factory_tab_renders_summary_manager_input_and_tiles() {
             cwd: Some("/tmp/acme".into()),
             units: bp.units.clone(),
             started: true,
+            created_at_ms: None,
             unit_sessions: Vec::new(),
             manager_sessions: Vec::new(),
             launched_models: Vec::new(),
@@ -2850,7 +2851,7 @@ fn run_two_units(app: &mut App, agent: &str, ui_sub_agents: bool) {
         ..crate::factories::FactoryBlueprint::new("Acme", None)
     };
     app.factories.save_blueprint(&blueprint, None).unwrap();
-    app.factories.create_factory(&blueprint, "Acme", None);
+    app.factories.create_factory(&blueprint, "Acme", None, 0);
     app.tab_groups.create_group("Acme").unwrap();
     for (title, id) in [("API", CLOSED_ID), ("UI", WORKING_ID)] {
         app.tab_groups
@@ -2929,7 +2930,7 @@ fn run_acme_with_manager(recorded: bool) -> App {
         app.tab_groups.create_group(name).unwrap();
     }
     let blueprint = app.factories.blueprint("Acme").unwrap().clone();
-    app.factories.create_factory(&blueprint, "Other", None);
+    app.factories.create_factory(&blueprint, "Other", None, 0);
     app
 }
 

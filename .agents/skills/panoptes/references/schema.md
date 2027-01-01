@@ -240,7 +240,7 @@ An array with one entry per session. The exit status is `1` if any of them faile
 
 Each entry of `factories` in `show` has the same `cwd`, `agent_id`, `model`, `effort` and `units`, as they were when the factory started, and:
 
-- `group` (`string`, the factory's name and tab), `blueprint_name` (`string`) and `started` (`bool`).
+- `group` (`string`, the factory's name and tab), `blueprint_name` (`string`), `started` (`bool`) and `created_at_ms` (`u64?`, when it was started from its blueprint, omitted for factories of earlier versions).
 - `unit_sessions`: `{ "unit_title", "agent_id", "session_id", "removed"?, "replaced"? }` for each session that works or has worked as a Unit, so one title can appear several times. `removed` is `true` if the Unit was removed since, `replaced` if a newer session works as the Unit now; both are omitted otherwise. A Unit's current session has neither.
 - `manager_sessions`: `{ "agent_id", "session_id" }` for each session launched as the Manager, the newest last. It lacks Managers launched by earlier versions, until the user moves one to another tab.
 - `launched_models`: `{ "agent_id", "session_id", "model", "effort"? }` for each session, the Manager's included, that was launched with a model. An entry goes away when another model is picked for that session.

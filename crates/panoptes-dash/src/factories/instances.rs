@@ -32,6 +32,7 @@ impl FactoryInstance {
             cwd: blueprint.cwd.clone(),
             units: blueprint.units.clone(),
             started: true,
+            created_at_ms: None,
             unit_sessions: Vec::new(),
             manager_sessions: Vec::new(),
             launched_models: Vec::new(),
@@ -49,16 +50,18 @@ impl FactoryInstance {
 }
 
 impl FactoryStore {
-    /// Starts a factory from `blueprint` in the tab group `group` and the folder `cwd`, and
-    /// returns its definition. Nothing is taken over from an earlier factory in that group.
+    /// Starts a factory from `blueprint` in the tab group `group` and the folder `cwd`, at
+    /// `now_ms`, and returns its definition. Nothing is taken over from an earlier factory in that group.
     pub fn create_factory(
         &mut self,
         blueprint: &FactoryBlueprint,
         group: &str,
         cwd: Option<String>,
+        now_ms: u64,
     ) -> FactoryBlueprint {
         let instance = FactoryInstance {
             cwd,
+            created_at_ms: Some(now_ms),
             ..FactoryInstance::started(blueprint, group)
         };
         let definition = FactoryBlueprint::from_instance(&instance);
@@ -173,7 +176,7 @@ mod tests {
             ..FactoryBlueprint::new("Acme", Some("/old".into()))
         };
         let bp = store.save_blueprint(&bp, None).unwrap();
-        store.create_factory(&bp, "Acme", bp.cwd.clone());
+        store.create_factory(&bp, "Acme", bp.cwd.clone(), 0);
         let session = SessionEndpoint {
             agent_id: "a".into(),
             session_id: "s".into(),
@@ -218,7 +221,7 @@ mod tests {
         let bp = store.blueprint("Acme").unwrap().clone();
         // Also where a record of an earlier factory was left behind.
         for name in ["Acme", "Acme 2"] {
-            let definition = store.create_factory(&bp, name, Some("/b".into()));
+            let definition = store.create_factory(&bp, name, Some("/b".into()), 0);
             assert_eq!(
                 (&*definition.name, definition.cwd.as_deref()),
                 (name, Some("/b"))

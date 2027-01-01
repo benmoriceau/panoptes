@@ -75,7 +75,7 @@ pub async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<
         .create_group(args.name.as_deref().unwrap_or(&blueprint.name))
         .map_err(|err| anyhow!("{err}; choose a name with --name <factory>"))?;
     let state = ready_state(&mut runtime, &blueprint).await?;
-    let factory = factories.create_factory(&blueprint, &group, cwd);
+    let factory = factories.create_factory(&blueprint, &group, cwd, now_ms());
     groups.save()?;
     factories.save()?;
     // A summary left by an earlier tab of this name would be shown as this factory's.

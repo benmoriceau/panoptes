@@ -210,7 +210,9 @@ impl App {
                 return Vec::new();
             }
         };
-        let factory = self.factories.create_factory(&blueprint, &group, folder);
+        let factory = self
+            .factories
+            .create_factory(&blueprint, &group, folder, self.now_ms);
         let mut effects = vec![self.save_tab_groups(), self.save_factories()];
         // A summary left by an earlier tab of this name would be shown as this factory's.
         self.group_summaries.remove_in_memory(&group);

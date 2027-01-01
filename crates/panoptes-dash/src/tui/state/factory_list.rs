@@ -92,7 +92,7 @@ mod tests {
             ("Gone", "First", true),
         ] {
             let blueprint = factories.blueprint(blueprint).unwrap().clone();
-            factories.create_factory(&blueprint, name, None);
+            factories.create_factory(&blueprint, name, None, 0);
             if has_tab {
                 groups.create_group(name).unwrap();
             }

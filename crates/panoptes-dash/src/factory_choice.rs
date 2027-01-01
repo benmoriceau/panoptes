@@ -561,7 +561,7 @@ mod tests {
             title: "A".into(),
             ..unit(None, None, None)
         });
-        store.create_factory(&other, "Other", None);
+        store.create_factory(&other, "Other", None, 0);
 
         let moved = session("alpha", id);
         let launched = ModelChoice::new(Some("big"), Some("high"));

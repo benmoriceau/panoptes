@@ -267,7 +267,9 @@ its sessions. A dashboard of an earlier version does undo such changes: restart 
 Panoptes.
 
 `factory whoami` is for those sessions. It prints which session runs it, its part in the factory, and the
-sessions of the Manager and of each Unit, also before these have joined the factory. The calling session is
+sessions of the Manager and of each Unit, also before these have joined the factory. Until then it finds only
+sessions whose agent reports when they started: one that started before the factory belongs to an earlier
+factory of the same name. The calling session is
 the one that `PANOPTES_SESSION_ID` names. If that is not set, it is the open session found through the
 parent processes. The variable its agent sets (`CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`)
 decides if several sessions share that process, if the processes cannot be read, or if its session has no

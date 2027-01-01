@@ -244,6 +244,7 @@ fn sanitize_loaded_instances(raw: Vec<FactoryInstance>) -> BTreeMap<String, Fact
                 cwd,
                 units,
                 started: inst.started,
+                created_at_ms: inst.created_at_ms,
                 unit_sessions,
                 manager_sessions,
                 launched_models,
@@ -275,11 +276,11 @@ mod tests {
         for name in ["Edited", "Deleted", "Renamed"] {
             first.save_blueprint(&blueprint(name), None).unwrap();
         }
-        first.create_factory(&blueprint("Edited"), "Edited", None);
+        first.create_factory(&blueprint("Edited"), "Edited", None, 0);
         first.save().unwrap();
 
         let mut second = open(&path);
-        second.create_factory(&blueprint("Edited"), "Edited 2", None);
+        second.create_factory(&blueprint("Edited"), "Edited 2", None, 0);
         second.delete_blueprint("Deleted").unwrap();
         second.save().unwrap();
 

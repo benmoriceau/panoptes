@@ -1,7 +1,7 @@
 //! `panoptes factory whoami`: tells a session who it is in a factory, and who the others are.
 //!
 //! It also works before the dashboard has added the sessions to the factory: until then they
-//! are found by their [`launch_name`].
+//! are found by their [`launch_name`], if they started after the factory was created.
 
 use crate::bootstrap::Runtime;
 use crate::cli::FactoryWhoamiArgs;
@@ -17,6 +17,9 @@ use anyhow::{Result, bail};
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus};
 use serde::Serialize;
 use std::io::{self, Write};
+
+/// An agent may report when a session started in whole seconds.
+const START_PRECISION_MS: u64 = 1_000;
 
 /// A session of the factory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -91,12 +94,21 @@ fn describe(
             .iter()
             .find(|session| endpoint_of(session) == *endpoint)
     };
+    // A deleted factory of this name can have left sessions open.
+    let is_since = |started: u64| {
+        let created = factory.created_at_ms;
+        created.is_none_or(|created| started.saturating_add(START_PRECISION_MS) >= created)
+    };
+    let is_new = |session: &SessionSnapshot| match session.started_at_ms {
+        Some(started) => is_since(started),
+        None => factory.created_at_ms.is_none(),
+    };
     // Only if it is the only one, as any session can be given that name.
     let launched_as = |title: &str| {
         let name = launch_name(&factory.group, title);
         let mut named = sessions
             .iter()
-            .filter(|session| session.status.is_open() && is_named(session, &name));
+            .filter(|s| s.status.is_open() && is_new(s) && is_named(s, &name));
         named.next().filter(|_| named.next().is_none())
     };
     let manager = groups
@@ -204,7 +216,7 @@ mod tests {
         let mut sessions = Vec::new();
         for (group, id) in [("A", "a"), ("B", "b")] {
             groups.create_group(group).unwrap();
-            factories.create_factory(&blueprint, group, None);
+            factories.create_factory(&blueprint, group, None, 0);
             let mut manager = session(&format!("{id}-mgr")).build();
             manager.peer_name = Some(launch_name(group, FACTORY_MANAGER_TITLE));
             let mut unit = session(&format!("{id}-api")).build();
@@ -285,6 +297,42 @@ mod tests {
         let factory = factories.instance("A").unwrap();
         let caller = endpoint_of(&sessions[0]);
         assert_eq!(describe(factory, &groups, &sessions, caller).manager, None);
+    }
+
+    /// "A" was deleted with its sessions left open, and started again at 10 s.
+    #[rstest::rstest]
+    #[case::left_open(Some(5_000), None)]
+    #[case::start_not_known(None, None)]
+    #[case::same_second(Some(9_000), Some("a-mgr"))]
+    #[case::its_own(Some(12_000), Some("a-mgr"))]
+    fn a_session_of_an_earlier_factory_of_that_name_is_not_found(
+        #[case] started: Option<u64>,
+        #[case] expected: Option<&str>,
+    ) {
+        let (mut factories, groups, mut sessions) = two_factories(false);
+        let blueprint = factories.definition("A").unwrap();
+        factories.create_factory(&blueprint, "A", None, 10_000);
+        for session in &mut sessions {
+            session.started_at_ms = started;
+        }
+        let factory = factories.instance("A").unwrap();
+        let caller = endpoint_of(&session("new").build());
+        let out = describe(factory, &groups, &sessions, caller);
+        assert_eq!(id(&out.manager), expected);
+        assert_eq!(out.units[0].session.is_some(), expected.is_some());
+    }
+
+    #[test]
+    fn a_factory_without_a_start_time_finds_its_sessions_by_name() {
+        let (factories, groups, mut sessions) = two_factories(false);
+        sessions[1].started_at_ms = None;
+        let factory = FactoryInstance {
+            created_at_ms: None,
+            ..factories.instance("A").unwrap().clone()
+        };
+        let caller = endpoint_of(&sessions[0]);
+        let out = describe(&factory, &groups, &sessions, caller);
+        assert_eq!(id(&out.manager), Some("a-mgr"));
     }
 
     #[test]
