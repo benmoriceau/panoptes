@@ -113,8 +113,25 @@ pub enum Action {
     OpenFactoryModelPicker,
     /// Load the models of the agent just chosen in that dialog.
     LoadFactoryModels,
-    /// Start the named factory blueprint.
-    StartFactory(String),
+    /// Start a factory from the named blueprint. Asks for its name and folder first if the
+    /// blueprint has a factory, or a tab has its name.
+    StartBlueprint(String),
+    /// Start a factory from `blueprint`, as entered in that dialog.
+    CreateFactory {
+        /// Name of the blueprint.
+        blueprint: String,
+        /// Name of the factory and its tab.
+        name: String,
+        /// Folder of its sessions, blank for the current one.
+        folder: String,
+    },
+    /// Start the sessions that the named factory is missing.
+    StartMissing(String),
+    /// Say how to do to a factory in the list what only its blueprint allows.
+    ExplainFactoryRow {
+        /// Deleting was asked for, rather than editing.
+        delete: bool,
+    },
     /// Delete the named factory blueprint.
     DeleteFactoryBlueprint(String),
     /// Unfocus the Factory Manager input bar.

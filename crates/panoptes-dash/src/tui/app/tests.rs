@@ -2281,7 +2281,7 @@ fn the_subagent_warning_follows_the_checkbox_and_the_agent_and_shows_at_start() 
     press(&mut app, key(KeyCode::Enter));
     assert!(!shown(&mut app));
 
-    act(&mut app, Action::StartFactory("Acme".into()));
+    act(&mut app, Action::StartBlueprint("Acme".into()));
     assert!(notice_is_error(&app));
     assert!(notice_text(&app).contains("Starting factory"));
     assert!(notice_text(&app).contains("in the prompt (API)"));
@@ -2378,31 +2378,194 @@ fn leaving_the_factory_model_dialog_keeps_the_saved_choice() {
 }
 
 #[test]
-fn factory_refuses_starting_empty_blueprint_or_colliding_group() {
+fn factory_refuses_starting_empty_blueprint() {
     let mut app = factory_ready_app();
     let empty_bp = crate::factories::FactoryBlueprint::new("Empty", Some("/tmp/acme".into()));
     app.factories.save_blueprint(&empty_bp, None).unwrap();
-    let effects = act(&mut app, Action::StartFactory("Empty".into()));
+    let effects = act(&mut app, Action::StartBlueprint("Empty".into()));
     assert!(effects.is_empty());
     assert!(notice_is_error(&app));
     assert!(notice_text(&app).contains("no units"));
+}
 
-    app.tab_groups.create_group("Taken").unwrap();
-    let mut taken_bp = crate::factories::FactoryBlueprint::new("Taken", Some("/tmp/acme".into()));
-    taken_bp.units.push(crate::factories::UnitSpec {
-        title: "API".into(),
-        role: "Builds API".into(),
-        attached_documents: Vec::new(),
-        work_in_sub_unit: false,
-        agent_id: None,
-        model: None,
-        effort: None,
-    });
-    app.factories.save_blueprint(&taken_bp, None).unwrap();
-    let effects = act(&mut app, Action::StartFactory("Taken".into()));
-    assert!(effects.is_empty());
-    assert!(notice_is_error(&app));
-    assert!(notice_text(&app).contains("not a factory"));
+/// The dialog that names another factory: its name, folder and error.
+fn new_factory_dialog(app: &App) -> Option<(&str, &str, Option<&str>)> {
+    let Modal::Factory(modal) = &app.modal else {
+        return None;
+    };
+    let crate::tui::state::FactoryModalView::NewFactory(dialog) = &modal.view else {
+        return None;
+    };
+    Some((
+        dialog.name.text(),
+        dialog.folder.text(),
+        dialog.error.as_deref(),
+    ))
+}
+
+#[test]
+fn a_second_factory_from_one_blueprint_gets_its_own_tab_folder_and_sessions() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, "claude-code", false);
+    let first = app.factories.instance("Acme").cloned();
+    app.group_summaries
+        .set("Acme 2", "An old tab", 1, None)
+        .unwrap();
+
+    press(&mut app, key(KeyCode::Char('F')));
+    assert_eq!(press(&mut app, key(KeyCode::Enter)), []);
+    assert_eq!(new_factory_dialog(&app), Some(("Acme 2", "", None)));
+    // Esc goes back to the list, and the dialog opens again.
+    press(&mut app, key(KeyCode::Esc));
+    assert!(new_factory_dialog(&app).is_none());
+    assert!(matches!(app.modal, Modal::Factory(_)));
+    press(&mut app, key(KeyCode::Enter));
+    press(&mut app, key(KeyCode::Tab));
+    app.paste("/tmp/other");
+    let effects = press(&mut app, key(KeyCode::Enter));
+
+    assert_eq!(
+        launched_titles(&effects),
+        ["Acme 2: Factory Manager", "Acme 2: API", "Acme 2: UI"]
+    );
+    for effect in &effects {
+        if let Effect::StartSession {
+            params,
+            co_locate_with,
+            ..
+        } = effect
+        {
+            assert_eq!(params.cwd.as_deref(), Some("/tmp/other"));
+            assert_eq!(co_locate_with, &None);
+        }
+    }
+    assert!(matches!(
+        effects[..2],
+        [Effect::SaveTabGroups(_), Effect::SaveFactories(_)]
+    ));
+    assert_eq!(app.active_tab, ActiveTab::TabGroup("Acme 2".into()));
+    assert!(app.group_summaries.get("Acme 2").is_none());
+    let second = app.factories.instance("Acme 2").unwrap();
+    assert_eq!(second.blueprint_name, "Acme");
+    assert!(second.unit_sessions.is_empty());
+    assert_eq!(app.factories.instance("Acme").cloned(), first);
+
+    // On its tab, `F` highlights the new factory, and the next one would be the third.
+    press(&mut app, key(KeyCode::Char('F')));
+    assert!(matches!(
+        &app.modal,
+        Modal::Factory(modal)
+            if modal.view == crate::tui::state::FactoryModalView::List { selected_idx: 2 }
+    ));
+    act(&mut app, Action::StartBlueprint("Acme".into()));
+    assert_eq!(new_factory_dialog(&app).unwrap().0, "Acme 3");
+}
+
+#[rstest::rstest]
+#[case::its_factory("acme", "", "already exists")]
+#[case::an_ordinary_tab("Plain", "", "already exists")]
+#[case::blank("  ", "", "empty")]
+#[case::control_character_in_the_folder("New", "/tmp\u{7}", "control")]
+fn the_dialog_refuses_what_it_cannot_start(
+    #[case] name: &str,
+    #[case] folder: &str,
+    #[case] error: &str,
+) {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, "claude-code", false);
+    app.tab_groups.create_group("Plain").unwrap();
+    let before = (app.tab_groups.groups().to_vec(), app.factories.clone());
+    act(&mut app, Action::OpenFactories);
+    act(&mut app, Action::StartBlueprint("Acme".into()));
+    let create = Action::CreateFactory {
+        blueprint: "Acme".into(),
+        name: name.into(),
+        folder: folder.into(),
+    };
+    assert_eq!(act(&mut app, create), []);
+    let shown = new_factory_dialog(&app).unwrap().2.unwrap();
+    assert!(shown.contains(error), "{shown}");
+    assert_eq!(app.tab_groups.groups(), before.0);
+    assert!(app.factories.instances().eq(before.1.instances()));
+
+    // Typing takes the error away.
+    press(&mut app, key(KeyCode::Char('x')));
+    assert_eq!(new_factory_dialog(&app).unwrap().2, None);
+}
+
+#[test]
+fn an_ordinary_tab_with_the_blueprints_name_makes_the_dialog_open() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, "claude-code", false);
+    app.factories.remove_instance("Acme");
+    act(&mut app, Action::OpenFactories);
+    assert_eq!(press(&mut app, key(KeyCode::Enter)), []);
+    assert_eq!(new_factory_dialog(&app).unwrap().0, "Acme 2");
+}
+
+#[test]
+fn save_and_start_asks_for_a_name_when_the_blueprint_has_a_factory() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, "claude-code", false);
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Char('e')));
+    let effects = press(&mut app, ctrl('r'));
+    assert!(matches!(&effects[..], [Effect::SaveFactories(_)]));
+    assert_eq!(new_factory_dialog(&app).unwrap().0, "Acme 2");
+    press(&mut app, key(KeyCode::Esc));
+    assert!(matches!(
+        &app.modal,
+        Modal::Factory(modal)
+            if matches!(modal.view, crate::tui::state::FactoryModalView::BlueprintEditor(_))
+    ));
+}
+
+#[test]
+fn a_factory_row_starts_what_is_missing_and_explains_the_rest() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, AGENT_ID, false);
+    app.state.providers[0].supports_start_session = true;
+    app.state.providers[0].supports_send_message = true;
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Down));
+    for (letter, explained) in [('e', "cannot be edited"), ('D', "delete its tab")] {
+        assert_eq!(press(&mut app, key(KeyCode::Char(letter))), []);
+        assert!(notice_text(&app).contains(explained));
+        assert!(matches!(app.modal, Modal::Factory(_)));
+    }
+    assert_eq!(app.factories.blueprints().len(), 1);
+    // The unit UI is open.
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(
+        launched_titles(&effects),
+        ["Acme: Factory Manager", "Acme: API"]
+    );
+}
+
+#[test]
+fn the_factory_list_and_the_dialog_for_another_factory() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, AGENT_ID, false);
+    let blueprint = app.factories.blueprint("Acme").unwrap().clone();
+    let mut old = blueprint.clone();
+    old.units.pop();
+    app.factories
+        .create_factory(&old, "Acme 2", Some("/srv/other".into()));
+    let gone = crate::factories::FactoryBlueprint::new("Gone", None);
+    app.factories.create_factory(&gone, "Website", None);
+    for name in ["Acme 2", "Website"] {
+        app.tab_groups.create_group(name).unwrap();
+    }
+    act(&mut app, Action::OpenFactories);
+    insta::assert_snapshot!(
+        "factory_list",
+        crate::tui::test_support::render_screen(&mut app, 80, 24)
+    );
+    press(&mut app, key(KeyCode::Enter));
+    insta::assert_snapshot!(
+        "new_factory_dialog",
+        crate::tui::test_support::render_screen(&mut app, 80, 24)
+    );
 }
 
 #[test]
@@ -2663,7 +2826,7 @@ fn an_edited_blueprint_leaves_its_factory_and_later_launches_as_they_were() {
     // The closed unit is launched again, from the factory's own definition.
     app.state.providers[0].supports_start_session = true;
     app.state.providers[0].supports_send_message = true;
-    let effects = act(&mut app, Action::StartFactory("Acme".into()));
+    let effects = act(&mut app, Action::StartMissing("Acme".into()));
     assert_eq!(
         launched_titles(&effects),
         ["Acme: Factory Manager", "Acme: API"]
@@ -2685,7 +2848,7 @@ fn an_edited_blueprint_leaves_its_factory_and_later_launches_as_they_were() {
 fn a_manager_named_by_its_provider_is_recorded_with_its_factory() {
     let mut app = factory_ready_app();
     run_two_units(&mut app, "claude-code", false);
-    let effects = act(&mut app, Action::StartFactory("Acme".into()));
+    let effects = act(&mut app, Action::StartMissing("Acme".into()));
     let ticket = effects
         .iter()
         .find_map(|effect| match effect {
@@ -2721,7 +2884,7 @@ fn starting_where_an_earlier_factory_left_a_record_takes_over_no_session() {
     let mut app = factory_ready_app();
     run_two_units(&mut app, "claude-code", false);
     app.tab_groups.delete_group("Acme").unwrap();
-    let effects = act(&mut app, Action::StartFactory("Acme".into()));
+    let effects = act(&mut app, Action::StartBlueprint("Acme".into()));
     assert_eq!(
         launched_titles(&effects),
         ["Acme: Factory Manager", "Acme: API", "Acme: UI"]

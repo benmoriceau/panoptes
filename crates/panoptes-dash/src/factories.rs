@@ -7,6 +7,7 @@
 mod instances;
 mod sessions;
 
+pub use instances::next_factory_name;
 pub use sessions::{LaunchedModel, UnitSessionBinding};
 
 use crate::factory_choice::checked_model;

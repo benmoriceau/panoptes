@@ -2,6 +2,22 @@
 //! blueprint reaches.
 
 use super::{FactoryBlueprint, FactoryError, FactoryInstance, FactoryStore, UnitSpec};
+use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
+
+/// A name for a factory from the blueprint `base` that `taken` does not refuse: its own, or else
+/// with the first free number from 2, shortened to fit.
+pub fn next_factory_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = base.to_string();
+    let mut number = 2;
+    while taken(&name) {
+        let suffix = format!(" {number}");
+        let room = MAX_TAB_GROUP_NAME_CHARS.saturating_sub(suffix.len());
+        let kept: String = base.chars().take(room).collect();
+        name = format!("{}{suffix}", kept.trim_end());
+        number += 1;
+    }
+    name
+}
 
 impl FactoryInstance {
     /// A factory in the tab group `group`, started from `blueprint` in its folder, without
@@ -20,6 +36,15 @@ impl FactoryInstance {
             manager_sessions: Vec::new(),
             launched_models: Vec::new(),
         }
+    }
+}
+
+impl FactoryInstance {
+    /// Whether this factory has the units, agent and models that `blueprint` has now.
+    pub fn runs_as(&self, blueprint: &FactoryBlueprint) -> bool {
+        self.units == blueprint.units
+            && (&self.agent_id, &self.model, &self.effort)
+                == (&blueprint.agent_id, &blueprint.model, &blueprint.effort)
     }
 }
 
@@ -102,6 +127,7 @@ impl FactoryStore {
 mod tests {
     use super::*;
     use panoptes_dash_protocol::SessionEndpoint;
+    use rstest::rstest;
 
     fn unit(title: &str) -> UnitSpec {
         UnitSpec {
@@ -110,6 +136,24 @@ mod tests {
             attached_documents: vec!["/old.md".into()],
             ..UnitSpec::default()
         }
+    }
+
+    #[rstest]
+    #[case::free("Acme", &[], "Acme")]
+    #[case::taken("Acme", &["Acme"], "Acme 2")]
+    #[case::gap("Acme", &["Acme", "Acme 2", "Acme 4"], "Acme 3")]
+    #[case::number_in_the_name("Acme 2", &["Acme 2"], "Acme 2 2")]
+    #[case::longest("abcdefghijklmnopqrstuvwxyz 12345", &["abcdefghijklmnopqrstuvwxyz 12345"], "abcdefghijklmnopqrstuvwxyz 123 2")]
+    #[case::cut_at_a_space("abcdefghijklmnopqrstuvwxyz123 56", &["abcdefghijklmnopqrstuvwxyz123 56"], "abcdefghijklmnopqrstuvwxyz123 2")]
+    #[case::wide("éééééééééééééééééééééééééééééééé", &["éééééééééééééééééééééééééééééééé"], "éééééééééééééééééééééééééééééé 2")]
+    fn the_next_name_is_free_and_fits(
+        #[case] base: &str,
+        #[case] taken: &[&str],
+        #[case] expected: &str,
+    ) {
+        let name = next_factory_name(base, |name| taken.contains(&name));
+        assert_eq!(name, expected);
+        assert!(FactoryStore::validate_name(&name).is_ok());
     }
 
     /// The blueprint "Acme" and its factory of the same name, with a session in its unit.

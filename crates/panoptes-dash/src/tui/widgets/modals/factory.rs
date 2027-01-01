@@ -2,19 +2,21 @@
 
 use crate::factories::FactoryStore;
 use crate::factory_choice::{agent_name, subagent_note};
+use crate::tab_groups::TabGroupStore;
 use crate::text::{display_width, truncate_end, wrap_text_lines};
 use crate::tui::keymap::{FACTORY_BLUEPRINT, FACTORY_LIST, FACTORY_UNIT, Placement, hints};
 use crate::tui::layout::centered::centered_fixed;
+use crate::tui::shorten_home_path;
 use crate::tui::state::{
     BlueprintActionButton, BlueprintEditorState, BlueprintField, FactoryModalState,
-    FactoryModalView, UnitEditorState, UnitField,
+    FactoryModalView, FactoryRow, UnitEditorState, UnitField, factory_rows, open_sessions,
 };
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
-use crate::tui::widgets::modals::FactoryModelModal;
+use crate::tui::widgets::modals::{FactoryModelModal, NewFactoryModal};
 use crate::tui::widgets::popup::Popup;
 use crate::tui::widgets::text_input::TextInput;
-use panoptes_dash_protocol::ProviderManifest;
+use panoptes_dash_protocol::{ProviderManifest, SessionSnapshot};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span, Text};
@@ -34,6 +36,10 @@ pub struct FactoryModal<'a> {
     pub state: &'a FactoryModalState,
     /// Saved factory blueprints and active instances.
     pub store: &'a FactoryStore,
+    /// Tabs, which tell the factories that run and their Managers.
+    pub tab_groups: &'a TabGroupStore,
+    /// Sessions, to count the open ones of each factory.
+    pub sessions: &'a [SessionSnapshot],
     /// Known agents, for their names.
     pub providers: &'a [ProviderManifest],
     /// Colours.
@@ -48,11 +54,11 @@ impl FactoryModal<'_> {
         height: usize,
     ) -> (String, Vec<Line<'static>>) {
         let t = self.theme;
-        let blueprints = self.store.blueprints();
+        let rows = factory_rows(self.store, self.tab_groups);
         let mut lines = vec![
             Line::from(Span::styled(
                 truncate_end(
-                    "Saved factory blueprints (each runs with a fixed Factory Manager):",
+                    "Saved blueprints (❖), and below each the factories started from it:",
                     width,
                 ),
                 t.dim(),
@@ -61,31 +67,22 @@ impl FactoryModal<'_> {
         ];
 
         let max_rows = height.saturating_sub(5).max(1);
-        if blueprints.is_empty() {
+        if rows.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  No saved factory blueprints yet. Press n to create one.",
                 t.muted(),
             )));
         } else {
             let start = selected_idx.saturating_sub(max_rows.saturating_sub(1));
-            for (idx, bp) in blueprints.iter().enumerate().skip(start).take(max_rows) {
-                let active = self.store.is_factory(&bp.name);
+            for (idx, row) in rows.iter().enumerate().skip(start).take(max_rows) {
                 let marker = if idx == selected_idx { "▶ " } else { "  " };
-                let badge = if active { " [running]" } else { "" };
-                let unit_word = if bp.units.len() == 1 { "unit" } else { "units" };
-                let row = format!(
-                    "{marker}❖ {name} · {count} {unit_word}{badge}",
-                    name = bp.name,
-                    count = bp.units.len()
-                );
-                let style = if idx == selected_idx {
-                    t.selected()
-                } else if active {
-                    t.bold(t.success)
-                } else {
-                    t.fg(t.text)
+                let text = format!("{marker}{}", self.row_text(row));
+                let style = match row {
+                    _ if idx == selected_idx => t.selected(),
+                    FactoryRow::Blueprint(_) => t.fg(t.text),
+                    FactoryRow::Factory(..) => t.fg(t.success),
                 };
-                lines.push(Line::from(Span::styled(truncate_end(&row, width), style)));
+                lines.push(Line::from(Span::styled(truncate_end(&text, width), style)));
             }
         }
 
@@ -93,6 +90,30 @@ impl FactoryModal<'_> {
         let entries = hints(FACTORY_LIST, Placement::Footer, |_| false);
         lines.push(Line::from(KeyHints::bracketed(&entries, t).spans(width)));
         (" ❖ Factories ".to_string(), lines)
+    }
+
+    fn row_text(&self, row: &FactoryRow<'_>) -> String {
+        let (factory, blueprint) = match row {
+            FactoryRow::Blueprint(bp) => {
+                let count = bp.units.len();
+                let unit_word = if count == 1 { "unit" } else { "units" };
+                return format!("❖ {} · {count} {unit_word}", bp.name);
+            }
+            FactoryRow::Factory(factory, blueprint) => (factory, blueprint),
+        };
+        let (open, all) = open_sessions(factory, self.store, self.tab_groups, self.sessions);
+        let mut text = format!("    {} · {open} of {all} sessions open", factory.group);
+        let Some(blueprint) = blueprint else {
+            return text + " · blueprint deleted";
+        };
+        if !factory.runs_as(blueprint) {
+            text += " · differs from blueprint";
+        }
+        if factory.cwd != blueprint.cwd {
+            let folder = factory.cwd.as_deref().unwrap_or("current directory");
+            text += &format!(" · {}", shorten_home_path(folder));
+        }
+        text
     }
 
     fn render_blueprint(
@@ -109,14 +130,16 @@ impl FactoryModal<'_> {
         };
 
         let mut lines = vec![
-            self.single_line_field(
+            field_line(
+                t,
                 bp.focus == BlueprintField::Name,
                 "Name:    ",
                 &bp.name,
                 "(factory name)",
                 width,
             ),
-            self.single_line_field(
+            field_line(
+                t,
                 bp.focus == BlueprintField::Directory,
                 "Folder:  ",
                 &bp.cwd,
@@ -270,7 +293,8 @@ impl FactoryModal<'_> {
         };
 
         let mut lines = vec![
-            self.single_line_field(
+            field_line(
+                t,
                 unit.focus == UnitField::Title,
                 "Title:     ",
                 &unit.title,
@@ -278,7 +302,8 @@ impl FactoryModal<'_> {
                 width,
             ),
             Line::from(""),
-            self.single_line_field(
+            field_line(
+                t,
                 unit.focus == UnitField::Role,
                 "Role:      ",
                 &unit.role,
@@ -295,7 +320,8 @@ impl FactoryModal<'_> {
                 width,
             ),
             Line::from(""),
-            self.single_line_field(
+            field_line(
+                t,
                 unit.focus == UnitField::DocumentInput,
                 "Attach doc:",
                 &unit.doc_input,
@@ -434,38 +460,38 @@ impl FactoryModal<'_> {
             Span::styled(truncate_end(value, room), t.fg(t.text)),
         ])
     }
+}
 
-    fn single_line_field(
-        &self,
-        focused: bool,
-        label: &str,
-        editor: &crate::tui::state::TextArea,
-        placeholder: &str,
-        width: usize,
-    ) -> Line<'static> {
-        let t = self.theme;
-        if focused {
-            let full = format!("▶ {label} ");
-            return TextInput {
-                editor,
-                label: &full,
-                theme: t,
-            }
-            .line();
+/// One input of a factory dialog: editable if `focused`, else its text or `placeholder`.
+pub(super) fn field_line(
+    t: &Theme,
+    focused: bool,
+    label: &str,
+    editor: &crate::tui::state::TextArea,
+    placeholder: &str,
+    width: usize,
+) -> Line<'static> {
+    if focused {
+        let full = format!("▶ {label} ");
+        return TextInput {
+            editor,
+            label: &full,
+            theme: t,
         }
-        let full = format!("  {label} ");
-        let avail = width.saturating_sub(full.len());
-        let text = editor.text().replace('\n', " ");
-        let (shown, style) = if text.is_empty() {
-            (truncate_end(placeholder, avail), t.muted())
-        } else {
-            (truncate_end(&text, avail), t.fg(t.text))
-        };
-        Line::from(vec![
-            Span::styled(full, t.dim()),
-            Span::styled(shown, style),
-        ])
+        .line();
     }
+    let full = format!("  {label} ");
+    let avail = width.saturating_sub(full.len());
+    let text = editor.text().replace('\n', " ");
+    let (shown, style) = if text.is_empty() {
+        (truncate_end(placeholder, avail), t.muted())
+    } else {
+        (truncate_end(&text, avail), t.fg(t.text))
+    };
+    Line::from(vec![
+        Span::styled(full, t.dim()),
+        Span::styled(shown, style),
+    ])
 }
 
 impl Widget for FactoryModal<'_> {
@@ -479,6 +505,13 @@ impl Widget for FactoryModal<'_> {
                 return FactoryModelModal {
                     state: picker,
                     theme,
+                }
+                .render(area, buf);
+            }
+            FactoryModalView::NewFactory(dialog) => {
+                return NewFactoryModal {
+                    state: dialog,
+                    theme: self.theme,
                 }
                 .render(area, buf);
             }
@@ -499,7 +532,7 @@ impl Widget for FactoryModal<'_> {
             FactoryModalView::UnitEditor { blueprint, unit } => {
                 self.render_unit(blueprint, unit, width)
             }
-            FactoryModalView::ModelPicker(_) => return,
+            FactoryModalView::ModelPicker(_) | FactoryModalView::NewFactory(_) => return,
         };
         Popup::new(title, t.bold(t.accent_soft), t.fg(t.accent_soft)).render(popup, buf);
         if inner.width > 0 && inner.height > 0 {
@@ -534,6 +567,8 @@ mod tests {
             FactoryModal {
                 state: &FactoryModalState::list(0),
                 store: &store,
+                tab_groups: &TabGroupStore::new_in_memory(),
+                sessions: &[],
                 providers: &[],
                 theme: &theme,
             },
@@ -552,6 +587,8 @@ mod tests {
                     )),
                 },
                 store: &store,
+                tab_groups: &TabGroupStore::new_in_memory(),
+                sessions: &[],
                 providers: &[],
                 theme: &theme,
             },
@@ -572,6 +609,8 @@ mod tests {
                     },
                 },
                 store: &store,
+                tab_groups: &TabGroupStore::new_in_memory(),
+                sessions: &[],
                 providers: &[],
                 theme: &theme,
             },
@@ -610,6 +649,8 @@ mod tests {
             let modal = FactoryModal {
                 state: &FactoryModalState { view },
                 store: &FactoryStore::new_in_memory(),
+                tab_groups: &TabGroupStore::new_in_memory(),
+                sessions: &[],
                 providers: std::slice::from_ref(&agent),
                 theme: &theme,
             };

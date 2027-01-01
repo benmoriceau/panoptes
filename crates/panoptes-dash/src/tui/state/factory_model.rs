@@ -55,7 +55,9 @@ impl FactoryModelState {
                 let label = format!("Same as {}: {inherited}", blueprint.owner());
                 (unit.choice(), Some(label))
             }
-            FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => return None,
+            FactoryModalView::List { .. }
+            | FactoryModalView::ModelPicker(_)
+            | FactoryModalView::NewFactory(_) => return None,
         };
         let mut agents: Vec<AgentEntry> = inherited
             .map(|label| AgentEntry {

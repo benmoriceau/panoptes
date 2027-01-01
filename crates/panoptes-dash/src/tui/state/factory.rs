@@ -1,6 +1,6 @@
 //! State for the Factory Manager input bar and the Factory blueprint/unit modal.
 
-use super::{FactoryModelState, TextArea};
+use super::{FactoryModelState, NewFactoryState, TextArea};
 use crate::factories::{
     DEFAULT_FACTORY_AGENT_ID, FactoryBlueprint, MAX_DOC_PATH_CHARS, MAX_UNIT_ROLE_CHARS,
     MAX_UNIT_TITLE_CHARS, UnitSpec,
@@ -92,7 +92,7 @@ pub struct FactoryModalState {
 }
 
 impl FactoryModalState {
-    /// Opens the blueprint list view, highlighting `selected_idx`.
+    /// Opens the list view, highlighting `selected_idx`.
     pub fn list(selected_idx: usize) -> Self {
         Self {
             view: FactoryModalView::List { selected_idx },
@@ -118,9 +118,9 @@ impl FactoryModalState {
 /// Views inside [`FactoryModalState`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FactoryModalView {
-    /// Saved factory blueprints (start, edit, create, delete).
+    /// Saved factory blueprints and their factories (start, edit, create, delete).
     List {
-        /// Highlighted index in `FactoryStore::blueprints()`.
+        /// Highlighted index in [`factory_rows`](super::factory_rows).
         selected_idx: usize,
     },
     /// Create or edit a factory blueprint.
@@ -134,6 +134,8 @@ pub enum FactoryModalView {
     },
     /// Choose what the factory or unit being edited runs on.
     ModelPicker(Box<FactoryModelState>),
+    /// Name another factory from a blueprint and choose its folder.
+    NewFactory(Box<NewFactoryState>),
 }
 
 /// Focused section inside [`BlueprintEditorState`].

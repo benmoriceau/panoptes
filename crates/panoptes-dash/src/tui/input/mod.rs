@@ -12,6 +12,7 @@ mod detail;
 mod factory_input;
 mod factory_modal;
 mod factory_model;
+mod new_factory;
 mod new_session;
 mod new_tab_group;
 mod restart_session;
@@ -20,7 +21,7 @@ mod select_model;
 use super::action::Action;
 use super::app::App;
 use super::keymap::{GLOBAL, resolve};
-use super::state::Modal;
+use super::state::{Modal, factory_rows};
 use crossterm::event::KeyEvent;
 
 impl App {
@@ -46,7 +47,8 @@ impl App {
             Modal::RestartSession(dialog) => dialog.handle_key(key),
             Modal::SelectModel(dialog) => dialog.handle_key(key),
             Modal::Factory(modal) => {
-                modal.handle_key(key, &self.factories, self.info.default_cwd.as_deref())
+                let rows = factory_rows(&self.factories, &self.tab_groups);
+                modal.handle_key(key, &rows, self.info.default_cwd.as_deref())
             }
             Modal::Detail(detail) => detail.handle_key(key),
         }
