@@ -9,7 +9,9 @@ use super::discovery::{
     is_valid_session_id, list_annotation_files, list_brain_transcripts, list_presence_locks,
     query_lock_owners, read_live_hub_daemons, transcript_path,
 };
-use super::models::{check_effort, is_listed, model_args, parse_agy_models_output, slug};
+use super::models::{
+    check_effort, check_level, is_listed, model_args, parse_agy_models_output, slug,
+};
 use super::peers::build_links;
 use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::{verify_owner, verify_send_target};
@@ -505,7 +507,8 @@ impl AntigravityState {
                 StartSessionError::InvalidModel,
                 StartSessionError::InvalidEffort,
             )?;
-        check_effort(&choice).map_err(StartSessionError::InvalidEffort)?;
+        self.check_effort(&choice)
+            .map_err(StartSessionError::InvalidEffort)?;
         if choice.model.is_none() && choice.effort.is_some() {
             return Err(StartSessionError::InvalidEffort(
                 "choose a model for it".into(),
@@ -551,7 +554,12 @@ impl AntigravityState {
             ResumeSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         verify_resume_target(&app_dirs, session)?;
-        let cmd = reopen_command(session, &self.with_last_model(session, reopen), options)?;
+        let reopen = self
+            .checked_reopen(session, reopen)
+            .map_err(ResumeSessionError::InvalidEffort)?;
+        // Listing the models takes seconds: something may have reopened it meanwhile.
+        verify_resume_target(&app_dirs, session)?;
+        let cmd = reopen_command(session, &reopen, options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -578,7 +586,9 @@ impl AntigravityState {
             RestartSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         let runner = &*self.env.runner;
-        let reopen = &self.with_last_model(session, reopen);
+        let reopen = &self
+            .checked_reopen(session, reopen)
+            .map_err(RestartSessionError::InvalidEffort)?;
         if session.status.is_open()
             && let Some(verified) = unless_exited(verify_send_target(&app_dirs, runner, session))?
             && let Some(pid) = verified.pid
@@ -605,14 +615,35 @@ impl AntigravityState {
 
     /// `reopen`, on the model `session` last ran on if none is chosen: `agy` does not restore it.
     /// A model that `agy` no longer lists is left out.
-    fn with_last_model(&self, session: &SessionSnapshot, reopen: &ReopenOptions) -> ReopenOptions {
+    ///
+    /// # Errors
+    /// Why `agy` would reject the effort.
+    fn checked_reopen(
+        &self,
+        session: &SessionSnapshot,
+        reopen: &ReopenOptions,
+    ) -> Result<ReopenOptions, String> {
         let mut reopen = reopen.clone();
         if reopen.model.model.is_none() {
             let last = session.usage.as_ref().and_then(|u| u.model.as_deref());
             let listed = last.filter(|slug| is_listed(&self.list_models(), slug));
             reopen.model = ModelChoice::new(listed, None);
         }
-        reopen
+        self.check_effort(&reopen.model)?;
+        Ok(reopen)
+    }
+
+    /// Checks that `agy` can take `choice`. Runs `agy models`, which takes seconds, only if it
+    /// has both a model and an effort.
+    ///
+    /// # Errors
+    /// Why `agy` would reject it.
+    fn check_effort(&self, choice: &ModelChoice) -> Result<(), String> {
+        check_effort(choice)?;
+        if choice.model.is_none() || choice.effort.is_none() {
+            return Ok(());
+        }
+        check_level(&self.list_models(), choice)
     }
 
     /// Lists available models by running `agy models` through [`CommandRunner`].
@@ -636,7 +667,7 @@ impl AntigravityState {
         effort: Option<&str>,
     ) -> Result<SetModelResult, SetModelError> {
         let clean = validate_model_name(model).map_err(SetModelError::InvalidModel)?;
-        check_effort(&ModelChoice::new(Some(&clean), effort))
+        self.check_effort(&ModelChoice::new(Some(&clean), effort))
             .map_err(SetModelError::InvalidEffort)?;
         let slug = slug(&clean, effort);
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
@@ -668,13 +699,12 @@ fn unless_exited<T>(verified: Result<T, SendError>) -> Result<Option<T>, Restart
 }
 
 /// The command that reopens the conversation of `session` in its workspace, which must still
-/// exist (the home directory when it has none). Refuses an effort `agy` would reject.
+/// exist (the home directory when it has none).
 fn reopen_command(
     session: &SessionSnapshot,
     reopen: &ReopenOptions,
     options: &LaunchOptions,
 ) -> Result<LaunchCommand, ResumeSessionError> {
-    check_effort(&reopen.model).map_err(ResumeSessionError::InvalidEffort)?;
     let home = dirs::home_dir();
     let cwd = resolve_launch_cwd(session.cwd.as_deref(), home.as_deref(), home.as_deref())?;
     Ok(LaunchCommand {

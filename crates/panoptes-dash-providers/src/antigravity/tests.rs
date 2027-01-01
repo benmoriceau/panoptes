@@ -1449,7 +1449,9 @@ async fn failed_db_reread_keeps_the_last_good_rows() {
 #[tokio::test]
 async fn start_session_launches_agy_with_cwd_and_optional_prompt() {
     let home = AntigravityHome::new();
-    let (adapter, launcher) = home.launching_adapter();
+    let (adapter, launcher) = home.launching_adapter_with(
+        FakeRunner::new().on_program("agy", CommandOutput::ok(NEON_MODELS)),
+    );
     assert!(adapter.manifest().supports_start_session);
 
     let res = adapter
@@ -1800,7 +1802,8 @@ async fn restart_refusal(
 async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() {
     let home = AntigravityHome::new();
     let workspace = home.app_dir("workspace");
-    let runner = closed_cli_conversation(&home, "restart-me", &workspace);
+    let runner = closed_cli_conversation(&home, "restart-me", &workspace)
+        .on_program("agy", CommandOutput::ok(NEON_MODELS));
     let live = LiveConversation::open(&home, "restart-me", runner).await;
     assert!(live.adapter.manifest().supports_restart_session);
     let lock = live.lock;
@@ -2280,7 +2283,8 @@ async fn set_model_types_one_slug_or_refuses_the_effort() {
     let lock = home.hold_lock("antigravity-cli", id);
     let runner = FakeRunner::new()
         .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
-        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"))
+        .on_program("agy", CommandOutput::ok(NEON_MODELS));
     let (adapter, delivery) = home.recording_adapter(runner);
 
     for (model, effort) in [("gemini-4-neon", "bogus"), ("gemini-4-neon-high", "low")] {
@@ -2838,4 +2842,122 @@ async fn a_session_that_ends_while_its_message_waits_for_its_turn_is_refused() {
         "{switched:?}"
     );
     assert!(delivery.take().is_empty(), "nothing may be typed");
+}
+
+const NEON_MODELS: &str = "gemini-4-neon-low\tNeon (Low)\ngemini-4-neon-high\tNeon (High)\n";
+
+/// `agy models` output with one model at low and high, and one without levels.
+const LEVELED_MODELS: &str = "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n\
+    claude-opus-5-5-high\tClaude Opus 5.5 (High)\n\
+    plain\tPlain\n";
+
+#[cfg(unix)]
+#[rstest]
+#[case::level_it_lacks("claude-opus-5-5", "max", LEVELED_MODELS, false)]
+#[case::slug_it_lacks("claude-opus-5-5-max", "max", LEVELED_MODELS, false)]
+#[case::no_levels_at_all("plain", "high", LEVELED_MODELS, false)]
+#[case::listed("claude-opus-5-5", "high", LEVELED_MODELS, true)]
+#[case::listed_slug("claude-opus-5-5-high", "high", LEVELED_MODELS, true)]
+#[case::custom_model("my-own", "max", LEVELED_MODELS, true)]
+#[case::no_list("claude-opus-5-5", "max", "", true)]
+#[tokio::test]
+async fn a_level_the_model_lacks_is_refused_before_anything_happens(
+    #[case] model: &str,
+    #[case] effort: &str,
+    #[case] listed: &str,
+    #[case] accepted: bool,
+) {
+    let choice = ModelChoice::new(Some(model), Some(effort));
+    let reopen = choice.clone().into();
+    let options = LaunchOptions::default();
+
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "keep-me", &workspace)
+        .on_program("agy", CommandOutput::ok(listed));
+    let (adapter, launcher) = home.launching_adapter_with(runner);
+    let closed = find(&adapter.poll_sessions(&RECENT).await.unwrap(), "keep-me").clone();
+    let params = panoptes_dash_protocol::StartSessionParams {
+        cwd: Some(workspace.display().to_string()),
+        model: choice.model.clone(),
+        effort: choice.effort.clone(),
+        ..Default::default()
+    };
+    let started = adapter.start_session(&params, &options).await;
+    let resumed = adapter.resume_session(&closed, &reopen, &options).await;
+    if accepted {
+        started.unwrap();
+        resumed.unwrap();
+    } else {
+        assert!(
+            matches!(
+                started,
+                Err(AdapterError::StartSession(
+                    StartSessionError::InvalidEffort(_)
+                ))
+            ),
+            "{started:?}"
+        );
+        assert!(
+            matches!(
+                resumed,
+                Err(AdapterError::ResumeSession(
+                    ResumeSessionError::InvalidEffort(_)
+                ))
+            ),
+            "{resumed:?}"
+        );
+    }
+    assert_eq!(launcher.take().len(), if accepted { 2 } else { 0 });
+
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let runner = closed_cli_conversation(&home, "keep-me", &workspace)
+        .on_program("agy", CommandOutput::ok(listed));
+    let live = LiveConversation::open(&home, "keep-me", runner).await;
+    let lock = live.lock;
+    live.terminator.on_stop(move || drop(lock));
+    let restarted = live
+        .adapter
+        .restart_session(&live.session, &reopen, &options)
+        .await;
+    if accepted {
+        restarted.unwrap();
+    } else {
+        assert!(
+            matches!(
+                restarted,
+                Err(AdapterError::RestartSession(
+                    RestartSessionError::InvalidEffort(_)
+                ))
+            ),
+            "{restarted:?}"
+        );
+    }
+    assert_eq!(live.terminator.take().is_empty(), !accepted);
+    assert_eq!(live.launcher.take().is_empty(), !accepted);
+}
+
+#[tokio::test]
+async fn a_level_the_model_lacks_is_never_typed() {
+    let home = AntigravityHome::new();
+    let id = "10000000-0000-4000-8000-000000000047";
+    let session = session_snapshot(id, Some(live_pid()));
+    let lock = home.hold_lock("antigravity-cli", id);
+    let runner = FakeRunner::new()
+        .on_program("lsof", lsof_output(&[(live_pid(), &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"))
+        .on_program("agy", CommandOutput::ok(LEVELED_MODELS));
+    let (adapter, delivery) = home.recording_adapter(runner);
+    let refused = adapter
+        .set_model(&session, "claude-opus-5-5", Some("max"))
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::SetModel(SetModelError::InvalidEffort(_)))
+        ),
+        "{refused:?}"
+    );
+    assert!(delivery.take().is_empty());
 }

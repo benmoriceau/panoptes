@@ -3,7 +3,8 @@
 //! `agy models` prints one slug per model and effort level (`gemini-4-neon-high`). They are
 //! listed here as one model each (`gemini-4-neon`) with its levels, because `agy` takes
 //! the two apart as well: `--model=gemini-4-neon --effort=high`. It rejects an effort that
-//! contradicts the slug, so that is checked before anything is launched or typed.
+//! contradicts the slug or that the model lacks, so both are checked before anything is launched,
+//! stopped or typed.
 
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::provider_support::process::validate_model_name;
@@ -87,6 +88,35 @@ pub(super) fn check_effort(choice: &ModelChoice) -> Result<(), String> {
         )),
         _ => Ok(()),
     }
+}
+
+/// Checks that the model of `choice` has its effort level. Whatever `models` does not list passes:
+/// it may be a custom model, or the list could not be read.
+///
+/// # Errors
+/// Why `agy` would reject it.
+pub(super) fn check_level(models: &[ModelOption], choice: &ModelChoice) -> Result<(), String> {
+    let (Some(name), Some(effort)) = (choice.model.as_deref(), choice.effort.as_deref()) else {
+        return Ok(());
+    };
+    let (base, in_slug) = split_slug(name).unzip();
+    let Some(model) = models
+        .iter()
+        .find(|model| model.id == name)
+        .or_else(|| models.iter().find(|model| Some(model.id.as_str()) == base))
+    else {
+        return Ok(());
+    };
+    let complete_slug = model.id == name && in_slug == Some(effort);
+    if complete_slug || model.effort_levels.iter().any(|level| level == effort) {
+        return Ok(());
+    }
+    Err(if model.effort_levels.is_empty() {
+        format!("'{}' has no effort levels", model.id)
+    } else {
+        let levels = model.effort_levels.join(", ");
+        format!("'{}' has no level '{effort}', only {levels}", model.id)
+    })
 }
 
 /// Whether `slug`, which may include an effort level, is one of `models`.
