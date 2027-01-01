@@ -4,7 +4,7 @@
 //! plane), the provider may return a `session_id` immediately or `None` (the session only appears
 //! on a later poll). [`PendingAttachments`] holds these in-flight launches until either the launch
 //! response gives an ID, a subsequent poll discovers a matching new open session, or the entry
-//! expires after [`PENDING_ATTACHMENT_TTL_MS`]. Matched sessions are always recorded as
+//! expires ([`PENDING_ATTACHMENT_TTL_MS`], or [`TITLED_ATTACHMENT_TTL_MS`] with a title). Matched sessions are always recorded as
 //! app-created, and are also attached to their target tab group when one was requested and still
 //! exists.
 
@@ -12,11 +12,16 @@ use crate::tab_groups::TabGroupStore;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use std::collections::HashSet;
 
-/// How long a pending launch waits for its session to appear before expiring (2 minutes).
+/// How long an untitled launch waits for its session, and until when a titled one may take a
+/// session without its title (2 minutes).
 pub const PENDING_ATTACHMENT_TTL_MS: u64 = 120_000;
 
-/// Grace period during which a pending launch with an `expected_title` only matches a session
-/// carrying that title or peer name, before falling back to `cwd` + `started_at_ms` ranking.
+/// How long a launch with an `expected_title` waits for that title (30 minutes): its window may be
+/// held by a question, such as whether to trust the folder, until the user answers.
+pub const TITLED_ATTACHMENT_TTL_MS: u64 = 1_800_000;
+
+/// How long a launch with an `expected_title` takes nothing but that title, before it may take the
+/// one new session of its folder.
 pub const EXPECTED_TITLE_FALLBACK_MS: u64 = 10_000;
 
 /// A session launch started through the app, optionally targeting a tab group once discovered.
@@ -41,6 +46,37 @@ pub struct PendingAttachment {
     pub expected_title: Option<String>,
     /// Factory unit title to bind this session to in `FactoryStore`, if any.
     pub factory_unit: Option<String>,
+}
+
+impl PendingAttachment {
+    fn age_ms(&self, now_ms: u64) -> u64 {
+        now_ms.saturating_sub(self.created_ms)
+    }
+
+    fn is_expired(&self, now_ms: u64) -> bool {
+        let ttl = if self.expected_title.is_some() {
+            TITLED_ATTACHMENT_TTL_MS
+        } else {
+            PENDING_ATTACHMENT_TTL_MS
+        };
+        self.age_ms(now_ms) >= ttl
+    }
+
+    /// Whether `other` waits for a session of the same agent in the same folder.
+    fn competes_with(&self, other: &Self) -> bool {
+        self.agent_id == other.agent_id && cwd_matches(self.cwd.as_deref(), other.cwd.as_deref())
+    }
+}
+
+/// Which new sessions a pending launch may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchRule {
+    /// Only one with the expected title.
+    Title,
+    /// The best one by folder, then by start time.
+    Newest,
+    /// The only one in the launch's folder; none if there are several.
+    OnlyInFolder,
 }
 
 /// Outcome of matching pending launches against newly discovered sessions.
@@ -87,8 +123,7 @@ impl PendingAttachments {
 
     /// Drops expired entries and clears target groups that no longer exist.
     pub fn prune(&mut self, now_ms: u64, tab_groups: &TabGroupStore) {
-        self.entries
-            .retain(|e| now_ms.saturating_sub(e.created_ms) < PENDING_ATTACHMENT_TTL_MS);
+        self.entries.retain(|entry| !entry.is_expired(now_ms));
         for entry in &mut self.entries {
             if let Some(group) = entry.group.as_deref()
                 && !tab_groups.contains_group(group)
@@ -108,8 +143,9 @@ impl PendingAttachments {
     /// 1. Entries with `expected_title` match sessions whose `title` or `peer_name` equals it
     ///    (ignoring ASCII case).
     /// 2. Entries without `expected_title` match by `cwd` + `started_at_ms` ranking.
-    /// 3. Entries with `expected_title` older than [`EXPECTED_TITLE_FALLBACK_MS`] fall back to
-    ///    `cwd` + `started_at_ms` ranking for providers that do not echo `--name`.
+    /// 3. For providers that do not echo the title, an entry with `expected_title` aged between
+    ///    [`EXPECTED_TITLE_FALLBACK_MS`] and [`PENDING_ATTACHMENT_TTL_MS`] takes the only new
+    ///    session in its `cwd`, if no other launch of that agent waits there.
     pub fn apply_discovered(
         &mut self,
         sessions: &[SessionSnapshot],
@@ -127,29 +163,38 @@ impl PendingAttachments {
         let drained: Vec<PendingAttachment> = std::mem::take(&mut self.entries);
 
         let try_match = |pending: &PendingAttachment,
-                         require_title: bool,
+                         rule: MatchRule,
                          claimed: &mut HashSet<SessionEndpoint>,
                          tab_groups: &mut TabGroupStore,
                          app_created: &mut HashSet<SessionEndpoint>,
                          outcome: &mut DiscoveryOutcome|
          -> bool {
-            let best = sessions
-                .iter()
-                .filter(|s| {
-                    let ep = SessionEndpoint {
-                        agent_id: s.agent_id.clone(),
-                        session_id: s.session_id.clone(),
-                    };
-                    s.agent_id == pending.agent_id
-                        && s.status.is_open()
-                        && !pending.known.contains(&s.session_id)
-                        && !app_created.contains(&ep)
-                        && !claimed.contains(&ep)
-                        && (pending.group.is_none()
-                            || tab_groups.group_for(&s.agent_id, &s.session_id).is_none())
-                        && (!require_title || title_matches(s, pending.expected_title.as_deref()))
-                })
-                .max_by(|a, b| compare_candidates(a, b, pending.cwd.as_deref()));
+            let candidates = sessions.iter().filter(|s| {
+                let ep = SessionEndpoint {
+                    agent_id: s.agent_id.clone(),
+                    session_id: s.session_id.clone(),
+                };
+                s.agent_id == pending.agent_id
+                    && s.status.is_open()
+                    && !pending.known.contains(&s.session_id)
+                    && !app_created.contains(&ep)
+                    && !claimed.contains(&ep)
+                    && (pending.group.is_none()
+                        || tab_groups.group_for(&s.agent_id, &s.session_id).is_none())
+                    && match rule {
+                        MatchRule::Title => title_matches(s, pending.expected_title.as_deref()),
+                        MatchRule::Newest => true,
+                        MatchRule::OnlyInFolder => {
+                            cwd_matches(s.cwd.as_deref(), pending.cwd.as_deref())
+                        }
+                    }
+            });
+            let best = if rule == MatchRule::OnlyInFolder {
+                let mut candidates = candidates;
+                candidates.next().filter(|_| candidates.next().is_none())
+            } else {
+                candidates.max_by(|a, b| compare_candidates(a, b, pending.cwd.as_deref()))
+            };
 
             let Some(matched) = best else {
                 return false;
@@ -197,7 +242,7 @@ impl PendingAttachments {
             if pending.expected_title.is_some()
                 && try_match(
                     &pending,
-                    true,
+                    MatchRule::Title,
                     &mut claimed,
                     tab_groups,
                     app_created,
@@ -215,7 +260,7 @@ impl PendingAttachments {
             if pending.expected_title.is_none()
                 && try_match(
                     &pending,
-                    false,
+                    MatchRule::Newest,
                     &mut claimed,
                     tab_groups,
                     app_created,
@@ -227,14 +272,20 @@ impl PendingAttachments {
             after_pass2.push(pending);
         }
 
-        // Pass 3: expired expected_title grace window falls back to cwd + recency.
+        // Pass 3: a lone titled launch takes the only new session of its folder.
         let mut remaining = Vec::with_capacity(after_pass2.len());
-        for pending in after_pass2 {
-            let aged = now_ms.saturating_sub(pending.created_ms) >= EXPECTED_TITLE_FALLBACK_MS;
-            if aged
+        for (index, pending) in after_pass2.iter().enumerate() {
+            let may_fall_back = pending.expected_title.is_some()
+                && (EXPECTED_TITLE_FALLBACK_MS..PENDING_ATTACHMENT_TTL_MS)
+                    .contains(&pending.age_ms(now_ms))
+                && !after_pass2
+                    .iter()
+                    .enumerate()
+                    .any(|(other, entry)| other != index && pending.competes_with(entry));
+            if may_fall_back
                 && try_match(
-                    &pending,
-                    false,
+                    pending,
+                    MatchRule::OnlyInFolder,
                     &mut claimed,
                     tab_groups,
                     app_created,
@@ -243,7 +294,7 @@ impl PendingAttachments {
             {
                 continue;
             }
-            remaining.push(pending);
+            remaining.push(pending.clone());
         }
 
         self.entries = remaining;
@@ -471,6 +522,79 @@ mod tests {
         assert!(out.assigned_any);
         assert!(queue.is_empty());
         assert_eq!(out.matched_units[0].1, "Backend API");
+    }
+
+    fn titled(ticket: u64, title: &str) -> PendingAttachment {
+        PendingAttachment {
+            expected_title: Some(title.into()),
+            factory_unit: Some(title.into()),
+            ..pending(ticket, Some("Acme"), Some("/tmp/acme"), &[], FIXED_NOW_MS)
+        }
+    }
+
+    fn in_folder(id: &str, cwd: &str) -> SessionSnapshot {
+        SessionBuilder::new(id).cwd(cwd).title("Auto title").build()
+    }
+
+    /// The titles bound when `queue` sees `sessions` `after_ms` past the launch.
+    fn bound(
+        queue: &mut PendingAttachments,
+        sessions: &[SessionSnapshot],
+        after_ms: u64,
+    ) -> Vec<String> {
+        queue
+            .apply_discovered(
+                sessions,
+                &mut store_with(&["Acme"]),
+                &mut HashSet::new(),
+                FIXED_NOW_MS + after_ms,
+            )
+            .matched_units
+            .into_iter()
+            .map(|(_, unit, _)| unit)
+            .collect()
+    }
+
+    #[test]
+    fn several_waiting_launches_never_share_out_untitled_sessions() {
+        let mut queue = PendingAttachments::default();
+        queue.push(titled(1, "API"));
+        queue.push(titled(2, "UI"));
+        let sessions = [in_folder("s-1", "/tmp/acme"), in_folder("s-2", "/tmp/acme")];
+
+        assert!(bound(&mut queue, &sessions, EXPECTED_TITLE_FALLBACK_MS).is_empty());
+        assert!(bound(&mut queue, &sessions[..1], EXPECTED_TITLE_FALLBACK_MS).is_empty());
+        assert_eq!(queue.len(), 2);
+    }
+
+    #[rstest::rstest]
+    #[case::another_folder(&[("s-1", "/tmp/other")], EXPECTED_TITLE_FALLBACK_MS)]
+    #[case::two_candidates(&[("s-1", "/tmp/acme"), ("s-2", "/tmp/acme")], EXPECTED_TITLE_FALLBACK_MS)]
+    #[case::too_late(&[("s-1", "/tmp/acme")], PENDING_ATTACHMENT_TTL_MS)]
+    fn a_lone_launch_does_not_guess(#[case] sessions: &[(&str, &str)], #[case] after_ms: u64) {
+        let mut queue = PendingAttachments::default();
+        queue.push(titled(1, "API"));
+        let sessions: Vec<_> = sessions
+            .iter()
+            .map(|(id, cwd)| in_folder(id, cwd))
+            .collect();
+
+        assert!(bound(&mut queue, &sessions, after_ms).is_empty());
+        assert_eq!(queue.len(), 1);
+    }
+
+    #[test]
+    fn a_title_that_appears_late_still_binds_until_the_launch_expires() {
+        let late = [SessionBuilder::new("s-1")
+            .cwd("/tmp/acme")
+            .title("API")
+            .build()];
+        for (after_ms, expected) in [(300_000, 1), (TITLED_ATTACHMENT_TTL_MS, 0)] {
+            let mut queue = PendingAttachments::default();
+            queue.push(titled(1, "API"));
+            assert_eq!(bound(&mut queue, &late, after_ms).len(), expected);
+            assert!(queue.is_empty());
+        }
     }
 
     #[test]
