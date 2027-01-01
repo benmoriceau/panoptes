@@ -251,7 +251,8 @@ pub trait FactoryBackend {
 }
 
 /// The name a session of the factory `factory` is launched under, such as `Acme: Planner`.
-/// Factory names are unique, so it tells equal units of several factories apart.
+/// Factory names are unique, so it tells equal units of several factories apart, unless the names
+/// contain `: ` themselves: `A` with `B: C` and `A: B` with `C` are the same.
 pub fn launch_name(factory: &str, title: &str) -> String {
     format!("{factory}: {title}")
 }
