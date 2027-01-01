@@ -648,7 +648,10 @@ impl FactoryStore {
             let Some(instance) = self.instance(group) else {
                 continue;
             };
-            if tab_groups.is_control_plane(&session.agent_id, &session.session_id) {
+            let is_manager = self.manager_of(tab_groups, group).is_some_and(|manager| {
+                manager.agent_id == session.agent_id && manager.session_id == session.session_id
+            });
+            if is_manager {
                 session.title = factory_manager_title(group);
                 continue;
             }

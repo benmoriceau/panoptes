@@ -200,7 +200,7 @@ impl FactoryStore {
     }
 
     /// The factory whose tab has `session` as its Manager, now or until a new one came: all that is
-    /// known of one launched by an earlier version.
+    /// known of one launched by an earlier version, until it is moved and recorded.
     fn manager_by_tab(
         &self,
         tab_groups: &TabGroupStore,

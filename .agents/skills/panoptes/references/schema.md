@@ -242,7 +242,7 @@ Each entry of `factories` in `show` has the same `cwd`, `agent_id`, `model`, `ef
 
 - `group` (`string`, the factory's name and tab), `blueprint_name` (`string`) and `started` (`bool`).
 - `unit_sessions`: `{ "unit_title", "agent_id", "session_id", "removed"?, "replaced"? }` for each session that works or has worked as a Unit, so one title can appear several times. `removed` is `true` if the Unit was removed since, `replaced` if a newer session works as the Unit now; both are omitted otherwise. A Unit's current session has neither.
-- `manager_sessions`: `{ "agent_id", "session_id" }` for each session launched as the Manager, the newest last. It lacks Managers launched by earlier versions.
+- `manager_sessions`: `{ "agent_id", "session_id" }` for each session launched as the Manager, the newest last. It lacks Managers launched by earlier versions, until the user moves one to another tab.
 - `launched_models`: `{ "agent_id", "session_id", "model", "effort"? }` for each session, the Manager's included, that was launched with a model. An entry goes away when another model is picked for that session.
 
 Each list is omitted when empty.

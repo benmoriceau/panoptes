@@ -402,6 +402,60 @@ fn cli_factory_ask_delivers_message_to_factory_manager() {
     mgr.stop();
 }
 
+#[test]
+fn cli_factory_commands_reach_a_manager_that_was_moved_to_another_tab() {
+    const MANAGER: &str = "facmgr00-0000-4000-8000-000000000008";
+    const UNIT: &str = "facunit0-0000-4000-8000-000000000009";
+    let mut rig = SimRig::new();
+    let mut spawn = |id| {
+        rig.spawn_claude(SimClaudeOpts {
+            session_id: Some(id),
+            prompt: Some("Standing by"),
+            ..Default::default()
+        })
+    };
+    let running = [spawn(MANAGER), spawn(UNIT)];
+    write_running_factory(&rig, MANAGER, UNIT, Path::new("/docs/spec.md"));
+    // As the dashboard leaves the files when the user moves the Manager.
+    let change = |file: &str, change: &dyn Fn(&mut serde_json::Value)| {
+        let path = config_dir(&rig).join(file);
+        let mut saved = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut saved);
+        fs::write(path, saved.to_string()).unwrap();
+    };
+    change("groups.json", &|saved| {
+        saved["groups"] = serde_json::json!(["Acme", "Plain"]);
+        saved["assignments"][0]["group"] = "Plain".into();
+        saved["control_planes"] = serde_json::json!([]);
+    });
+    change("factories.json", &|saved| {
+        saved["instances"][0]["manager_sessions"] =
+            serde_json::json!([{ "agent_id": "claude-code", "session_id": MANAGER }]);
+    });
+    wait_for_status(&rig, MANAGER, "idle");
+    wait_for_status(&rig, UNIT, "idle");
+    let launches = || fs::read_to_string(rig.terminal().state_dir().join("spawned.pids"));
+    let before = launches().unwrap_or_default();
+
+    let started =
+        json_stdout(
+            rig.panoptes_cmd()
+                .args(["factory", "start-missing", "Acme", "--json"]),
+        );
+    assert_eq!(started["launched"], serde_json::json!([]));
+    assert_eq!(launches().unwrap_or_default(), before);
+    let asked = ["factory", "ask", "Acme", "Go on", "--json"];
+    assert_eq!(json_stdout(rig.panoptes_cmd().args(asked))["ok"], true);
+    wait_for_reply(&rig, MANAGER, "echo: Go on");
+    let set = ["summary", "set", "Acme", "Building", "--json"];
+    let summary = json_stdout(rig.panoptes_cmd().args(set));
+    assert_eq!(summary["control_plane"]["session_id"], MANAGER);
+    let get = ["summary", "get", "Acme", "--json"];
+    let summary = json_stdout(rig.panoptes_cmd().args(get));
+    assert_eq!(summary["has_control_plane"], true);
+    running.into_iter().for_each(|session| session.stop());
+}
+
 /// Waits until `session_id` is listed with `status`.
 fn wait_for_status(rig: &SimRig, session_id: &str, status: &str) {
     let deadline = Instant::now() + Duration::from_secs(15);

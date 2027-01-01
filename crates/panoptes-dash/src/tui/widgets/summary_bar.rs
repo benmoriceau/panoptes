@@ -95,13 +95,14 @@ fn live_action_bullet(session: &SessionSnapshot) -> String {
 pub fn resolved_summary_lines(
     active_tab: &ActiveTab,
     tab_groups: &TabGroupStore,
+    factories: &FactoryStore,
     summaries: &GroupSummaryStore,
     sessions: &[SessionSnapshot],
 ) -> Option<Vec<String>> {
     let ActiveTab::TabGroup(group) = active_tab else {
         return None;
     };
-    let cp = tab_groups.control_plane_for(group)?;
+    let cp = factories.manager_of(tab_groups, group)?;
     let entry = summaries.get(group);
 
     let mut ongoing: Vec<String> = Vec::new();
@@ -184,7 +185,7 @@ impl SummaryBar<'_> {
         let ActiveTab::TabGroup(group) = self.active_tab else {
             return None;
         };
-        let cp = self.tab_groups.control_plane_for(group)?;
+        let cp = self.factories.manager_of(self.tab_groups, group)?;
         Some((group.as_str(), cp))
     }
 
@@ -278,6 +279,7 @@ impl Widget for SummaryBar<'_> {
         let bullet_lines = resolved_summary_lines(
             self.active_tab,
             self.tab_groups,
+            self.factories,
             self.summaries,
             self.sessions,
         );
@@ -535,6 +537,7 @@ mod tests {
         let lines = resolved_summary_lines(
             &ActiveTab::TabGroup("Backend".into()),
             &groups,
+            &FactoryStore::new_in_memory(),
             &summaries,
             &sessions,
         )

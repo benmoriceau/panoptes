@@ -1,7 +1,8 @@
 //! `panoptes summary`: read, persist, or clear a group control plane's live status summary.
 
 use crate::cli::{SummaryAction, SummaryArgs, SummaryClearArgs, SummaryGetArgs, SummarySetArgs};
-use crate::commands::{print_warnings, write_json, write_stdout};
+use crate::commands::{load_factories, print_warnings, write_json, write_stdout};
+use crate::factories::FactoryStore;
 use crate::group_summaries::{GroupSummary, GroupSummaryError, GroupSummaryStore};
 use crate::tab_groups::TabGroupStore;
 use anyhow::Result;
@@ -35,10 +36,8 @@ pub struct ClearSummaryResult {
 
 /// Executes `panoptes summary <set|get|clear>` without starting providers or plugins.
 pub fn run(args: &SummaryArgs) -> Result<()> {
-    let (groups, group_warning) = TabGroupStore::load_default();
-    if let Some(warning) = group_warning {
-        print_warnings(&[warning.to_string()]);
-    }
+    let (factories, groups) = load_factories();
+    let stores = (&factories, &groups);
     let (mut summaries, summary_warnings) = GroupSummaryStore::load_default();
     if !summary_warnings.is_empty() {
         let msgs: Vec<String> = summary_warnings.iter().map(ToString::to_string).collect();
@@ -46,14 +45,14 @@ pub fn run(args: &SummaryArgs) -> Result<()> {
     }
 
     match &args.action {
-        SummaryAction::Set(set) => run_set(&groups, &mut summaries, set, now_ms()),
-        SummaryAction::Get(get) => run_get(&groups, &summaries, get),
+        SummaryAction::Set(set) => run_set(stores, &mut summaries, set, now_ms()),
+        SummaryAction::Get(get) => run_get(stores, &summaries, get),
         SummaryAction::Clear(clear) => run_clear(&groups, &mut summaries, clear),
     }
 }
 
 fn run_set(
-    groups: &TabGroupStore,
+    (factories, groups): (&FactoryStore, &TabGroupStore),
     summaries: &mut GroupSummaryStore,
     args: &SummarySetArgs,
     updated_at_ms: u64,
@@ -64,8 +63,8 @@ fn run_set(
             name: args.group.clone(),
         })?
         .to_string();
-    let control_plane = groups
-        .control_plane_for(&canonical)
+    let control_plane = factories
+        .manager_of(groups, &canonical)
         .cloned()
         .ok_or_else(|| GroupSummaryError::NoControlPlane {
             group: canonical.clone(),
@@ -84,7 +83,7 @@ fn run_set(
 }
 
 fn run_get(
-    groups: &TabGroupStore,
+    (factories, groups): (&FactoryStore, &TabGroupStore),
     summaries: &GroupSummaryStore,
     args: &SummaryGetArgs,
 ) -> Result<()> {
@@ -95,7 +94,7 @@ fn run_get(
                 name: requested.to_string(),
             })?
             .to_string();
-        let has_control_plane = groups.control_plane_for(&canonical).is_some();
+        let has_control_plane = factories.manager_of(groups, &canonical).is_some();
         let summary = if has_control_plane {
             summaries.get(&canonical).cloned()
         } else {
@@ -115,7 +114,7 @@ fn run_get(
 
     let entries: Vec<GroupSummary> = summaries
         .all()
-        .filter(|entry| groups.control_plane_for(&entry.group).is_some())
+        .filter(|entry| factories.manager_of(groups, &entry.group).is_some())
         .cloned()
         .collect();
     if args.json {
@@ -250,7 +249,13 @@ mod tests {
             status: vec!["Doing".into(), "work".into()],
             json: false,
         };
-        let err = run_set(&groups, &mut summaries, &missing, 1_000).unwrap_err();
+        let err = run_set(
+            (&FactoryStore::new_in_memory(), &groups),
+            &mut summaries,
+            &missing,
+            1_000,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("does not exist"), "{err}");
 
         let no_cp = SummarySetArgs {
@@ -260,7 +265,13 @@ mod tests {
             status: vec!["Doing".into(), "work".into()],
             json: false,
         };
-        let err = run_set(&groups, &mut summaries, &no_cp, 1_000).unwrap_err();
+        let err = run_set(
+            (&FactoryStore::new_in_memory(), &groups),
+            &mut summaries,
+            &no_cp,
+            1_000,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("no control plane"), "{err}");
     }
 

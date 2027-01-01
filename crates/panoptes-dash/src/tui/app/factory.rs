@@ -365,7 +365,7 @@ impl App {
         let Some(factory_name) = self.active_factory_name().map(str::to_string) else {
             return Vec::new();
         };
-        let Some(manager_ep) = self.tab_groups.control_plane_for(&factory_name).cloned() else {
+        let Some(manager_ep) = self.manager_of(&factory_name).cloned() else {
             self.factory_input.error =
                 Some("Factory Manager is not running yet — start the factory first".into());
             return Vec::new();

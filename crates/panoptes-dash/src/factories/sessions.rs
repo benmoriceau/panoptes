@@ -1,6 +1,7 @@
 //! Which sessions a running factory has: the unit each one works as, and what it was launched on.
 
 use super::FactoryStore;
+use crate::tab_groups::TabGroupStore;
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,47 @@ impl FactoryStore {
             forgotten |= models.len() != before;
         }
         forgotten
+    }
+
+    /// The control plane of the tab `group`. A factory's Manager stays that when the user moves it
+    /// to another tab, until a newer one is launched.
+    pub fn manager_of<'a>(
+        &'a self,
+        tab_groups: &'a TabGroupStore,
+        group: &str,
+    ) -> Option<&'a SessionEndpoint> {
+        let recorded = || self.instance(group)?.manager_sessions.last();
+        tab_groups.control_plane_for(group).or_else(recorded)
+    }
+
+    /// Whether `session` is the control plane of a tab, its own or that of its factory.
+    pub fn is_manager(&self, tab_groups: &TabGroupStore, session: &SessionEndpoint) -> bool {
+        tab_groups.is_control_plane(&session.agent_id, &session.session_id)
+            || self
+                .running(tab_groups)
+                .any(|factory| self.manager_of(tab_groups, &factory.group) == Some(session))
+    }
+
+    /// Records `session` as a Manager of the factory whose tab it is in, if only the tab tells so:
+    /// that is how earlier versions left it, and moving it would lose that. Returns whether
+    /// there was anything to record.
+    pub fn keep_manager(&mut self, tab_groups: &TabGroupStore, session: &SessionEndpoint) -> bool {
+        let (agent_id, session_id) = (&session.agent_id, &session.session_id);
+        if !tab_groups.was_control_plane(agent_id, session_id) {
+            return false;
+        }
+        let group = tab_groups.group_for(agent_id, session_id);
+        let Some(instance) = group.and_then(|group| self.instance_mut(group)) else {
+            return false;
+        };
+        let known = &mut instance.manager_sessions;
+        if known.contains(session) {
+            return false;
+        }
+        // The newest is last, and a replaced one is older than any that is recorded.
+        let current = tab_groups.is_control_plane(agent_id, session_id);
+        known.insert(if current { known.len() } else { 0 }, session.clone());
+        true
     }
 
     /// Records `session` as launched to be the Manager of the factory `group`. Returns whether

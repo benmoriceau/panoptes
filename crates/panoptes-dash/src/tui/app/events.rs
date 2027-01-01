@@ -252,7 +252,7 @@ impl App {
                 self.inform(format!("Sent message to {label}{via}"), NOTICE_LONG_MS);
                 if self
                     .active_factory_name()
-                    .and_then(|name| self.tab_groups.control_plane_for(name))
+                    .and_then(|name| self.manager_of(name))
                     .is_some_and(|cp| cp == target)
                 {
                     self.factory_input.unsent = None;
@@ -275,7 +275,7 @@ impl App {
                     detail.composer = Some(ComposerState::with_draft(&draft, Some(err.clone())));
                 } else if self
                     .active_factory_name()
-                    .and_then(|name| self.tab_groups.control_plane_for(name))
+                    .and_then(|name| self.manager_of(name))
                     .is_some_and(|cp| cp == target)
                     && let Some(draft) = self.factory_input.unsent.take()
                 {

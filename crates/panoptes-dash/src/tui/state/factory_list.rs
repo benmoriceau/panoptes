@@ -53,8 +53,8 @@ pub fn open_sessions(
     tab_groups: &TabGroupStore,
     sessions: &[SessionSnapshot],
 ) -> (usize, usize) {
-    let manager = tab_groups
-        .control_plane_for(&factory.group)
+    let manager = factories
+        .manager_of(tab_groups, &factory.group)
         .is_some_and(|manager| {
             sessions.iter().any(|s| {
                 s.agent_id == manager.agent_id

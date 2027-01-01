@@ -231,7 +231,7 @@ impl App {
         };
         let control_plane = target_group
             .as_deref()
-            .and_then(|group| self.tab_groups.control_plane_for(group).cloned());
+            .and_then(|group| self.manager_of(group).cloned());
         self.modal = Modal::NewSession(NewSessionState::new(
             providers,
             default_cwd.as_deref(),
@@ -260,7 +260,7 @@ impl App {
         let live_control_plane = dialog
             .target_group
             .as_deref()
-            .and_then(|group| self.tab_groups.control_plane_for(group).cloned());
+            .and_then(|group| self.factories.manager_of(&self.tab_groups, group).cloned());
         let raw_user_prompt = dialog.prompt.text();
         let combined_prompt = match (&dialog.target_group, &live_control_plane) {
             (Some(group), Some(cp)) => {
@@ -338,9 +338,7 @@ impl App {
             .tab_groups
             .group_for(&detail.target.agent_id, &detail.target.session_id)
             && self.factories.is_factory(group)
-            && !self
-                .tab_groups
-                .is_control_plane(&detail.target.agent_id, &detail.target.session_id)
+            && !self.factories.is_manager(&self.tab_groups, &detail.target)
         {
             self.warn(
                 "In a factory, send instructions to the Factory Manager instead",
@@ -520,7 +518,13 @@ impl App {
 
         let mut assigned_label = None;
         let mut assign_error = None;
+        let mut kept_manager = false;
         if let Some(target) = assign {
+            let session = SessionEndpoint {
+                agent_id: target.agent_id.clone(),
+                session_id: target.session_id.clone(),
+            };
+            kept_manager = self.factories.keep_manager(&self.tab_groups, &session);
             match self.tab_groups.assign_session(
                 &target.agent_id,
                 &target.session_id,
@@ -532,6 +536,9 @@ impl App {
         }
 
         let mut effects = vec![self.save_tab_groups()];
+        if kept_manager {
+            effects.push(self.save_factories());
+        }
 
         if let Some((provider, cwd)) = control_plane_launch {
             let display_name = provider.display_name;
@@ -610,6 +617,11 @@ impl App {
         let target = picker.target.clone();
         self.modal = Modal::None;
         let label = &target.peer_label;
+        let session = SessionEndpoint {
+            agent_id: target.agent_id.clone(),
+            session_id: target.session_id.clone(),
+        };
+        let kept_manager = self.factories.keep_manager(&self.tab_groups, &session);
         let result = self
             .tab_groups
             .assign_session(&target.agent_id, &target.session_id, group);
@@ -628,7 +640,11 @@ impl App {
             }
         }
         self.sync_selection();
-        vec![self.save_tab_groups()]
+        let mut effects = vec![self.save_tab_groups()];
+        if kept_manager {
+            effects.push(self.save_factories());
+        }
+        effects
     }
 
     /// Deletes a tab group from the picker, which stays open.
@@ -751,6 +767,13 @@ impl App {
             .any(|p| p.agent_id == agent_id && p.supports_restart_session)
     }
 
+    /// The Control Plane of the tab `group`; see [`FactoryStore::manager_of`].
+    ///
+    /// [`FactoryStore::manager_of`]: crate::factories::FactoryStore::manager_of
+    pub(super) fn manager_of(&self, group: &str) -> Option<&SessionEndpoint> {
+        self.factories.manager_of(&self.tab_groups, group)
+    }
+
     /// Returns the active, open Control Plane endpoint for `group` (if any), excluding
     /// `exclude` so a Control Plane session never co-locates with itself.
     pub(super) fn open_control_plane_for_group(
@@ -758,7 +781,7 @@ impl App {
         group: &str,
         exclude: Option<&SessionEndpoint>,
     ) -> Option<SessionEndpoint> {
-        let cp = self.tab_groups.control_plane_for(group)?;
+        let cp = self.manager_of(group)?;
         if exclude == Some(cp) {
             return None;
         }

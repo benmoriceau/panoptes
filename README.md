@@ -243,8 +243,8 @@ factory, so that would launch it a second time. A Unit whose session is in the f
 launched again. If a launch fails, the command exits with status `1`; the factory and the sessions launched
 before it stay, and `start-missing` launches the rest.
 
-Leave the Manager in the factory's tab. Once you move it to another tab, `factory ask` and the Manager Input
-bar no longer reach it, and `start-missing` launches a second Manager, even after you move it back.
+A session stays in its factory when you move it to another tab: the Manager still gets what you type in the
+Manager Input bar or send with `factory ask`, and `start-missing` launches no second one while it is open.
 
 Before you start a factory, check two things:
 
@@ -291,9 +291,8 @@ session, with `/model` for example. The block and the documents stay either way.
 earlier version of `panoptes` removed from the factory is reopened without sub-agents, even if the Unit
 allowed them, and without the documents. A closed session that a newer one of the same Unit (or a new
 Manager) has replaced still counts as part of the factory, and gets all of this back too. So does one that
-you moved to another tab, as long as the factory's own tab exists: deleting that tab ends it. The Manager of
-a factory started by an earlier version loses all this for good when you move it. Restarting works the same
-way, and so do the dashboard's `s`, `R` and `M`.
+you moved to another tab, as long as the factory's own tab exists: deleting that tab ends it. Restarting
+works the same way, and so do the dashboard's `s`, `R` and `M`.
 
 ### Options
 

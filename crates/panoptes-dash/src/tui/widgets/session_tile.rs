@@ -2,6 +2,7 @@
 
 use super::status_badge::StatusBadge;
 use super::usage_line::UsageLine;
+use crate::factories::FactoryStore;
 use crate::format::{format_relative_age, shorten_home_path};
 use crate::tab_groups::TabGroupStore;
 use crate::text::{display_width, fit_session_id, truncate_end, wrap_two_lines};
@@ -42,6 +43,7 @@ impl TabGroupBadge<'_> {
 /// The tab group badge of `session`, if it is assigned to a tab group.
 pub fn tab_group_badge<'a>(
     groups: &'a TabGroupStore,
+    factories: &FactoryStore,
     theme: &Theme,
     session: &SessionSnapshot,
 ) -> Option<TabGroupBadge<'a>> {
@@ -52,7 +54,9 @@ pub fn tab_group_badge<'a>(
             color: groups
                 .group_index(name)
                 .map_or(theme.badge_fallback, |idx| theme.tab_group_color(idx)),
-            is_control_plane: groups.is_control_plane(&session.agent_id, &session.session_id),
+            is_control_plane: factories.manager_of(groups, name).is_some_and(|manager| {
+                manager.agent_id == session.agent_id && manager.session_id == session.session_id
+            }),
         })
 }
 
@@ -361,7 +365,8 @@ mod tests {
         groups
             .assign_session(&session.agent_id, &session.session_id, Some("B"))
             .unwrap();
-        let badge = tab_group_badge(&groups, &theme, session).unwrap();
+        let badge =
+            tab_group_badge(&groups, &FactoryStore::new_in_memory(), &theme, session).unwrap();
         assert_eq!(
             badge,
             TabGroupBadge {
@@ -370,7 +375,15 @@ mod tests {
                 is_control_plane: false,
             }
         );
-        assert!(tab_group_badge(&groups, &theme, &sample_sessions()[1]).is_none());
+        assert!(
+            tab_group_badge(
+                &groups,
+                &FactoryStore::new_in_memory(),
+                &theme,
+                &sample_sessions()[1]
+            )
+            .is_none()
+        );
     }
 
     #[test]

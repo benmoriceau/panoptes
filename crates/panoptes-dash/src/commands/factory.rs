@@ -268,8 +268,8 @@ fn run_delete(store: &mut FactoryStore, args: &FactoryDeleteArgs) -> Result<()> 
 async fn run_ask(mut runtime: Runtime, args: &FactoryAskArgs) -> Result<()> {
     let (factories, groups) = load_stores(&mut runtime.warnings);
     let canonical = running_factory(&factories, &groups, &args.name)?;
-    let manager_ep = groups
-        .control_plane_for(&canonical)
+    let manager_ep = factories
+        .manager_of(&groups, &canonical)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("Factory '{canonical}' has no running Factory Manager"))?;
 

@@ -125,7 +125,8 @@ async fn start_sessions(
     json: bool,
 ) -> Result<()> {
     let group_name = factory.name.clone();
-    let open_manager = groups.control_plane_for(&group_name).cloned().filter(|cp| {
+    let manager = factories.manager_of(&groups, &group_name).cloned();
+    let open_manager = manager.filter(|cp| {
         state.sessions.iter().any(|s| {
             s.agent_id == cp.agent_id && s.session_id == cp.session_id && s.status.is_open()
         })

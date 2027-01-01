@@ -2911,6 +2911,123 @@ fn an_edited_blueprint_leaves_its_factory_and_later_launches_as_they_were() {
     assert_eq!(app.factories.instance("Acme"), Some(&before));
 }
 
+/// Runs "Acme" with both units and an open Manager, which is `IDLE_ID`. `recorded` is whether
+/// the factory itself knows it, which one started by an earlier version does not.
+fn run_acme_with_manager(recorded: bool) -> App {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, AGENT_ID, false);
+    app.state.providers[0].supports_start_session = true;
+    app.state.providers[0].supports_send_message = true;
+    let manager = endpoint(IDLE_ID);
+    if recorded {
+        app.factories.bind_manager("Acme", &manager);
+    }
+    app.tab_groups
+        .set_control_plane("Acme", Some(manager))
+        .unwrap();
+    for name in ["Plain", "Other"] {
+        app.tab_groups.create_group(name).unwrap();
+    }
+    let blueprint = app.factories.blueprint("Acme").unwrap().clone();
+    app.factories.create_factory(&blueprint, "Other", None);
+    app
+}
+
+/// Moves `IDLE_ID` to the tab `to` as the user does, or to no tab.
+fn move_manager(app: &mut App, to: Option<&str>) -> Vec<Effect> {
+    app.set_active_tab(ActiveTab::All);
+    open_detail(app, IDLE_ID);
+    act(app, Action::OpenAssignTabGroup);
+    let effects = act(app, Action::AssignTabGroup(to.map(str::to_string)));
+    app.modal = Modal::None;
+    assert_eq!(app.tab_groups.group_for(AGENT_ID, IDLE_ID), to);
+    effects
+}
+
+#[rstest::rstest]
+fn a_moved_manager_stays_the_manager_of_its_factory(
+    #[values(true, false)] recorded: bool,
+    #[values(&[Some("Plain")], &[Some("Other")], &[None], &[Some("Other"), Some("Acme")])]
+    moves: &[Option<&str>],
+) {
+    let mut app = run_acme_with_manager(recorded);
+    for to in moves {
+        move_manager(&mut app, *to);
+    }
+
+    // Only the closed unit is launched, next to the Manager.
+    let effects = act(&mut app, Action::StartMissing("Acme".into()));
+    assert_eq!(launched_titles(&effects), ["Acme: API"]);
+    let back = moves.last() == Some(&Some("Acme"));
+    assert_eq!(
+        crate::tui::test_support::render_screen(&mut app, 120, 40).contains("★ Acme"),
+        back
+    );
+    let Some(Effect::StartSession { co_locate_with, .. }) = effects.last() else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(co_locate_with.as_ref(), Some(&endpoint(IDLE_ID)));
+
+    // The input bar of the factory's tab is online and reaches it.
+    let screen = crate::tui::test_support::render_screen(&mut app, 120, 40);
+    assert!(!screen.contains("no orchestrator"), "{screen}");
+    press(&mut app, key(KeyCode::Char('m')));
+    type_text(&mut app, "Go on");
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let [Effect::SendMessage { target, label, .. }] = &effects[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(*target, endpoint(IDLE_ID));
+    let (target, label) = (target.clone(), label.clone());
+    let result = Err("busy".to_string());
+    handle(
+        &mut app,
+        AppEvent::MessageSent {
+            target,
+            label,
+            result,
+        },
+    );
+    assert_eq!(app.factory_input.editor.text(), "Go on");
+    press(&mut app, key(KeyCode::Esc));
+
+    // The user can also write to it directly, wherever it is.
+    app.set_active_tab(ActiveTab::All);
+    open_detail(&mut app, IDLE_ID);
+    press(&mut app, key(KeyCode::Char('m')));
+    assert!(app.modal.detail().unwrap().composer.is_some());
+}
+
+#[test]
+fn a_moved_manager_counts_as_open_and_manages_no_other_factory() {
+    let mut app = run_acme_with_manager(true);
+    move_manager(&mut app, Some("Other"));
+    let counts = |name: &str| {
+        let factory = app.factories.instance(name).unwrap();
+        crate::tui::state::open_sessions(
+            factory,
+            &app.factories,
+            &app.tab_groups,
+            &app.state.sessions,
+        )
+    };
+    assert_eq!(counts("Acme"), (2, 3));
+    assert_eq!(counts("Other"), (0, 3));
+    let effects = act(&mut app, Action::StartMissing("Other".into()));
+    assert!(launched_titles(&effects).contains(&"Other: Factory Manager"));
+}
+
+#[test]
+fn a_new_manager_is_launched_once_the_moved_one_has_closed() {
+    let mut app = run_acme_with_manager(true);
+    move_manager(&mut app, Some("Plain"));
+    let sessions = &mut app.state.sessions;
+    let manager = sessions.iter_mut().find(|s| s.session_id == IDLE_ID);
+    manager.unwrap().status = SessionStatus::Close;
+    let effects = act(&mut app, Action::StartMissing("Acme".into()));
+    assert!(launched_titles(&effects).contains(&"Acme: Factory Manager"));
+}
+
 #[test]
 fn a_manager_named_by_its_provider_is_recorded_with_its_factory() {
     let mut app = factory_ready_app();
