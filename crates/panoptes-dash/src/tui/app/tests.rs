@@ -2068,7 +2068,7 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
         .collect();
     assert_eq!(starts.len(), 2);
     assert_eq!(starts[0].0, "claude-code");
-    assert_eq!(starts[0].1.title.as_deref(), Some("Factory Manager"));
+    assert_eq!(starts[0].1.title.as_deref(), Some("Acme: Factory Manager"));
     assert_eq!(starts[0].1.allow_subagents, Some(false));
     assert!(
         starts[0]
@@ -2079,7 +2079,7 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
             .contains("this factory is not able to perform it")
     );
     assert_eq!(starts[1].0, "claude-code");
-    assert_eq!(starts[1].1.title.as_deref(), Some("Backend API"));
+    assert_eq!(starts[1].1.title.as_deref(), Some("Acme: Backend API"));
     assert_eq!(starts[1].1.allow_subagents, Some(true));
     assert_eq!(starts[1].1.context_files, ["/docs/api.md"]);
 
@@ -2087,18 +2087,24 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
     let unit_sess = SessionBuilder::new("u-backend-1")
         .agent("claude-code", "Claude Code")
         .cwd("/tmp/acme")
-        .title("Backend API")
+        .title("Acme: Backend API")
         .status(SessionStatus::Idle)
         .build();
     let mgr_sess = SessionBuilder::new("mgr-acme-1")
         .agent("claude-code", "Claude Code")
         .cwd("/tmp/acme")
         .title("Auto prompt title")
-        .peer("Factory Manager")
+        .peer("Acme: Factory Manager")
         .status(SessionStatus::Idle)
         .build();
     let mut state = app.state.clone();
     state.sessions.push(unit_sess);
+    // The session has given its own tile a title already.
+    let early = SessionEndpoint {
+        agent_id: "claude-code".into(),
+        session_id: "u-backend-1".into(),
+    };
+    app.session_titles.set(&early, "Backend").unwrap();
     handle(&mut app, AppEvent::StateUpdated(state.clone()));
     assert!(app.tab_groups.control_plane_for("Acme").is_none());
     assert!(
@@ -2106,6 +2112,7 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
             .open_unit_session("Acme", "Backend API", &app.state.sessions)
             .is_some()
     );
+    assert_eq!(app.state.sessions.last().unwrap().title, "Backend API");
 
     state.sessions.push(mgr_sess);
     handle(&mut app, AppEvent::StateUpdated(state));
@@ -2135,7 +2142,7 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
                 agent_id: "claude-code".into(),
                 session_id: "mgr-acme-1".into(),
             },
-            label: "Factory Manager".into(),
+            label: "Acme: Factory Manager".into(),
             message: "Build login route".into(),
         }]
     );
@@ -2148,7 +2155,7 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
                 agent_id: "claude-code".into(),
                 session_id: "mgr-acme-1".into(),
             },
-            label: "Factory Manager".into(),
+            label: "Acme: Factory Manager".into(),
             result: Err("tmux unavailable".into()),
         },
     );
@@ -2428,7 +2435,10 @@ fn plus_on_factory_tab_adds_a_unit_to_that_factory_only() {
 
     press(&mut app, key(KeyCode::Char('F')));
     let effects = press(&mut app, key(KeyCode::Enter));
-    assert!(launched_titles(&effects).contains(&"QA"), "{effects:?}");
+    assert!(
+        launched_titles(&effects).contains(&"Acme: QA"),
+        "{effects:?}"
+    );
 }
 
 #[test]
@@ -2651,7 +2661,10 @@ fn an_edited_blueprint_leaves_its_factory_and_later_launches_as_they_were() {
     app.state.providers[0].supports_start_session = true;
     app.state.providers[0].supports_send_message = true;
     let effects = act(&mut app, Action::StartFactory("Acme".into()));
-    assert_eq!(launched_titles(&effects), ["Factory Manager", "API"]);
+    assert_eq!(
+        launched_titles(&effects),
+        ["Acme: Factory Manager", "Acme: API"]
+    );
     let Some(Effect::StartSession { params, .. }) = effects.last() else {
         panic!("{effects:?}");
     };
@@ -2671,7 +2684,10 @@ fn starting_where_an_earlier_factory_left_a_record_takes_over_no_session() {
     run_two_units(&mut app, "claude-code", false);
     app.tab_groups.delete_group("Acme").unwrap();
     let effects = act(&mut app, Action::StartFactory("Acme".into()));
-    assert_eq!(launched_titles(&effects), ["Factory Manager", "API", "UI"]);
+    assert_eq!(
+        launched_titles(&effects),
+        ["Acme: Factory Manager", "Acme: API", "Acme: UI"]
+    );
     let factory = app.factories.instance("Acme").unwrap();
     assert!(factory.unit_sessions.is_empty());
 }

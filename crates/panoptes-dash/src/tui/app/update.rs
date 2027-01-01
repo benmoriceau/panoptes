@@ -302,6 +302,7 @@ impl App {
             known,
             created_ms: self.now_ms,
             is_control_plane: false,
+            launch_name: None,
             expected_title: None,
             factory_unit: None,
         });
@@ -547,6 +548,7 @@ impl App {
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: true,
+                launch_name: None,
                 expected_title: None,
                 factory_unit: None,
             });
@@ -1234,6 +1236,7 @@ impl App {
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: true,
+                launch_name: mgr_spec.params.title.clone(),
                 expected_title: Some(mgr_spec.expected_title),
                 factory_unit: None,
             });
@@ -1273,6 +1276,7 @@ impl App {
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: false,
+                launch_name: unit_spec.params.title.clone(),
                 expected_title: Some(unit_spec.expected_title),
                 factory_unit: Some(unit.title.clone()),
             });

@@ -22,25 +22,20 @@ impl App {
     /// launches, keeps the selection on its session, and reloads the open conversation (one
     /// reload at a time).
     pub(super) fn on_state(&mut self, mut state: DashboardState) -> Vec<Effect> {
-        self.session_titles.apply_to_sessions(&mut state.sessions);
-        self.factories
-            .apply_to_sessions(&mut state.sessions, &self.tab_groups);
-        self.state = state;
-        self.ensure_valid_active_tab();
+        // Before panoptes' own titles are applied, as they hide the names of the launches.
         let discovered = self.pending_attachments.apply_discovered(
-            &self.state.sessions,
+            &state.sessions,
             &mut self.tab_groups,
             &mut self.app_created_sessions,
             self.now_ms,
         );
         let mut effects = Vec::new();
         let recorded = discovered.record(&mut self.factories, &mut self.session_titles);
-        if recorded.units || recorded.titles {
-            self.session_titles
-                .apply_to_sessions(&mut self.state.sessions);
-            self.factories
-                .apply_to_sessions(&mut self.state.sessions, &self.tab_groups);
-        }
+        self.session_titles.apply_to_sessions(&mut state.sessions);
+        self.factories
+            .apply_to_sessions(&mut state.sessions, &self.tab_groups);
+        self.state = state;
+        self.ensure_valid_active_tab();
         self.sync_selection();
         if discovered.assigned_any {
             effects.push(self.save_tab_groups());

@@ -102,6 +102,7 @@ mod tests {
             known: HashSet::new(),
             created_ms: now_ms(),
             is_control_plane: false,
+            launch_name: Some("Acme: API".into()),
             expected_title: Some("API".into()),
             factory_unit: None,
         });

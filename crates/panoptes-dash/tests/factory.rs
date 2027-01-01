@@ -176,7 +176,7 @@ fn cli_factory_start_passes_each_sessions_model_and_effort() {
         ("Same", "--model=sonnet", Some("--effort=medium")),
         ("Own", "--model=opus", None),
     ] {
-        let name = format!("--name={title}");
+        let name = format!("--name=Web: {title}");
         let args = args_list.iter().find(|args| args.contains(&name)).unwrap();
         assert!(args.iter().any(|arg| arg == model), "{args:?}");
         let given = args.iter().find(|arg| arg.starts_with("--effort="));
@@ -309,7 +309,7 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
 
     let mgr_args = args_list
         .iter()
-        .find(|args| args.iter().any(|a| a == "--name=Factory Manager"))
+        .find(|args| args.iter().any(|a| a == "--name=Web: Factory Manager"))
         .expect("manager launch args");
     assert!(
         mgr_args
@@ -324,7 +324,7 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
 
     let direct_args = args_list
         .iter()
-        .find(|args| args.iter().any(|a| a == "--name=Direct Unit"))
+        .find(|args| args.iter().any(|a| a == "--name=Web: Direct Unit"))
         .expect("direct unit launch args");
     assert!(
         direct_args
@@ -339,7 +339,7 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
 
     let sub_args = args_list
         .iter()
-        .find(|args| args.iter().any(|a| a == "--name=SubAgent Unit"))
+        .find(|args| args.iter().any(|a| a == "--name=Web: SubAgent Unit"))
         .expect("sub-unit launch args");
     assert!(
         !sub_args

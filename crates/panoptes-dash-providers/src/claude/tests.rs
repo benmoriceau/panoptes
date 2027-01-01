@@ -759,7 +759,7 @@ async fn start_session_passes_title_subagent_policy_and_deduplicated_context_dir
             &panoptes_dash_protocol::StartSessionParams {
                 cwd: Some(workspace.display().to_string()),
                 prompt: Some("Implement API".into()),
-                title: Some("  Backend API  ".into()),
+                title: Some("  Panoptes 2: Backend API  ".into()),
                 allow_subagents: Some(false),
                 context_files: vec![
                     file_in_cwd.display().to_string(),
@@ -794,7 +794,7 @@ async fn start_session_passes_title_subagent_policy_and_deduplicated_context_dir
     assert_eq!(
         launched[0].args,
         vec![
-            "--name=Backend API".to_string(),
+            "--name=Panoptes 2: Backend API".to_string(),
             "--disallowed-tools=Agent,Task".to_string(),
             format!("--add-dir={}", docs_a.display()),
             format!("--add-dir={}", docs_b.display()),

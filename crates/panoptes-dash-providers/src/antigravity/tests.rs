@@ -569,6 +569,10 @@ fn user_messages(messages: &[&str]) -> TranscriptMetadata {
     "[Panoptes Title] Factory Manager\nYou are the manager",
     "Factory Manager"
 )]
+#[case::unit_of_a_factory(
+    "[Panoptes Title] Panoptes 2: Lead Backend API Reviewer\n[Group Control Plane]\nYou are",
+    "Panoptes 2: Lead Backend API Reviewer"
+)]
 #[case::not_on_the_first_line("Fix it\n[Panoptes Title] API", "Generated")]
 fn the_launch_title_is_read_back_and_beats_a_generated_one(
     #[case] prompt: &str,

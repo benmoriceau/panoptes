@@ -20,11 +20,11 @@ use std::collections::HashSet;
 /// session without its title (2 minutes).
 pub const PENDING_ATTACHMENT_TTL_MS: u64 = 120_000;
 
-/// How long a launch with an `expected_title` waits for that title (30 minutes): its window may be
+/// How long a launch with a `launch_name` waits for that title (30 minutes): its window may be
 /// held by a question, such as whether to trust the folder, until the user answers.
 pub const TITLED_ATTACHMENT_TTL_MS: u64 = 1_800_000;
 
-/// How long a launch with an `expected_title` takes nothing but that title, before it may take the
+/// How long a launch with a `launch_name` takes nothing but that title, before it may take the
 /// one new session of its folder.
 pub const EXPECTED_TITLE_FALLBACK_MS: u64 = 10_000;
 
@@ -48,7 +48,9 @@ pub struct PendingAttachment {
     pub created_ms: u64,
     /// Whether this launched session should also be recorded as the group's control plane.
     pub is_control_plane: bool,
-    /// Expected session title or peer name (from `--name`) for deterministic matching.
+    /// The name it was launched under, which its session reports as title or peer name.
+    pub launch_name: Option<String>,
+    /// Title to give its tile.
     pub expected_title: Option<String>,
     /// Factory unit title to bind this session to in `FactoryStore`, if any.
     pub factory_unit: Option<String>,
@@ -62,7 +64,7 @@ impl PendingAttachment {
     }
 
     fn is_expired(&self, now_ms: u64) -> bool {
-        let ttl = if self.expected_title.is_some() {
+        let ttl = if self.launch_name.is_some() {
             TITLED_ATTACHMENT_TTL_MS
         } else {
             PENDING_ATTACHMENT_TTL_MS
@@ -95,7 +97,7 @@ impl PendingAttachment {
 /// Which new sessions a pending launch may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MatchRule {
-    /// Only one with the expected title, and not in another folder.
+    /// Only one with the launch name, and not in another folder.
     Title,
     /// The best one by folder, then by start time.
     Newest,
@@ -199,14 +201,15 @@ impl PendingAttachments {
 
     /// Matches pending launches against newly-appeared open sessions in `sessions`, recording
     /// each match in `app_created` and assigning it to its target group (if any) in
-    /// `tab_groups`.
+    /// `tab_groups`. `sessions` must have the titles their agents report: a title set in
+    /// panoptes hides the launch name.
     ///
     /// Uses three deterministic passes so concurrent factory launches in the same `cwd` never
     /// steal each other's sessions:
-    /// 1. Entries with `expected_title` match sessions whose `title` or `peer_name` equals it
+    /// 1. Entries with `launch_name` match sessions whose `title` or `peer_name` equals it
     ///    (ignoring ASCII case), unless it runs in another folder.
-    /// 2. Entries without `expected_title` match by `cwd` + `started_at_ms` ranking.
-    /// 3. For providers that do not echo the title, an entry with `expected_title` aged between
+    /// 2. Entries without `launch_name` match by `cwd` + `started_at_ms` ranking.
+    /// 3. For providers that do not echo the title, an entry with `launch_name` aged between
     ///    [`EXPECTED_TITLE_FALLBACK_MS`] and [`PENDING_ATTACHMENT_TTL_MS`] takes the only new
     ///    session in its `cwd`, if no other launch of that agent waits there.
     pub fn apply_discovered(
@@ -246,7 +249,7 @@ impl PendingAttachments {
                         || tab_groups.group_for(&s.agent_id, &s.session_id).is_none())
                     && match rule {
                         MatchRule::Title => {
-                            title_matches(s, pending.expected_title.as_deref())
+                            title_matches(s, pending.launch_name.as_deref())
                                 && !pending.is_elsewhere(s.cwd.as_deref())
                         }
                         MatchRule::Newest => true,
@@ -309,7 +312,7 @@ impl PendingAttachments {
         // Pass 1: exact title/peer_name matches.
         let mut after_pass1 = Vec::with_capacity(drained.len());
         for pending in drained {
-            if pending.expected_title.is_some()
+            if pending.launch_name.is_some()
                 && try_match(
                     &pending,
                     MatchRule::Title,
@@ -327,7 +330,7 @@ impl PendingAttachments {
         // Pass 2: untitled launches match by cwd + recency.
         let mut after_pass2 = Vec::with_capacity(after_pass1.len());
         for pending in after_pass1 {
-            if pending.expected_title.is_none()
+            if pending.launch_name.is_none()
                 && try_match(
                     &pending,
                     MatchRule::Newest,
@@ -345,7 +348,7 @@ impl PendingAttachments {
         // Pass 3: a lone titled launch takes the only new session of its folder.
         let mut remaining = Vec::with_capacity(after_pass2.len());
         for (index, pending) in after_pass2.iter().enumerate() {
-            let may_fall_back = pending.expected_title.is_some()
+            let may_fall_back = pending.launch_name.is_some()
                 && (EXPECTED_TITLE_FALLBACK_MS..PENDING_ATTACHMENT_TTL_MS)
                     .contains(&pending.age_ms(now_ms))
                 && !after_pass2
@@ -400,7 +403,7 @@ pub fn resolved_folder(cwd: Option<&str>) -> Option<String> {
 /// Orders two candidate sessions so the better match is `Greater`.
 ///
 /// Prefers normalized `cwd` equality when both sides are known, then the newest
-/// `started_at_ms`, or for [`MatchRule::Title`] the oldest: launches of the same title are
+/// `started_at_ms`, or for [`MatchRule::Title`] the oldest: launches of the same name are
 /// matched in the order they were made. Then `session_id` for determinism.
 fn compare_candidates(
     a: &SessionSnapshot,
@@ -451,6 +454,7 @@ mod tests {
     use super::*;
     use crate::tui::test_support::{AGENT_ID, FIXED_NOW_MS, SessionBuilder};
     use panoptes_dash_protocol::SessionStatus;
+    use proptest::strategy::Strategy;
 
     fn store_with(groups: &[&str]) -> TabGroupStore {
         let mut store = TabGroupStore::new_in_memory();
@@ -477,6 +481,7 @@ mod tests {
             known: known.iter().map(|s| (*s).to_string()).collect(),
             created_ms,
             is_control_plane: false,
+            launch_name: None,
             expected_title: None,
             factory_unit: None,
         }
@@ -497,6 +502,7 @@ mod tests {
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: true,
+            launch_name: Some("Factory Manager".into()),
             expected_title: Some("Factory Manager".into()),
             factory_unit: None,
         });
@@ -510,6 +516,7 @@ mod tests {
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: false,
+            launch_name: Some("Backend API".into()),
             expected_title: Some("Backend API".into()),
             factory_unit: Some("Backend API".into()),
         });
@@ -523,6 +530,7 @@ mod tests {
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: false,
+            launch_name: Some("Frontend UI".into()),
             expected_title: Some("Frontend UI".into()),
             factory_unit: Some("Frontend UI".into()),
         });
@@ -586,6 +594,7 @@ mod tests {
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: false,
+            launch_name: Some("Backend API".into()),
             expected_title: Some("Backend API".into()),
             factory_unit: Some("Backend API".into()),
         });
@@ -623,6 +632,7 @@ mod tests {
         for (ticket, group) in [(1, "A"), (2, "B")] {
             queue.push(PendingAttachment {
                 is_control_plane: true,
+                launch_name: Some("Factory Manager".into()),
                 expected_title: Some("Factory Manager".into()),
                 ..pending(ticket, Some(group), Some("/tmp/acme"), &[], FIXED_NOW_MS)
             });
@@ -652,6 +662,7 @@ mod tests {
 
     fn titled(ticket: u64, title: &str) -> PendingAttachment {
         PendingAttachment {
+            launch_name: Some(title.into()),
             expected_title: Some(title.into()),
             factory_unit: Some(title.into()),
             ..pending(ticket, Some("Acme"), Some("/tmp/acme"), &[], FIXED_NOW_MS)
@@ -895,6 +906,7 @@ mod tests {
     fn a_title_counts_only_in_the_folder_of_the_launch() {
         let manager = |ticket, group: &str, cwd: &str| PendingAttachment {
             is_control_plane: true,
+            launch_name: Some("Factory Manager".into()),
             expected_title: Some("Factory Manager".into()),
             ..pending(ticket, Some(group), Some(cwd), &[], FIXED_NOW_MS)
         };
@@ -950,5 +962,60 @@ mod tests {
         let mut session = SessionBuilder::new("s").title("API").build();
         session.cwd = None;
         assert_eq!(bound(&mut queue, &[session], 0), ["API"]);
+    }
+
+    /// Launches the units Manager, API and UI of the factories A and B in one folder.
+    fn two_factories() -> (PendingAttachments, Vec<(String, String)>) {
+        let mut queue = PendingAttachments::default();
+        let mut names = Vec::new();
+        for factory in ["A", "B"] {
+            for title in ["Manager", "API", "UI"] {
+                let name = format!("{factory}: {title}");
+                queue.push(PendingAttachment {
+                    group: Some(factory.into()),
+                    is_control_plane: title == "Manager",
+                    launch_name: Some(name.clone()),
+                    ..titled(names.len() as u64, title)
+                });
+                names.push((factory.to_string(), name));
+            }
+        }
+        (queue, names)
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn factories_in_one_folder_never_swap_sessions(
+            order in proptest::strategy::Just((0..6usize).collect::<Vec<_>>()).prop_shuffle(),
+            per_poll in 1..7usize,
+            by_peer_name in proptest::prelude::any::<bool>(),
+        ) {
+            let (mut queue, names) = two_factories();
+            let mut store = store_with(&["A", "B"]);
+            let mut taken = HashSet::new();
+            let mut sessions = Vec::new();
+            for (poll, arrived) in order.chunks(per_poll).enumerate() {
+                for &index in arrived {
+                    let name = &names[index].1;
+                    let session = SessionBuilder::new(name).cwd("/tmp/acme");
+                    sessions.push(if by_peer_name {
+                        session.title("Auto title").peer(name).build()
+                    } else {
+                        session.title(name).build()
+                    });
+                }
+                let now = FIXED_NOW_MS + 15_000 * (poll as u64 + 1);
+                let found = queue.apply_discovered(&sessions, &mut store, &mut taken, now);
+                for (factory, unit, session) in found.matched_units {
+                    proptest::prop_assert_eq!(session.session_id, format!("{factory}: {unit}"));
+                }
+            }
+            proptest::prop_assert!(queue.is_empty());
+            for (factory, name) in &names {
+                proptest::prop_assert_eq!(store.group_for(AGENT_ID, name), Some(&**factory));
+            }
+            let manager = store.control_plane_for("B").map(|s| &*s.session_id);
+            proptest::prop_assert_eq!(manager, Some("B: Manager"));
+        }
     }
 }

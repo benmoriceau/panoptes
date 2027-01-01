@@ -216,7 +216,7 @@ pub struct FactoryLaunchSpec {
     pub agent_id: String,
     /// Parameters handed to `ConversationService::start_session`.
     pub params: StartSessionParams,
-    /// Expected tile title for deterministic session matching and persistence.
+    /// Title its tile gets. `params.title` is its [`launch_name`], which finds the session.
     pub expected_title: String,
 }
 
@@ -247,6 +247,12 @@ pub trait FactoryBackend {
     ) -> FactoryLaunchSpec;
 }
 
+/// The name a session of the factory `factory` is launched under, such as `Acme: Planner`.
+/// Factory names are unique, so it tells equal units of several factories apart.
+pub fn launch_name(factory: &str, title: &str) -> String {
+    format!("{factory}: {title}")
+}
+
 /// Default [`FactoryBackend`] using the panoptes Factory Manager and Unit prompt templates.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DefaultFactoryBackend;
@@ -262,7 +268,7 @@ impl FactoryBackend for DefaultFactoryBackend {
                 prompt: Some(factory_manager_prompt(&factory.name, &factory.units)),
                 model: runs_on.model.model,
                 effort: runs_on.model.effort,
-                title: Some(title.clone()),
+                title: Some(launch_name(&factory.name, &title)),
                 allow_subagents: Some(false),
                 context_files: Vec::new(),
             },
@@ -284,7 +290,7 @@ impl FactoryBackend for DefaultFactoryBackend {
                 prompt: Some(factory_unit_prompt(&factory.name, unit, manager)),
                 model: runs_on.model.model,
                 effort: runs_on.model.effort,
-                title: Some(unit.title.clone()),
+                title: Some(launch_name(&factory.name, &unit.title)),
                 allow_subagents: Some(unit.work_in_sub_unit),
                 context_files: unit.attached_documents.clone(),
             },
@@ -1154,14 +1160,29 @@ mod tests {
         let mgr = backend.manager_launch(&bp);
         assert_eq!(mgr.agent_id, DEFAULT_FACTORY_AGENT_ID);
         assert_eq!(mgr.params.allow_subagents, Some(false));
-        assert_eq!(mgr.params.title.as_deref(), Some("Factory Manager"));
+        assert_eq!(mgr.params.title.as_deref(), Some("Acme: Factory Manager"));
+        assert_eq!(mgr.expected_title, "Factory Manager");
         assert!(mgr.params.context_files.is_empty());
 
         let unit_launch = backend.unit_launch(&bp, &u, None);
         assert_eq!(unit_launch.agent_id, DEFAULT_FACTORY_AGENT_ID);
         assert_eq!(unit_launch.params.allow_subagents, Some(false));
-        assert_eq!(unit_launch.params.title.as_deref(), Some("Docs Writer"));
+        assert_eq!(
+            unit_launch.params.title.as_deref(),
+            Some("Acme: Docs Writer")
+        );
+        assert_eq!(unit_launch.expected_title, "Docs Writer");
         assert_eq!(unit_launch.params.context_files, ["/docs/style.md"]);
+    }
+
+    #[test]
+    fn the_longest_launch_name_fits_a_title() {
+        use panoptes_dash_protocol::title::MAX_TITLE_CHARS;
+        let longest = launch_name(
+            &"f".repeat(MAX_TAB_GROUP_NAME_CHARS),
+            &"u".repeat(MAX_UNIT_TITLE_CHARS),
+        );
+        assert!(longest.chars().count() <= MAX_TITLE_CHARS);
     }
 
     #[test]

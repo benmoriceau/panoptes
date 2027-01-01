@@ -369,6 +369,7 @@ async fn launch_missing(
                     .collect(),
                 created_ms,
                 is_control_plane: unit.is_none(),
+                launch_name: spec.params.title.clone(),
                 expected_title: Some(spec.expected_title.clone()),
                 factory_unit: unit.map(|unit| unit.title.clone()),
             });
