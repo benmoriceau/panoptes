@@ -408,7 +408,12 @@ fn write_running_factory(rig: &SimRig, manager: &str, unit: &str) {
             "agent_id": "claude-code",
             "model": "opus",
             "effort": "high",
-            "units": [{ "title": "API", "role": "Builds", "work_in_sub_unit": false }],
+            "units": [{
+                "title": "API",
+                "role": "Builds",
+                "work_in_sub_unit": false,
+                "attached_documents": ["/docs/spec.md"]
+            }],
             "started": true,
             "unit_sessions": [
                 { "unit_title": "API", "agent_id": "claude-code", "session_id": unit }
@@ -425,6 +430,8 @@ fn write_running_factory(rig: &SimRig, manager: &str, unit: &str) {
 fn cli_restart_and_resume_keep_what_the_factory_set() {
     const MANAGER: &str = "facmgr00-0000-4000-8000-000000000002";
     const UNIT: &str = "facunit0-0000-4000-8000-000000000003";
+    const BLOCK: &str = "--disallowed-tools=Agent,Task";
+    const DOCS: &str = "--add-dir=/docs";
     const OUTSIDE: &str = "outside0-0000-4000-8000-000000000004";
     let mut rig = SimRig::new();
     for session_id in [MANAGER, UNIT, OUTSIDE] {
@@ -442,9 +449,14 @@ fn cli_restart_and_resume_keep_what_the_factory_set() {
         .into_iter()
         .collect();
     for (command, session_id, extra, expected) in [
-        ("resume", MANAGER, &[][..], &["--effort=high"][..]),
-        ("restart", UNIT, &[], &["--effort=high"]),
-        ("restart", UNIT, &["--model=sonnet"], &["--model=sonnet"]),
+        ("resume", MANAGER, &[][..], &["--effort=high", BLOCK][..]),
+        ("restart", UNIT, &[], &["--effort=high", BLOCK, DOCS]),
+        (
+            "restart",
+            UNIT,
+            &["--model=sonnet"],
+            &["--model=sonnet", BLOCK, DOCS],
+        ),
         ("resume", OUTSIDE, &[], &[]),
     ] {
         let run = rig

@@ -45,8 +45,8 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
-        let choice = factories.reopen_choice(&groups, &endpoint, &picked);
-        let result = svc.restart_session(&endpoint, &choice, None).await?;
+        let reopen = factories.reopen_options(&groups, &endpoint, &picked);
+        let result = svc.restart_session(&endpoint, &reopen, None).await?;
         return if args.json {
             write_stdout(|w| write_json(w, &result))
         } else {
@@ -79,8 +79,8 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
-        let choice = factories.reopen_choice(&groups, &endpoint, &picked);
-        match svc.restart_session(&endpoint, &choice, None).await {
+        let reopen = factories.reopen_options(&groups, &endpoint, &picked);
+        match svc.restart_session(&endpoint, &reopen, None).await {
             Ok(res) => entries.push(BulkRestartEntry {
                 agent_id: session.agent_id.clone(),
                 session_id: session.session_id.clone(),

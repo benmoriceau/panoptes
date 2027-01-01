@@ -62,8 +62,8 @@ pub use process::PluginCommand;
 pub use rpc::{CallError, RpcError, TransportError};
 
 use crate::adapter::{
-    AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, LaunchOptions, ModelChoice,
-    PollContext,
+    AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, LaunchOptions, PollContext,
+    ReopenOptions,
 };
 use crate::display_text::{clean_line_in_place, has_control_chars};
 use crate::error::{
@@ -427,7 +427,7 @@ impl AgentAdapter for StdioPluginAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         _options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         if !self.manifest.supports_resume_session {
@@ -437,8 +437,10 @@ impl AgentAdapter for StdioPluginAdapter {
             methods::RESUME_SESSION,
             &ResumeSessionParams {
                 session_id: session.session_id.clone(),
-                model: choice.model.clone(),
-                effort: choice.effort.clone(),
+                model: reopen.model.model.clone(),
+                effort: reopen.model.effort.clone(),
+                allow_subagents: reopen.allow_subagents,
+                context_files: reopen.context_files.clone(),
             },
         )?;
         let reply = match self
@@ -460,7 +462,7 @@ impl AgentAdapter for StdioPluginAdapter {
     async fn restart_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         _options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         if !self.manifest.supports_restart_session {
@@ -470,8 +472,10 @@ impl AgentAdapter for StdioPluginAdapter {
             methods::RESTART_SESSION,
             &RestartSessionParams {
                 session_id: session.session_id.clone(),
-                model: choice.model.clone(),
-                effort: choice.effort.clone(),
+                model: reopen.model.model.clone(),
+                effort: reopen.model.effort.clone(),
+                allow_subagents: reopen.allow_subagents,
+                context_files: reopen.context_files.clone(),
             },
         )?;
         let reply = match self

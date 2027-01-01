@@ -13,7 +13,8 @@
 
 use super::clustering::SessionMap;
 use super::display;
-use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice};
+use super::start::clean_context_files;
+use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions, ReopenOptions};
 use crate::error::{ResumeSessionError, error_chain};
 use panoptes_dash_protocol::{ResumeSessionResult, SessionEndpoint};
 use std::sync::Arc;
@@ -23,20 +24,24 @@ pub(super) async fn resume(
     registry: &AdapterRegistry,
     targets: &SessionMap,
     endpoint: &SessionEndpoint,
-    choice: &ModelChoice,
+    reopen: &ReopenOptions,
     options: &LaunchOptions,
 ) -> Result<ResumeSessionResult, ResumeSessionError> {
-    let choice = choice.validated(
-        ResumeSessionError::InvalidModel,
-        ResumeSessionError::InvalidEffort,
-    )?;
+    let reopen = ReopenOptions {
+        model: reopen.model.validated(
+            ResumeSessionError::InvalidModel,
+            ResumeSessionError::InvalidEffort,
+        )?,
+        allow_subagents: reopen.allow_subagents,
+        context_files: clean_context_files(&reopen.context_files)?,
+    };
     let adapter = resume_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(ResumeSessionError::NotFound)?;
     if target.status.is_open() {
         return Err(ResumeSessionError::StillOpen);
     }
     let mut result = adapter
-        .resume_session(target, &choice, options)
+        .resume_session(target, &reopen, options)
         .await
         .map_err(into_resume_error)?;
     display::clean_note(&mut result.launch);
@@ -73,7 +78,7 @@ fn resume_capable_adapter(
 
 #[cfg(test)]
 mod tests {
-    use crate::adapter::{AdapterRegistry, ModelChoice, PollContext};
+    use crate::adapter::{AdapterRegistry, ModelChoice, PollContext, ReopenOptions};
     use crate::engine::DashboardEngine;
     use crate::error::ResumeSessionError;
     use crate::test_support::{FakeAdapter, ResumeFailure, endpoint, lock, session};
@@ -114,17 +119,34 @@ mod tests {
         let target = endpoint("ag", "s1");
 
         let refused = service
-            .resume_session(&target, &ModelChoice::new(None, Some("-x")), None)
+            .resume_session(&target, &ModelChoice::new(None, Some("-x")).into(), None)
             .await;
         assert!(matches!(refused, Err(ResumeSessionError::InvalidEffort(_))));
         assert!(adapter.resumed().is_empty());
 
-        let choice = ModelChoice::new(Some("opus"), Some("high"));
+        let refused = service
+            .resume_session(
+                &target,
+                &ReopenOptions {
+                    context_files: vec!["/docs/a\nb".into()],
+                    ..ReopenOptions::default()
+                },
+                None,
+            )
+            .await;
+        assert!(refused.is_err());
+        assert!(adapter.resumed().is_empty());
+
+        let reopen = ReopenOptions {
+            model: ModelChoice::new(Some("opus"), Some("high")),
+            allow_subagents: Some(false),
+            context_files: vec!["/docs/a.md".into()],
+        };
         service
-            .resume_session(&target, &choice, None)
+            .resume_session(&target, &reopen, None)
             .await
             .unwrap();
-        assert_eq!(*lock(&adapter.resumed_choices), [choice]);
+        assert_eq!(*lock(&adapter.resumed_with), [reopen]);
     }
 
     async fn resume_err(
@@ -136,7 +158,7 @@ mod tests {
             .conversation_service()
             .resume_session(
                 &endpoint(agent_id, session_id),
-                &ModelChoice::default(),
+                &ReopenOptions::default(),
                 None,
             )
             .await
@@ -150,7 +172,7 @@ mod tests {
 
         let res = engine
             .conversation_service()
-            .resume_session(&endpoint("ag", "s1"), &ModelChoice::default(), None)
+            .resume_session(&endpoint("ag", "s1"), &ReopenOptions::default(), None)
             .await
             .unwrap();
 
@@ -168,7 +190,7 @@ mod tests {
 
         engine
             .conversation_service()
-            .resume_session(&endpoint("ag", "s1"), &ModelChoice::default(), None)
+            .resume_session(&endpoint("ag", "s1"), &ReopenOptions::default(), None)
             .await
             .unwrap();
         let resumed = adapter.resumed();
@@ -258,7 +280,7 @@ mod tests {
 
         engine
             .conversation_service()
-            .resume_session(&endpoint("ag", "s1"), &ModelChoice::default(), None)
+            .resume_session(&endpoint("ag", "s1"), &ReopenOptions::default(), None)
             .await
             .unwrap();
         assert_eq!(adapter.resumed()[0].cwd, None);
@@ -316,14 +338,14 @@ mod tests {
         let svc = engine.conversation_service();
         svc.resume_session(
             &endpoint("ag", "s1"),
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             Some(&endpoint("ag", "cp")),
         )
         .await
         .unwrap();
         svc.resume_session(
             &endpoint("ag", "s1"),
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             Some(&endpoint("ag", "pushed-cp")),
         )
         .await

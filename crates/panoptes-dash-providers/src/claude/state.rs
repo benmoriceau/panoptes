@@ -11,14 +11,16 @@ use super::discovery::{
 use super::model_catalog::ModelCatalog;
 use super::peers::{PeerSession, compute_links};
 use super::process_start::process_start_ms;
-use super::resume::{model_args, resume_args, verify_restart_target, verify_resume_target};
+use super::resume::{
+    NO_SUBAGENTS, model_args, resume_args, verify_restart_target, verify_resume_target,
+};
 use super::send::verify_send_target;
 use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
 use super::stop::process_to_stop;
 use super::transcript::TranscriptMetadata;
 use crate::transcript_cache::{ConversationCache, TranscriptCache, is_gone};
 use panoptes_dash_core::adapter::{
-    AdapterError, AdapterResult, LaunchOptions, ModelChoice, PollContext,
+    AdapterError, AdapterResult, LaunchOptions, ModelChoice, PollContext, ReopenOptions,
 };
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
@@ -340,7 +342,7 @@ impl ClaudeState {
             args.push(format!("--name={title}"));
         }
         if params.allow_subagents == Some(false) {
-            args.push("--disallowed-tools=Agent,Task".to_string());
+            args.push(NO_SUBAGENTS.to_string());
         }
         args.extend(add_dir_args(&params.context_files, &cwd)?);
         if let Some(prompt) = params
@@ -374,12 +376,12 @@ impl ClaudeState {
     pub fn resume_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))?;
-        let cmd = reopen_command(session, &dir, choice, options)?;
+        let cmd = reopen_command(session, &dir, reopen, options)?;
         let launch = (self.env.launch)(&cmd).map_err(ResumeSessionError::from)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -398,13 +400,13 @@ impl ClaudeState {
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         if session.status.is_open()
             && let Some(pid) = self.process_to_stop(session)?
         {
-            self.check_restart(session, pid, choice, options)
+            self.check_restart(session, pid, reopen, options)
                 .map_err(into_restart_refusal)?;
             if let Some(pid) = self.process_to_stop(session)? {
                 (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
@@ -413,7 +415,7 @@ impl ClaudeState {
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))
                 .map_err(into_restart_refusal)?;
-        let cmd = reopen_command(session, &dir, choice, options).map_err(into_restart_refusal)?;
+        let cmd = reopen_command(session, &dir, reopen, options).map_err(into_restart_refusal)?;
         let launch = (self.env.launch)(&cmd).map_err(RestartSessionError::from)?;
         Ok(RestartSessionResult {
             ok: true,
@@ -440,13 +442,13 @@ impl ClaudeState {
         &self,
         session: &SessionSnapshot,
         pid: u32,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<()> {
         let dir = verify_restart_target(&self.sessions_dir(), session, pid, |id| {
             self.find_transcript(id)
         })?;
-        let cmd = reopen_command(session, &dir, choice, options)?;
+        let cmd = reopen_command(session, &dir, reopen, options)?;
         (self.env.check_launch)(&cmd).map_err(ResumeSessionError::from)?;
         Ok(())
     }
@@ -488,12 +490,12 @@ impl ClaudeState {
 fn reopen_command(
     session: &SessionSnapshot,
     dir: &str,
-    choice: &ModelChoice,
+    reopen: &ReopenOptions,
     options: &LaunchOptions,
 ) -> Result<LaunchCommand, ResumeSessionError> {
     Ok(LaunchCommand {
         program: "claude".to_string(),
-        args: resume_args(&session.session_id, choice),
+        args: resume_args(&session.session_id, dir, reopen)?,
         cwd: resolve_launch_cwd(Some(dir), dirs::home_dir().as_deref(), None)?,
         anchor_pid: options.anchor_pid,
     })

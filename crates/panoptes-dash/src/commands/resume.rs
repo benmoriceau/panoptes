@@ -31,11 +31,11 @@ pub async fn run(mut runtime: Runtime, args: &ResumeArgs) -> Result<()> {
     };
     let picked = ModelChoice::new(args.model.as_deref(), args.effort.as_deref());
     let (factories, groups) = load_factories();
-    let choice = factories.reopen_choice(&groups, &endpoint, &picked);
+    let reopen = factories.reopen_options(&groups, &endpoint, &picked);
     let result = runtime
         .engine
         .conversation_service()
-        .resume_session(&endpoint, &choice, None)
+        .resume_session(&endpoint, &reopen, None)
         .await?;
 
     if args.json {

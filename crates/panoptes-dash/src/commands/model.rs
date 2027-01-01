@@ -2,8 +2,9 @@
 
 use crate::bootstrap::Runtime;
 use crate::cli::ModelArgs;
-use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
-use crate::tab_groups::TabGroupStore;
+use crate::commands::{
+    load_factories, poll_sessions, print_warnings, resolve_session, write_json, write_stdout,
+};
 use anyhow::{Result, bail};
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::error::SetModelError;
@@ -53,6 +54,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing --set <MODEL>"))?;
     let choice = ModelChoice::new(Some(model), args.effort.as_deref());
     let state = poll_sessions(&mut runtime.engine).await;
+    let (factories, groups) = load_factories();
 
     if !args.all {
         let query = args.session_id.as_deref().unwrap_or_default();
@@ -62,7 +64,8 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
             session_id: session.session_id.clone(),
         };
         let result = if args.restart {
-            let res = svc.restart_session(&endpoint, &choice, None).await?;
+            let reopen = factories.reopen_options(&groups, &endpoint, &choice);
+            let res = svc.restart_session(&endpoint, &reopen, None).await?;
             SetModelResult {
                 ok: res.ok,
                 detail: res.launch,
@@ -79,10 +82,6 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
         };
     }
 
-    let (groups, warning) = TabGroupStore::load_default();
-    if let Some(warning) = warning {
-        print_warnings(&[warning.to_string()]);
-    }
     let targets: Vec<&SessionSnapshot> = state
         .sessions
         .iter()
@@ -113,7 +112,8 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
             session_id: session.session_id.clone(),
         };
         let outcome = if args.restart {
-            svc.restart_session(&endpoint, &choice, None)
+            let reopen = factories.reopen_options(&groups, &endpoint, &choice);
+            svc.restart_session(&endpoint, &reopen, None)
                 .await
                 .map(|r| (r.ok, r.launch))
                 .map_err(|e| e.to_string())

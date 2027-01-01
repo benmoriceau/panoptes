@@ -2,6 +2,7 @@
 
 use crate::adapter::{
     AdapterError, AdapterResult, AgentAdapter, LaunchOptions, ModelChoice, PollContext,
+    ReopenOptions,
 };
 use crate::error::{ResumeSessionError, SendError, StartSessionError};
 use crate::terminal::SanitizedMessage;
@@ -274,9 +275,9 @@ pub(crate) struct FakeAdapter {
     pub(crate) started_options: Mutex<Vec<LaunchOptions>>,
     pub(crate) resume_failure: Mutex<Option<ResumeFailure>>,
     pub(crate) resumed: Mutex<Vec<SessionSnapshot>>,
-    pub(crate) resumed_choices: Mutex<Vec<ModelChoice>>,
+    pub(crate) resumed_with: Mutex<Vec<ReopenOptions>>,
     pub(crate) resumed_options: Mutex<Vec<LaunchOptions>>,
-    pub(crate) restarted: Mutex<Vec<(SessionSnapshot, ModelChoice)>>,
+    pub(crate) restarted: Mutex<Vec<(SessionSnapshot, ReopenOptions)>>,
     pub(crate) restarted_options: Mutex<Vec<LaunchOptions>>,
     pub(crate) models: Mutex<Vec<panoptes_dash_protocol::ModelOption>>,
     pub(crate) set_models: Mutex<Vec<(SessionSnapshot, ModelChoice)>>,
@@ -322,7 +323,7 @@ impl FakeAdapter {
             started_options: Mutex::new(Vec::new()),
             resume_failure: Mutex::new(None),
             resumed: Mutex::new(Vec::new()),
-            resumed_choices: Mutex::new(Vec::new()),
+            resumed_with: Mutex::new(Vec::new()),
             resumed_options: Mutex::new(Vec::new()),
             restarted: Mutex::new(Vec::new()),
             restarted_options: Mutex::new(Vec::new()),
@@ -434,7 +435,7 @@ impl FakeAdapter {
         lock(&self.resumed_options).clone()
     }
 
-    pub(crate) fn restarted(&self) -> Vec<(SessionSnapshot, ModelChoice)> {
+    pub(crate) fn restarted(&self) -> Vec<(SessionSnapshot, ReopenOptions)> {
         lock(&self.restarted).clone()
     }
 
@@ -589,11 +590,11 @@ impl AgentAdapter for FakeAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         lock(&self.resumed).push(session.clone());
-        lock(&self.resumed_choices).push(choice.clone());
+        lock(&self.resumed_with).push(reopen.clone());
         lock(&self.resumed_options).push(*options);
         match lock(&self.resume_failure).clone() {
             Some(ResumeFailure::Typed(err)) => Err(err.into()),
@@ -612,10 +613,10 @@ impl AgentAdapter for FakeAdapter {
     async fn restart_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<panoptes_dash_protocol::RestartSessionResult> {
-        lock(&self.restarted).push((session.clone(), choice.clone()));
+        lock(&self.restarted).push((session.clone(), reopen.clone()));
         lock(&self.restarted_options).push(*options);
         Ok(panoptes_dash_protocol::RestartSessionResult {
             ok: true,

@@ -89,7 +89,7 @@ pub(super) fn clean_note(note: &mut Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::adapter::{AdapterRegistry, ModelChoice, PollContext};
+    use crate::adapter::{AdapterRegistry, PollContext, ReopenOptions};
     use crate::engine::DashboardEngine;
     use crate::error::{ResumeSessionError, SendError, StartSessionError};
     use crate::peer_links::PeerLinkStore;
@@ -192,11 +192,11 @@ mod tests {
             .unwrap()
             .launch;
         let resumed = service
-            .resume_session(&closed, &ModelChoice::default(), None)
+            .resume_session(&closed, &ReopenOptions::default(), None)
             .await
             .unwrap();
         let restarted = service
-            .restart_session(&open, &ModelChoice::default(), None)
+            .restart_session(&open, &ReopenOptions::default(), None)
             .await
             .unwrap();
         let model = service.set_model(&open, "opus", None).await.unwrap().detail;
@@ -243,7 +243,7 @@ mod tests {
         ] {
             *lock(&adapter.resume_failure) = Some(failure);
             let err = service
-                .resume_session(&endpoint("ag", "c1"), &ModelChoice::default(), None)
+                .resume_session(&endpoint("ag", "c1"), &ReopenOptions::default(), None)
                 .await;
             assert_eq!(err, Err(ResumeSessionError::Launch(CLEAN.into())));
         }

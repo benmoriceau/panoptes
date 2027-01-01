@@ -12,7 +12,7 @@ use super::test_support::{
 use super::transcript::{TranscriptMetadata, TranscriptStep};
 use super::*;
 use panoptes_dash_core::adapter::{
-    AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice, PollContext,
+    AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice, PollContext, ReopenOptions,
 };
 use panoptes_dash_core::engine::DashboardEngine;
 use panoptes_dash_core::error::{
@@ -1569,7 +1569,7 @@ async fn closed_cli_conversation_is_resumed_with_agy_in_its_workspace() {
     };
     let res = engine
         .conversation_service()
-        .resume_session(&endpoint, &ModelChoice::default(), None)
+        .resume_session(&endpoint, &ReopenOptions::default(), None)
         .await
         .unwrap();
 
@@ -1615,7 +1615,7 @@ async fn a_conversation_is_reopened_on_the_model_it_last_ran_on(
     let workspace = home.app_dir("workspace");
     let runner = closed_cli_conversation(&home, "keep", &workspace)
         .on_program("agy", CommandOutput::ok(listed));
-    let choice = ModelChoice::new(model, effort);
+    let reopen = ModelChoice::new(model, effort).into();
     let options = LaunchOptions::default();
     let on_last_model = |session: &SessionSnapshot| SessionSnapshot {
         usage: Some(panoptes_dash_protocol::SessionUsage {
@@ -1629,13 +1629,13 @@ async fn a_conversation_is_reopened_on_the_model_it_last_ran_on(
         let lock = live.lock;
         live.terminator.on_stop(move || drop(lock));
         let session = on_last_model(&live.session);
-        let restarted = live.adapter.restart_session(&session, &choice, &options);
+        let restarted = live.adapter.restart_session(&session, &reopen, &options);
         restarted.await.unwrap();
         live.launcher.take()
     } else {
         let (adapter, launcher) = home.launching_adapter_with(runner);
         let session = on_last_model(find(&adapter.poll_sessions(&RECENT).await.unwrap(), "keep"));
-        let resumed = adapter.resume_session(&session, &choice, &options);
+        let resumed = adapter.resume_session(&session, &reopen, &options);
         resumed.await.unwrap();
         launcher.take()
     };
@@ -1659,7 +1659,7 @@ async fn conversation_reopened_since_the_last_poll_is_not_resumed_twice() {
     let err = adapter
         .resume_session(
             &session,
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1684,7 +1684,7 @@ async fn conversation_whose_workspace_was_deleted_is_not_resumed_elsewhere() {
     let err = adapter
         .resume_session(
             &session,
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1722,7 +1722,7 @@ async fn closed_ide_conversation_is_not_resumed_with_agy() {
     let err = adapter
         .resume_session(
             &session,
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1782,7 +1782,11 @@ async fn restart_refusal(
     session: &SessionSnapshot,
 ) -> RestartSessionError {
     match adapter
-        .restart_session(session, &ModelChoice::default(), &LaunchOptions::default())
+        .restart_session(
+            session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
     {
         Err(AdapterError::RestartSession(err)) => err,
@@ -1805,7 +1809,7 @@ async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() 
         .adapter
         .restart_session(
             &live.session,
-            &ModelChoice::new(Some("gemini-4-neon"), Some("high")),
+            &ModelChoice::new(Some("gemini-4-neon"), Some("high")).into(),
             &LaunchOptions {
                 anchor_pid: Some(8765),
             },
@@ -1912,7 +1916,7 @@ async fn restart_stops_nothing_when_the_conversation_exits_during_the_checks() {
     live.adapter
         .restart_session(
             &live.session,
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             &LaunchOptions::default(),
         )
         .await
@@ -1934,7 +1938,7 @@ async fn restart_of_a_conversation_that_exited_since_the_last_poll_stops_nothing
     live.adapter
         .restart_session(
             &live.session,
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             &LaunchOptions::default(),
         )
         .await
@@ -2221,7 +2225,7 @@ async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resum
     let resume_err = adapter
         .resume_session(
             child,
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -2314,7 +2318,7 @@ async fn a_restart_refused_for_its_effort_leaves_agy_running() {
         .adapter
         .restart_session(
             &live.session,
-            &ModelChoice::new(Some("gemini-4-neon-high"), Some("low")),
+            &ModelChoice::new(Some("gemini-4-neon-high"), Some("low")).into(),
             &LaunchOptions::default(),
         )
         .await;

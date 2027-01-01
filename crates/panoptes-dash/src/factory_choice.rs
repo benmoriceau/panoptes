@@ -6,7 +6,7 @@ use crate::factories::{
 };
 use crate::factory_prompts::FACTORY_MANAGER_TITLE;
 use crate::tab_groups::TabGroupStore;
-use panoptes_dash_core::adapter::ModelChoice;
+use panoptes_dash_core::adapter::{ModelChoice, ReopenOptions};
 use panoptes_dash_protocol::{ProviderManifest, SessionEndpoint};
 
 /// An agent, with the model and effort to run it on.
@@ -180,25 +180,26 @@ impl FactoryStore {
         Some(DefaultFactoryBackend.unit_launch(&blueprint, unit, None))
     }
 
-    /// What to restart or resume `session` with: `picked`, or if nothing was picked the effort
-    /// its factory sets. The model is left out because agents restore it themselves, including
-    /// one changed since the launch.
-    pub fn reopen_choice(
+    /// What to restart or resume `session` with: the restrictions and documents its factory
+    /// sets, and `picked`, or if nothing was picked the effort its factory sets. The factory's
+    /// model is left out because agents restore theirs, including one changed since the launch.
+    pub fn reopen_options(
         &self,
         tab_groups: &TabGroupStore,
         session: &SessionEndpoint,
         picked: &ModelChoice,
-    ) -> ModelChoice {
-        if *picked != ModelChoice::default() {
-            return picked.clone();
+    ) -> ReopenOptions {
+        let Some(launch) = self.launch_of(tab_groups, session) else {
+            return picked.clone().into();
+        };
+        let mut model = picked.clone();
+        if model == ModelChoice::default() && launch.agent_id == session.agent_id {
+            model.effort = launch.params.effort;
         }
-        let effort = self
-            .launch_of(tab_groups, session)
-            .filter(|launch| launch.agent_id == session.agent_id)
-            .and_then(|launch| launch.params.effort);
-        ModelChoice {
-            model: None,
-            effort,
+        ReopenOptions {
+            model,
+            allow_subagents: launch.params.allow_subagents,
+            context_files: launch.params.context_files,
         }
     }
 }
@@ -387,6 +388,8 @@ mod tests {
             title: "C".into(),
             ..unit(None, None, None)
         });
+        bp.units[0].attached_documents = vec!["/docs/a.md".into()];
+        bp.units[2].work_in_sub_unit = true;
         let mut store = FactoryStore::new_in_memory();
         store.upsert_instance(FactoryInstance::started(&bp, "Acme"));
         let mut groups = TabGroupStore::new_in_memory();
@@ -422,13 +425,32 @@ mod tests {
     ) {
         let (store, groups) = running_factory();
         let target = session(agent, id);
-        let reopen = |picked| store.reopen_choice(&groups, &target, &picked);
+        let reopen = |picked| store.reopen_options(&groups, &target, &picked).model;
         assert_eq!(
             reopen(ModelChoice::default()),
             ModelChoice::new(None, effort)
         );
         let picked = ModelChoice::new(Some("other"), None);
         assert_eq!(reopen(picked.clone()), picked);
+    }
+
+    #[rstest]
+    #[case::manager("alpha", "mgr", Some(false), &[])]
+    #[case::restricted_unit("alpha", "a", Some(false), &["/docs/a.md"])]
+    #[case::unit_moved_to_another_agent("beta", "old", Some(true), &[])]
+    #[case::outside("alpha", "loose", None, &[])]
+    fn a_reopened_session_keeps_its_restrictions_and_documents(
+        #[case] agent: &str,
+        #[case] id: &str,
+        #[case] allow_subagents: Option<bool>,
+        #[case] context_files: &[&str],
+        #[values(None, Some("other"))] picked: Option<&str>,
+    ) {
+        let (store, groups) = running_factory();
+        let picked = ModelChoice::new(picked, None);
+        let options = store.reopen_options(&groups, &session(agent, id), &picked);
+        assert_eq!(options.allow_subagents, allow_subagents);
+        assert_eq!(options.context_files, context_files);
     }
 
     #[test]

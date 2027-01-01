@@ -1742,7 +1742,7 @@ fn restart_modal_supports_single_and_bulk_scope_with_optional_model() {
     assert_eq!(effects.len(), 4);
     assert!(effects.iter().all(|e| matches!(
         e,
-        Effect::RestartSession { choice, .. } if choice.model.as_deref() == Some("opus")
+        Effect::RestartSession { reopen, .. } if reopen.model.model.as_deref() == Some("opus")
     )));
 }
 
@@ -1784,7 +1784,7 @@ fn select_model_modal_switches_live_or_restarts_for_single_or_all() {
     assert_eq!(effects.len(), 4);
     assert!(effects.iter().all(|e| matches!(
         e,
-        Effect::RestartSession { choice, .. } if choice.model.as_deref() == Some("opus")
+        Effect::RestartSession { reopen, .. } if reopen.model.model.as_deref() == Some("opus")
     )));
 }
 
@@ -1815,8 +1815,8 @@ fn restart_dialog_passes_the_effort_and_drops_it_for_a_model_without_that_level(
     let effects = press(&mut app, key(KeyCode::Enter));
     assert!(matches!(
         &effects[..],
-        [Effect::RestartSession { choice, .. }]
-            if *choice == ModelChoice::new(Some("sonnet"), Some("low"))
+        [Effect::RestartSession { reopen, .. }]
+            if reopen.model == ModelChoice::new(Some("sonnet"), Some("low"))
     ));
 
     press(&mut app, key(KeyCode::Char('R')));
@@ -1829,7 +1829,7 @@ fn restart_dialog_passes_the_effort_and_drops_it_for_a_model_without_that_level(
     let effects = press(&mut app, key(KeyCode::Enter));
     assert!(matches!(
         &effects[..],
-        [Effect::RestartSession { choice, .. }] if *choice == ModelChoice::new(Some("haiku"), None)
+        [Effect::RestartSession { reopen, .. }] if reopen.model == ModelChoice::new(Some("haiku"), None)
     ));
 }
 
@@ -2291,7 +2291,7 @@ fn restarting_and_resuming_a_unit_keep_the_effort_of_its_factory() {
 
     let effects = act(&mut app, Action::SwitchTo(endpoint(CLOSED_ID)));
     assert!(
-        matches!(&effects[..], [Effect::ResumeSession { choice, .. }] if *choice == kept),
+        matches!(&effects[..], [Effect::ResumeSession { reopen, .. }] if reopen.model == kept),
         "{effects:?}"
     );
 
@@ -2299,7 +2299,7 @@ fn restarting_and_resuming_a_unit_keep_the_effort_of_its_factory() {
     act(&mut app, Action::OpenRestartSession);
     let effects = act(&mut app, Action::SubmitRestartSession);
     assert!(
-        matches!(&effects[..], [Effect::RestartSession { choice, .. }] if *choice == kept),
+        matches!(&effects[..], [Effect::RestartSession { reopen, .. }] if reopen.model == kept),
         "{effects:?}"
     );
 }

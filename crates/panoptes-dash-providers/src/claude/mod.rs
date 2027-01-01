@@ -40,7 +40,7 @@ mod tests;
 
 use async_trait::async_trait;
 use panoptes_dash_core::adapter::{
-    AdapterResult, AgentAdapter, LaunchOptions, ModelChoice, PollContext,
+    AdapterResult, AgentAdapter, LaunchOptions, PollContext, ReopenOptions,
 };
 use panoptes_dash_core::error::{SendError, SetModelError, StartSessionError};
 use panoptes_dash_core::provider_support::run_blocking;
@@ -181,15 +181,15 @@ impl AgentAdapter for ClaudeAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
-        let choice = choice.clone();
+        let reopen = reopen.clone();
         let options = *options;
         run_blocking(AGENT_DISPLAY_NAME, "resume", move || {
-            state.resume_session(&session, &choice, &options)
+            state.resume_session(&session, &reopen, &options)
         })
         .await
     }
@@ -197,15 +197,15 @@ impl AgentAdapter for ClaudeAdapter {
     async fn restart_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
-        let choice = choice.clone();
+        let reopen = reopen.clone();
         let options = *options;
         run_blocking(AGENT_DISPLAY_NAME, "restart", move || {
-            state.restart_session(&session, &choice, &options)
+            state.restart_session(&session, &reopen, &options)
         })
         .await
     }

@@ -3,7 +3,7 @@
 
 use super::send::{self, SendTargets};
 use super::{display, model, restart, resume, start, title};
-use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions, ModelChoice};
+use crate::adapter::{AdapterError, AdapterRegistry, LaunchOptions, ReopenOptions};
 use crate::clock::now_ms;
 use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
@@ -251,16 +251,16 @@ impl ConversationService {
     pub async fn resume_session(
         &self,
         endpoint: &SessionEndpoint,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         co_locate_with: Option<&SessionEndpoint>,
     ) -> Result<ResumeSessionResult, ResumeSessionError> {
         let targets = Arc::clone(&self.targets.borrow());
         let options = resolve_launch_options(&targets, co_locate_with, Some(endpoint));
-        resume::resume(&self.registry, &targets, endpoint, choice, &options).await
+        resume::resume(&self.registry, &targets, endpoint, reopen, &options).await
     }
 
     /// Restarts the session `endpoint` (stopping any live process and reopening it), optionally
-    /// selecting the model and effort of `choice`.
+    /// with the model, effort and restrictions of `reopen`.
     ///
     /// The provider must declare `supports_restart_session`, and the session must be one that
     /// provider's own poll reported. When `co_locate_with` names a different open
@@ -269,12 +269,12 @@ impl ConversationService {
     pub async fn restart_session(
         &self,
         endpoint: &SessionEndpoint,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         co_locate_with: Option<&SessionEndpoint>,
     ) -> Result<RestartSessionResult, RestartSessionError> {
         let targets = Arc::clone(&self.targets.borrow());
         let options = resolve_launch_options(&targets, co_locate_with, Some(endpoint));
-        restart::restart(&self.registry, &targets, endpoint, choice, &options).await
+        restart::restart(&self.registry, &targets, endpoint, reopen, &options).await
     }
 
     /// Lists available models advertised by the registered provider for `agent_id`.

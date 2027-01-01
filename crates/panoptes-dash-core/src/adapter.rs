@@ -78,6 +78,26 @@ impl ModelChoice {
     }
 }
 
+/// What a session is resumed or restarted with, beyond what its agent restores itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReopenOptions {
+    /// Model and effort to switch to.
+    pub model: ModelChoice,
+    /// `Some(false)` blocks sub-agents again.
+    pub allow_subagents: Option<bool>,
+    /// Files the session may read outside its working directory.
+    pub context_files: Vec<String>,
+}
+
+impl From<ModelChoice> for ReopenOptions {
+    fn from(model: ModelChoice) -> Self {
+        Self {
+            model,
+            ..Self::default()
+        }
+    }
+}
+
 /// Core abstraction implemented by every built-in coding agent adapter
 /// (e.g. built-in coding-agent providers) and by
 /// [`StdioPluginAdapter`](crate::plugin_host::StdioPluginAdapter).
@@ -170,7 +190,7 @@ pub trait AgentAdapter: Send + Sync {
     async fn resume_session(
         &self,
         _session: &SessionSnapshot,
-        _choice: &ModelChoice,
+        _reopen: &ReopenOptions,
         _options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         Err(ResumeSessionError::Unsupported {
@@ -180,7 +200,7 @@ pub trait AgentAdapter: Send + Sync {
     }
 
     /// Restarts a session: terminates any live process after re-verifying it on disk, waits for
-    /// exit, and reopens it with the agent's resume command (optionally with the model and effort of `choice`).
+    /// exit, and reopens it with the agent's resume command (with `reopen`).
     ///
     /// Implementations check everything that can refuse the restart *before* terminating the
     /// process, so that a refused session is left running, and re-check that the session is
@@ -192,7 +212,7 @@ pub trait AgentAdapter: Send + Sync {
     async fn restart_session(
         &self,
         _session: &SessionSnapshot,
-        _choice: &ModelChoice,
+        _reopen: &ReopenOptions,
         _options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         Err(RestartSessionError::Unsupported {
@@ -405,7 +425,11 @@ mod tests {
             .status(panoptes_dash_protocol::SessionStatus::Close)
             .build();
         let err = minimal()
-            .resume_session(&closed, &ModelChoice::default(), &LaunchOptions::default())
+            .resume_session(
+                &closed,
+                &ReopenOptions::default(),
+                &LaunchOptions::default(),
+            )
             .await
             .unwrap_err();
         assert!(matches!(
@@ -418,7 +442,7 @@ mod tests {
     async fn default_restart_and_model_methods_are_unsupported_or_empty() {
         let sess = crate::test_support::session("mini", "sess-99").build();
         let err = minimal()
-            .restart_session(&sess, &ModelChoice::default(), &LaunchOptions::default())
+            .restart_session(&sess, &ReopenOptions::default(), &LaunchOptions::default())
             .await
             .unwrap_err();
         assert!(matches!(

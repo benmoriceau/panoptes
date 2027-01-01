@@ -876,6 +876,8 @@ mod tests {
             session_id: "abc".into(),
             model: None,
             effort: None,
+            allow_subagents: None,
+            context_files: Vec::new(),
         };
         let err = DefaultHandler.resume_session(params).unwrap_err();
         assert_eq!(err.code(), error_codes::METHOD_NOT_FOUND);
@@ -888,6 +890,8 @@ mod tests {
                 session_id: "abc".into(),
                 model: None,
                 effort: None,
+                allow_subagents: None,
+                context_files: Vec::new(),
             })
             .unwrap_err();
         assert_eq!(restart_err.code(), error_codes::METHOD_NOT_FOUND);

@@ -17,7 +17,7 @@ use super::snapshot::{CandidateInputs, RankedSnapshot, build_snapshot, deduplica
 use super::start_prompt::start_prompt;
 use super::summary_db::{DbStamp, DbSummaryRow, parse_timestamp_ms, read_summary_db};
 use panoptes_dash_core::adapter::{
-    AdapterError, AdapterResult, LaunchOptions, ModelChoice, PollContext,
+    AdapterError, AdapterResult, LaunchOptions, ModelChoice, PollContext, ReopenOptions,
 };
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
@@ -544,14 +544,14 @@ impl AntigravityState {
     pub fn resume_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> Result<ResumeSessionResult, ResumeSessionError> {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             ResumeSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         verify_resume_target(&app_dirs, session)?;
-        let cmd = reopen_command(session, &self.reopen_choice(session, choice), options)?;
+        let cmd = reopen_command(session, &self.with_last_model(session, reopen), options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -571,20 +571,20 @@ impl AntigravityState {
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> Result<RestartSessionResult, RestartSessionError> {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             RestartSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         let runner = &*self.env.runner;
-        let choice = &self.reopen_choice(session, choice);
+        let reopen = &self.with_last_model(session, reopen);
         if session.status.is_open()
             && let Some(verified) = unless_exited(verify_send_target(&app_dirs, runner, session))?
             && let Some(pid) = verified.pid
         {
             verify_restart_target(&app_dirs, runner, session, pid)?;
-            (self.env.check_launch)(&reopen_command(session, choice, options)?)?;
+            (self.env.check_launch)(&reopen_command(session, reopen, options)?)?;
             if let Some((pid, _)) = unless_exited(verify_owner(&app_dirs, runner, session))? {
                 (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
             }
@@ -595,7 +595,7 @@ impl AntigravityState {
             ..session.clone()
         };
         verify_resume_target(&app_dirs, &closed)?;
-        let cmd = reopen_command(session, choice, options)?;
+        let cmd = reopen_command(session, reopen, options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(RestartSessionResult {
             ok: true,
@@ -603,17 +603,16 @@ impl AntigravityState {
         })
     }
 
-    /// `choice`, or the model `session` last ran on if none is chosen: `agy` does not restore it.
+    /// `reopen`, on the model `session` last ran on if none is chosen: `agy` does not restore it.
     /// A model that `agy` no longer lists is left out.
-    fn reopen_choice(&self, session: &SessionSnapshot, choice: &ModelChoice) -> ModelChoice {
-        if choice.model.is_some() {
-            return choice.clone();
+    fn with_last_model(&self, session: &SessionSnapshot, reopen: &ReopenOptions) -> ReopenOptions {
+        let mut reopen = reopen.clone();
+        if reopen.model.model.is_none() {
+            let last = session.usage.as_ref().and_then(|u| u.model.as_deref());
+            let listed = last.filter(|slug| is_listed(&self.list_models(), slug));
+            reopen.model = ModelChoice::new(listed, None);
         }
-        let last = session.usage.as_ref().and_then(|u| u.model.as_deref());
-        ModelChoice::new(
-            last.filter(|slug| is_listed(&self.list_models(), slug)),
-            None,
-        )
+        reopen
     }
 
     /// Lists available models by running `agy models` through [`CommandRunner`].
@@ -672,15 +671,16 @@ fn unless_exited<T>(verified: Result<T, SendError>) -> Result<Option<T>, Restart
 /// exist (the home directory when it has none). Refuses an effort `agy` would reject.
 fn reopen_command(
     session: &SessionSnapshot,
-    choice: &ModelChoice,
+    reopen: &ReopenOptions,
     options: &LaunchOptions,
 ) -> Result<LaunchCommand, ResumeSessionError> {
-    check_effort(choice).map_err(ResumeSessionError::InvalidEffort)?;
+    check_effort(&reopen.model).map_err(ResumeSessionError::InvalidEffort)?;
     let home = dirs::home_dir();
+    let cwd = resolve_launch_cwd(session.cwd.as_deref(), home.as_deref(), home.as_deref())?;
     Ok(LaunchCommand {
         program: "agy".to_string(),
-        args: resume_args(&session.session_id, choice),
-        cwd: resolve_launch_cwd(session.cwd.as_deref(), home.as_deref(), home.as_deref())?,
+        args: resume_args(&session.session_id, &cwd, reopen)?,
+        cwd,
         anchor_pid: options.anchor_pid,
     })
 }

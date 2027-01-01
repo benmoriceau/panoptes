@@ -160,13 +160,13 @@ impl EffectRunner {
             Effect::ResumeSession {
                 target,
                 label,
-                choice,
+                reopen,
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .resume_session(&target, &choice, co_locate_with.as_ref())
+                        .resume_session(&target, &reopen, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::SessionResumed { label, result }
@@ -175,13 +175,13 @@ impl EffectRunner {
             Effect::RestartSession {
                 target,
                 label,
-                choice,
+                reopen,
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .restart_session(&target, &choice, co_locate_with.as_ref())
+                        .restart_session(&target, &reopen, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::SessionRestarted { label, result }
@@ -394,7 +394,7 @@ mod tests {
     use super::*;
     use crate::tui::state::LoadTicket;
     use crate::tui::test_support::{FakeFocus, StubConversations, endpoint, sample_sessions};
-    use panoptes_dash_core::adapter::ModelChoice;
+    use panoptes_dash_core::adapter::ReopenOptions;
     use panoptes_dash_protocol::StartSessionParams;
     use rstest::rstest;
     use tempfile::TempDir;
@@ -535,7 +535,7 @@ mod tests {
         h.runner.run(Effect::ResumeSession {
             target: endpoint("gone"),
             label: "gone".into(),
-            choice: ModelChoice::default(),
+            reopen: ReopenOptions::default(),
             co_locate_with: None,
         });
         match h.results.recv().await.unwrap() {
@@ -631,13 +631,13 @@ mod tests {
     #[case::resume(Effect::ResumeSession {
         target: endpoint("s1"),
         label: "s1".into(),
-        choice: ModelChoice::default(),
+        reopen: ReopenOptions::default(),
         co_locate_with: None,
     })]
     #[case::restart(Effect::RestartSession {
         target: endpoint("s1"),
         label: "s1".into(),
-        choice: ModelChoice::default(),
+        reopen: ReopenOptions::default(),
         co_locate_with: None,
     })]
     #[case::model(Effect::SetModel {

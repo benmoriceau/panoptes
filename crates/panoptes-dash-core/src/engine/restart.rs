@@ -8,29 +8,34 @@
 //! - only for a session that provider's own poll reported, exactly as it reported it: the
 //!   caller contributes nothing but the endpoint and optional model choice, and sessions known only
 //!   from push notifications can never be restarted;
-//! - an optional model and effort are validated once with [`ModelChoice::validated`] before
+//! - an optional model and effort are validated once with [`ModelChoice::validated`](crate::adapter::ModelChoice::validated) before
 //!   reaching the provider.
 
 use super::clustering::SessionMap;
 use super::display;
-use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice};
+use super::start::clean_context_files;
+use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions, ReopenOptions};
 use crate::error::{RestartSessionError, error_chain};
 use panoptes_dash_protocol::{RestartSessionResult, SessionEndpoint, SessionStatus};
 use std::sync::Arc;
 
 /// Resolves `endpoint` among the provider-verified `targets` and asks its provider to restart
-/// it, optionally switching to `choice`.
+/// it with `reopen`.
 pub(super) async fn restart(
     registry: &AdapterRegistry,
     targets: &SessionMap,
     endpoint: &SessionEndpoint,
-    choice: &ModelChoice,
+    reopen: &ReopenOptions,
     options: &LaunchOptions,
 ) -> Result<RestartSessionResult, RestartSessionError> {
-    let choice = choice.validated(
-        RestartSessionError::InvalidModel,
-        RestartSessionError::InvalidEffort,
-    )?;
+    let reopen = ReopenOptions {
+        model: reopen.model.validated(
+            RestartSessionError::InvalidModel,
+            RestartSessionError::InvalidEffort,
+        )?,
+        allow_subagents: reopen.allow_subagents,
+        context_files: clean_context_files(&reopen.context_files)?,
+    };
     let adapter = restart_capable_adapter(registry, &endpoint.agent_id)?;
     let target = targets.get(endpoint).ok_or(RestartSessionError::NotFound)?;
     if target.status == SessionStatus::WaitingForInput {
@@ -42,7 +47,7 @@ pub(super) async fn restart(
         });
     }
     let mut result = adapter
-        .restart_session(target, &choice, options)
+        .restart_session(target, &reopen, options)
         .await
         .map_err(into_restart_error)?;
     display::clean_note(&mut result.launch);
@@ -76,7 +81,7 @@ fn restart_capable_adapter(
 
 #[cfg(test)]
 mod tests {
-    use crate::adapter::{AdapterRegistry, ModelChoice, PollContext};
+    use crate::adapter::{AdapterRegistry, ModelChoice, PollContext, ReopenOptions};
     use crate::engine::DashboardEngine;
     use crate::error::RestartSessionError;
     use crate::test_support::{FakeAdapter, endpoint, session};
@@ -110,7 +115,7 @@ mod tests {
             .conversation_service()
             .restart_session(
                 &endpoint("ag", "s1"),
-                &ModelChoice::new(Some("opus"), Some("high")),
+                &ModelChoice::new(Some("opus"), Some("high")).into(),
                 None,
             )
             .await
@@ -120,7 +125,10 @@ mod tests {
         let restarted = adapter.restarted();
         assert_eq!(restarted.len(), 1);
         assert_eq!(restarted[0].0.session_id, "s1");
-        assert_eq!(restarted[0].1, ModelChoice::new(Some("opus"), Some("high")));
+        assert_eq!(
+            restarted[0].1.model,
+            ModelChoice::new(Some("opus"), Some("high"))
+        );
     }
 
     #[tokio::test]
@@ -134,7 +142,7 @@ mod tests {
 
         let err = engine
             .conversation_service()
-            .restart_session(&endpoint("ag", "s1"), &ModelChoice::default(), None)
+            .restart_session(&endpoint("ag", "s1"), &ReopenOptions::default(), None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -155,7 +163,7 @@ mod tests {
             .conversation_service()
             .restart_session(
                 &endpoint("ag", "s1"),
-                &ModelChoice::new(Some("--dangerously-skip-permissions"), None),
+                &ModelChoice::new(Some("--dangerously-skip-permissions"), None).into(),
                 None,
             )
             .await
@@ -172,7 +180,7 @@ mod tests {
         let choice = ModelChoice::new(Some("opus"), Some("very high"));
         let err = engine
             .conversation_service()
-            .restart_session(&endpoint("ag", "s1"), &choice, None)
+            .restart_session(&endpoint("ag", "s1"), &choice.clone().into(), None)
             .await
             .unwrap_err();
         assert!(matches!(err, RestartSessionError::InvalidEffort(_)));
@@ -193,14 +201,14 @@ mod tests {
 
         let err = engine
             .conversation_service()
-            .restart_session(&endpoint("ag", "injected"), &ModelChoice::default(), None)
+            .restart_session(&endpoint("ag", "injected"), &ReopenOptions::default(), None)
             .await
             .unwrap_err();
         assert_eq!(err, RestartSessionError::NotFound);
 
         let unsupported = engine
             .conversation_service()
-            .restart_session(&endpoint("other", "s1"), &ModelChoice::default(), None)
+            .restart_session(&endpoint("other", "s1"), &ReopenOptions::default(), None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -224,7 +232,7 @@ mod tests {
         // Worker co-locates with open CP.
         svc.restart_session(
             &endpoint("ag", "w1"),
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             Some(&endpoint("ag", "cp")),
         )
         .await
@@ -232,7 +240,7 @@ mod tests {
         // Restarting the CP with itself as co_locate_with never anchors on itself.
         svc.restart_session(
             &endpoint("ag", "cp"),
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             Some(&endpoint("ag", "cp")),
         )
         .await

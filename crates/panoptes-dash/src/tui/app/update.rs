@@ -411,13 +411,13 @@ impl App {
             let target = endpoint_of(&session);
             let co_locate_with = self.co_location_target_for_session(&target);
             self.inform(format!("Resuming {label}…"), NOTICE_MS);
-            let choice =
+            let reopen =
                 self.factories
-                    .reopen_choice(&self.tab_groups, &target, &ModelChoice::default());
+                    .reopen_options(&self.tab_groups, &target, &ModelChoice::default());
             return vec![Effect::ResumeSession {
                 target,
                 label,
-                choice,
+                reopen,
                 co_locate_with,
             }];
         }
@@ -857,13 +857,13 @@ impl App {
             .into_iter()
             .map(|(target, label)| {
                 let co_locate_with = self.co_location_target_for_session(&target);
-                let choice = self
+                let reopen = self
                     .factories
-                    .reopen_choice(&self.tab_groups, &target, &choice);
+                    .reopen_options(&self.tab_groups, &target, &choice);
                 Effect::RestartSession {
                     target,
                     label,
-                    choice,
+                    reopen,
                     co_locate_with,
                 }
             })
@@ -989,10 +989,13 @@ impl App {
                 },
                 ModelApplyMode::Restart => {
                     let co_locate_with = self.co_location_target_for_session(&target);
+                    let reopen = self
+                        .factories
+                        .reopen_options(&self.tab_groups, &target, &choice);
                     Effect::RestartSession {
                         target,
                         label,
-                        choice: choice.clone(),
+                        reopen,
                         co_locate_with,
                     }
                 }

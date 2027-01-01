@@ -49,7 +49,7 @@ mod tests;
 
 use async_trait::async_trait;
 use panoptes_dash_core::adapter::{
-    AdapterResult, AgentAdapter, LaunchOptions, ModelChoice, PollContext,
+    AdapterResult, AgentAdapter, LaunchOptions, PollContext, ReopenOptions,
 };
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
@@ -186,15 +186,15 @@ impl AgentAdapter for AntigravityAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
-        let choice = choice.clone();
+        let reopen = reopen.clone();
         let options = *options;
         let resumed =
-            tokio::task::spawn_blocking(move || state.resume_session(&session, &choice, &options))
+            tokio::task::spawn_blocking(move || state.resume_session(&session, &reopen, &options))
                 .await
                 .map_err(|err| ResumeSessionError::Launch(format!("resume task failed: {err}")))?;
         Ok(resumed?)
@@ -203,15 +203,15 @@ impl AgentAdapter for AntigravityAdapter {
     async fn restart_session(
         &self,
         session: &SessionSnapshot,
-        choice: &ModelChoice,
+        reopen: &ReopenOptions,
         options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         let state = Arc::clone(&self.state);
         let session = session.clone();
-        let choice = choice.clone();
+        let reopen = reopen.clone();
         let options = *options;
         let restarted =
-            tokio::task::spawn_blocking(move || state.restart_session(&session, &choice, &options))
+            tokio::task::spawn_blocking(move || state.restart_session(&session, &reopen, &options))
                 .await
                 .map_err(|err| {
                     RestartSessionError::Launch(format!("restart task failed: {err}"))

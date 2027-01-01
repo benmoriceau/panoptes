@@ -82,21 +82,7 @@ fn validate_params(params: &StartSessionParams) -> Result<StartSessionParams, St
         }
     };
 
-    let mut context_files = Vec::new();
-    for raw in &params.context_files {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.chars().any(char::is_control) {
-            return Err(StartSessionError::InvalidContextFile(
-                "context file path must not contain control characters".into(),
-            ));
-        }
-        if !context_files.iter().any(|existing| existing == trimmed) {
-            context_files.push(trimmed.to_string());
-        }
-    }
+    let context_files = clean_context_files(&params.context_files)?;
 
     Ok(StartSessionParams {
         cwd,
@@ -107,6 +93,25 @@ fn validate_params(params: &StartSessionParams) -> Result<StartSessionParams, St
         allow_subagents: params.allow_subagents,
         context_files,
     })
+}
+
+/// `files` trimmed, without blanks and repeats.
+///
+/// # Errors
+/// [`StartSessionError::InvalidContextFile`] for a path with control characters.
+pub(super) fn clean_context_files(files: &[String]) -> Result<Vec<String>, StartSessionError> {
+    let mut clean: Vec<String> = Vec::new();
+    for file in files.iter().map(|file| file.trim()) {
+        if file.chars().any(char::is_control) {
+            return Err(StartSessionError::InvalidContextFile(
+                "context file path must not contain control characters".into(),
+            ));
+        }
+        if !file.is_empty() && !clean.iter().any(|known| known == file) {
+            clean.push(file.to_string());
+        }
+    }
+    Ok(clean)
 }
 
 fn into_start_error(err: AdapterError) -> StartSessionError {

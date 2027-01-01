@@ -7,7 +7,7 @@ use super::test_support::{
 };
 use super::*;
 use panoptes_dash_core::adapter::{
-    AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice, PollContext,
+    AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice, PollContext, ReopenOptions,
 };
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::engine::DashboardEngine;
@@ -910,7 +910,7 @@ async fn closed_session_is_resumed_with_claude_in_its_project_directory() {
     };
     let res = engine
         .conversation_service()
-        .resume_session(&endpoint, &ModelChoice::default(), None)
+        .resume_session(&endpoint, &ReopenOptions::default(), None)
         .await
         .unwrap();
 
@@ -937,7 +937,7 @@ async fn session_reopened_since_the_last_poll_is_not_resumed_twice() {
     let err = adapter
         .resume_session(
             &session,
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -962,8 +962,8 @@ async fn session_is_not_resumed_while_a_live_process_has_a_malformed_pid_file() 
     closed_session_in(&home, "maybe-live", &project);
     let (adapter, launcher) = home.launching_adapter();
     let session = find(&poll(&adapter).await, "maybe-live").clone();
-    let choice = ModelChoice::default();
-    let resume = || adapter.resume_session(&session, &choice, &NO_OPTIONS);
+    let reopen = ReopenOptions::default();
+    let resume = || adapter.resume_session(&session, &reopen, &NO_OPTIONS);
 
     home.write_raw_pid_file(live_pid(), r#"{"pid":"#);
     let err = resume().await.unwrap_err();
@@ -990,7 +990,7 @@ async fn session_whose_project_was_deleted_is_not_resumed_elsewhere() {
     let err = adapter
         .resume_session(
             &session,
-            &ModelChoice::default(),
+            &ReopenOptions::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1034,7 +1034,11 @@ async fn restart_refusal(
     session: &SessionSnapshot,
 ) -> RestartSessionError {
     match adapter
-        .restart_session(session, &ModelChoice::default(), &LaunchOptions::default())
+        .restart_session(
+            session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
     {
         Err(AdapterError::RestartSession(err)) => err,
@@ -1055,7 +1059,7 @@ async fn restart_stops_the_process_once_and_resumes_in_the_project_directory() {
     let res = adapter
         .restart_session(
             &session,
-            &ModelChoice::new(Some("opus"), Some("high")),
+            &ModelChoice::new(Some("opus"), Some("high")).into(),
             &LaunchOptions {
                 anchor_pid: Some(4321),
             },
@@ -1143,7 +1147,11 @@ async fn restart_without_a_start_time_stops_a_process_that_runs_claude() {
     home.write_pid_file(&PidJson::new(live_pid(), "no-start"));
 
     adapter
-        .restart_session(&session, &ModelChoice::default(), &LaunchOptions::default())
+        .restart_session(
+            &session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -1192,7 +1200,11 @@ async fn restart_stops_nothing_when_the_session_exits_during_the_checks() {
     launcher.on_check(move || fs::remove_file(pid_file).unwrap());
 
     adapter
-        .restart_session(&session, &ModelChoice::default(), &LaunchOptions::default())
+        .restart_session(
+            &session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -1211,7 +1223,11 @@ async fn restart_of_a_session_that_exited_since_the_last_poll_stops_nothing() {
     fs::remove_file(home.sessions_dir().join(format!("{}.json", live_pid()))).unwrap();
 
     adapter
-        .restart_session(&session, &ModelChoice::default(), &LaunchOptions::default())
+        .restart_session(
+            &session,
+            &ReopenOptions::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -1321,7 +1337,7 @@ async fn restart_leaves_a_session_that_another_process_may_also_run_running() {
     home.write_raw_pid_file(OTHER_LIVE_PID, r#"{"pid":"#);
 
     let err = adapter
-        .restart_session(&session, &ModelChoice::default(), &NO_OPTIONS)
+        .restart_session(&session, &ReopenOptions::default(), &NO_OPTIONS)
         .await
         .unwrap_err();
 

@@ -14,7 +14,7 @@ use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use crossterm::event::{Event, KeyEvent, KeyEventKind};
-use panoptes_dash_core::adapter::ModelChoice;
+use panoptes_dash_core::adapter::ReopenOptions;
 use panoptes_dash_protocol::{
     DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
     SessionEndpoint, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
@@ -159,8 +159,8 @@ pub enum Effect {
         target: SessionEndpoint,
         /// Short label for notices.
         label: String,
-        /// Model and effort to resume it on.
-        choice: ModelChoice,
+        /// What to resume it with.
+        reopen: ReopenOptions,
         /// Optional open Control Plane session to co-locate the new shell with.
         co_locate_with: Option<SessionEndpoint>,
     },
@@ -172,7 +172,7 @@ pub enum Effect {
         /// Short label for notices.
         label: String,
         /// Optional model and effort to pass when reopening.
-        choice: ModelChoice,
+        reopen: ReopenOptions,
         /// Optional open Control Plane session to co-locate the reopened shell with.
         co_locate_with: Option<SessionEndpoint>,
     },

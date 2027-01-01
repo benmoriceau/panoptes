@@ -215,7 +215,8 @@ Resuming runs the agent CLI's own resume command in a new tab, pane or window of
 `agy --conversation=<id>` for the Antigravity CLI, and `agent.resume_session` for plugins.
 Without `--model`, the session keeps the model it last ran on: Claude Code restores it, and for
 Antigravity `panoptes` passes it, if `agy` still lists it. A Claude Code session of a factory also keeps
-the effort set there. Restarting works the same way.
+the effort set there, its sub-agent block and its access to the attached documents. Restarting works the
+same way.
 
 ### Options
 

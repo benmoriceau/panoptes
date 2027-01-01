@@ -744,6 +744,12 @@ pub struct ResumeSessionParams {
     /// Optional effort level for that model, as its [`ModelOption::effort_levels`] spells it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// `Some(false)` when sub-agents must stay blocked in the reopened session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_subagents: Option<bool>,
+    /// Files outside its working directory that the reopened session may read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_files: Vec<String>,
 }
 
 /// Result returned by `agent.resume_session`, and printed by `panoptes resume --json`.
@@ -768,6 +774,12 @@ pub struct RestartSessionParams {
     /// Optional effort level for that model, as its [`ModelOption::effort_levels`] spells it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// `Some(false)` when sub-agents must stay blocked in the reopened session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_subagents: Option<bool>,
+    /// Files outside its working directory that the reopened session may read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_files: Vec<String>,
 }
 
 /// Result returned by `agent.restart_session`, and printed by `panoptes restart --json`.
@@ -1582,6 +1594,8 @@ mod tests {
             session_id: "sess-3".into(),
             model: None,
             effort: None,
+            allow_subagents: None,
+            context_files: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&params).unwrap(),
@@ -1592,6 +1606,8 @@ mod tests {
             session_id: "sess-3".into(),
             model: Some("sonnet".into()),
             effort: Some("low".into()),
+            allow_subagents: None,
+            context_files: Vec::new(),
         };
         assert_eq!(round_trip(&with_model), with_model);
         assert!(serde_json::from_str::<ResumeSessionParams>("{}").is_err());
@@ -1603,6 +1619,8 @@ mod tests {
             session_id: "sess-3".into(),
             model: Some("opus".into()),
             effort: Some("max".into()),
+            allow_subagents: Some(false),
+            context_files: vec!["/docs/a.md".into()],
         };
         assert_eq!(round_trip(&restart), restart);
         let restart_res = RestartSessionResult {

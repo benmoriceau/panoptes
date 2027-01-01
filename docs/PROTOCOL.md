@@ -238,7 +238,7 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
 
 Used by `agent.resume_session` and `panoptes resume` (`--json` prints the result).
 
-- **`ResumeSessionParams`**: `{ "session_id": string, "model"?: string, "effort"?: string }`: the closed session to reopen, and optionally the model and effort level to reopen it with (same rules as in `StartSessionParams`).
+- **`ResumeSessionParams`**: `{ "session_id": string, "model"?: string, "effort"?: string, "allow_subagents"?: bool, "context_files"?: string[] }`: the closed session to reopen, and optionally the model and effort level to reopen it with (same rules as in `StartSessionParams`). For a session of a factory, `allow_subagents` and `context_files` repeat what it was started with, since an agent may not restore them.
 - **`ResumeSessionResult`**:
 
 ```json
@@ -267,7 +267,7 @@ Used by `agent.resume_session` and `panoptes resume` (`--json` prints the result
   - `display_name` (`string?`, omitted when `null`): human-readable label.
   - `effort_levels` (`string[]`, omitted when empty): the effort levels this model accepts, lowest to highest, in the provider's own words. Empty means that its effort cannot be chosen. `panoptes` defines no scale of its own: it shows these names and hands the chosen one back as `effort`. Levels that break the form rules of `effort` are not shown.
 
-- **`RestartSessionParams`**: `{ "session_id": string, "model"?: string, "effort"?: string }`. The result, `RestartSessionResult`, has the same fields as `ResumeSessionResult`.
+- **`RestartSessionParams`**: the same fields as `ResumeSessionParams`. The result, `RestartSessionResult`, has the same fields as `ResumeSessionResult`.
 - **`SetModelParams`**: `{ "session_id": string, "model": string, "effort"?: string }`: the open session to switch to another model.
 - **`SetModelResult`**: `{ "ok": bool, "detail"?: string }`: whether the change was delivered, and how (or why it failed).
 
@@ -404,8 +404,8 @@ All method string constants live in `panoptes_dash_protocol::methods`.
 | `agent.get_conversation` | `supports_poll` | Required `{"session_id": string}` | `{"conversation": SessionConversation}` | Treated as empty transcript. |
 | `agent.send_message` | `supports_send_message` | Required `{"session_id": string, "message": string, "from"?: SessionEndpoint}` | `SendMessageResult` | Mapped to `SendError::Unsupported`. |
 | `agent.start_session` | `supports_start_session` | `StartSessionParams` (every field optional) | `StartSessionResult` | Mapped to `StartSessionError::Unsupported`. |
-| `agent.resume_session` | `supports_resume_session` | Required `{"session_id": string, "model"?: string, "effort"?: string}` | `ResumeSessionResult` | Mapped to `ResumeSessionError::Unsupported`. |
-| `agent.restart_session` | `supports_restart_session` | Required `{"session_id": string, "model"?: string, "effort"?: string}` | `RestartSessionResult` | Mapped to `RestartSessionError::Unsupported`. |
+| `agent.resume_session` | `supports_resume_session` | Required `{"session_id": string, "model"?: string, "effort"?: string, "allow_subagents"?: bool, "context_files"?: string[]}` | `ResumeSessionResult` | Mapped to `ResumeSessionError::Unsupported`. |
+| `agent.restart_session` | `supports_restart_session` | Required `{"session_id": string, "model"?: string, "effort"?: string, "allow_subagents"?: bool, "context_files"?: string[]}` | `RestartSessionResult` | Mapped to `RestartSessionError::Unsupported`. |
 | `agent.list_models` | Always allowed | None | `{"models": ModelOption[]}` | Treated as no models (`[]`). |
 | `agent.set_model` | `supports_model_selection` | Required `{"session_id": string, "model": string, "effort"?: string}` | `SetModelResult` | Mapped to `SetModelError::Unsupported`. |
 | `agent.shutdown` | Always called | None | `{"ok": true}` | Ignored; host still closes `stdin`, waits `250 ms`, then kills process. |
