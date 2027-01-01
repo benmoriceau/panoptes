@@ -317,10 +317,10 @@ name_from_flag=0
 session_id=""
 initial_prompt=""
 args_log="$SIM_STATE/args_$PID"
-: > "$args_log"
 for raw_arg in "$@"; do
-  printf '%s\n' "$raw_arg" >> "$args_log"
-done
+  printf '%s\n' "$raw_arg"
+done > "$args_log.tmp"
+mv "$args_log.tmp" "$args_log"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --resume=*)
