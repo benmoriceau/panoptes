@@ -1,5 +1,5 @@
 //! Finds the session that runs this command: named by `PANOPTES_SESSION_ID`, or else found
-//! through its parent processes or the variable its agent sets.
+//! through its parent processes and the variable its agent sets.
 
 use panoptes_dash_core::engine::DashboardEngine;
 use panoptes_dash_core::terminal::{CommandRunner, CommandSpec, SystemRunner};
@@ -20,57 +20,81 @@ pub fn detect_caller(
     engine: &DashboardEngine,
     sessions: &[SessionSnapshot],
 ) -> Option<SessionEndpoint> {
-    from_processes(&SystemRunner::new(), std::process::id(), sessions).or_else(|| {
-        from_agent_vars(&engine.session_id_vars(), sessions, |var| {
-            std::env::var(var).ok()
-        })
+    let parents = parents(&SystemRunner::new(), std::process::id(), sessions);
+    caller_among(sessions, parents, &engine.session_id_vars(), |var| {
+        std::env::var(var).ok()
     })
 }
 
-/// Walks up to [`MAX_ANCESTOR_HOPS`] parent PIDs via `ps` and returns the first open session
-/// owning an ancestor process.
-fn from_processes(
-    runner: &dyn CommandRunner,
-    start_pid: u32,
-    sessions: &[SessionSnapshot],
-) -> Option<SessionEndpoint> {
-    if sessions.is_empty() {
-        return None;
-    }
-    let mut current = start_pid;
-    for _ in 0..MAX_ANCESTOR_HOPS {
-        let ppid = parent_pid(runner, current)?;
-        if ppid <= 1 || ppid == current {
-            return None;
-        }
-        let owner = sessions
-            .iter()
-            .find(|s| s.status.is_open() && s.pid == Some(ppid));
-        if let Some(owner) = owner {
-            return Some(endpoint_of(owner));
-        }
-        current = ppid;
-    }
-    None
+/// What the parent processes tell about the calling session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Parents {
+    /// The nearest one that is an open session's process.
+    Session(u32),
+    /// None of them is a session's process.
+    NoSession,
+    /// They could not all be read.
+    Unknown,
 }
 
-/// The open session named by one of `vars` (`agent_id`, variable). None if they name several: an
-/// agent started inside another one's session inherits its variable.
+/// Walks up to [`MAX_ANCESTOR_HOPS`] parent PIDs via `ps`.
+fn parents(runner: &dyn CommandRunner, start_pid: u32, sessions: &[SessionSnapshot]) -> Parents {
+    let mut current = start_pid;
+    for _ in 0..MAX_ANCESTOR_HOPS {
+        match parent_pid(runner, current) {
+            Some(0 | 1) => return Parents::NoSession,
+            Some(ppid) if ppid != current => current = ppid,
+            _ => return Parents::Unknown,
+        }
+        let is_owner = |s: &SessionSnapshot| s.status.is_open() && s.pid == Some(current);
+        if sessions.iter().any(is_owner) {
+            return Parents::Session(current);
+        }
+    }
+    Parents::Unknown
+}
+
+/// The caller, which `parents` must allow: programs started from a session inherit its variable,
+/// even when they no longer run in it. The variables `vars` (`agent_id`, variable) decide
+/// between the sessions of one process, or if no process tells.
+fn caller_among(
+    sessions: &[SessionSnapshot],
+    parents: Parents,
+    vars: &[(String, &'static str)],
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<SessionEndpoint> {
+    let possible: Vec<&SessionSnapshot> = sessions
+        .iter()
+        .filter(|s| s.status.is_open())
+        .filter(|s| match parents {
+            Parents::Session(pid) => s.pid == Some(pid),
+            Parents::NoSession => s.pid.is_none(),
+            Parents::Unknown => true,
+        })
+        .collect();
+    match (parents, &possible[..]) {
+        (Parents::Session(_), [only]) => Some(endpoint_of(only)),
+        _ => from_agent_vars(vars, &possible, env),
+    }
+}
+
+/// The session named by one of `vars`. None if they name several: an agent started inside
+/// another one's session inherits its variable.
 fn from_agent_vars(
     vars: &[(String, &'static str)],
-    sessions: &[SessionSnapshot],
+    sessions: &[&SessionSnapshot],
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<SessionEndpoint> {
     let mut named = vars.iter().filter_map(|(agent_id, var)| {
         let session_id = env(var)?;
         sessions
             .iter()
-            .find(|s| s.status.is_open() && s.agent_id == *agent_id && s.session_id == session_id)
+            .find(|s| s.agent_id == *agent_id && s.session_id == session_id)
     });
     named
         .next()
         .filter(|_| named.next().is_none())
-        .map(endpoint_of)
+        .map(|session| endpoint_of(session))
 }
 
 /// Identifies `session`.
@@ -115,26 +139,55 @@ mod tests {
     }
 
     #[rstest]
-    #[case::direct_parent(&[(500, 300)], Some("open"))]
-    #[case::grandparent_past_a_closed_one(&[(500, 400), (400, 300)], Some("open"))]
-    #[case::a_loop(&[(500, 500)], None)]
-    #[case::no_session_up_to_init(&[(500, 1)], None)]
-    fn a_parent_process_names_its_open_session(
+    #[case::direct_parent(&[(500, 300)], Parents::Session(300))]
+    #[case::grandparent_past_a_closed_one(&[(500, 400), (400, 300)], Parents::Session(300))]
+    #[case::no_session_up_to_init(&[(500, 450), (450, 1)], Parents::NoSession)]
+    #[case::a_loop(&[(500, 500)], Parents::Unknown)]
+    #[case::too_many(
+        &[(500, 9), (9, 10), (10, 11), (11, 12), (12, 13), (13, 14), (14, 15), (15, 16), (16, 1)],
+        Parents::Unknown
+    )]
+    fn the_nearest_parent_with_an_open_session_counts(
         #[case] tree: &'static [(u32, u32)],
-        #[case] expected: Option<&str>,
+        #[case] expected: Parents,
     ) {
         let closed = session("closed").pid(400).status(SessionStatus::Close);
         let sessions = [closed.build(), session("open").pid(300).build()];
-        let found = from_processes(&ps_tree(tree), 500, &sessions);
-        assert_eq!(found.as_ref().map(|s| &*s.session_id), expected);
-        assert_eq!(from_processes(&ps_tree(tree), 500, &[]), None);
+        assert_eq!(parents(&ps_tree(tree), 500, &sessions), expected);
     }
 
     #[test]
-    fn a_failing_ps_names_no_session() {
+    fn a_failing_ps_tells_nothing() {
         let failing = FakeRunner::new().on_program("ps", CommandOutput::failed("boom"));
         let sessions = [session("open").pid(300).build()];
-        assert_eq!(from_processes(&failing, 500, &sessions), None);
+        assert_eq!(parents(&failing, 500, &sessions), Parents::Unknown);
+    }
+
+    /// `one` and `two` share a process; `no-pid` is one whose process is not known.
+    #[rstest]
+    #[case::alone_in_its_process(Parents::Session(400), None, Some("alone"))]
+    #[case::inherited_by_another_session(Parents::Session(400), Some("one"), Some("alone"))]
+    #[case::shared_process(Parents::Session(300), None, None)]
+    #[case::shared_process_and_variable(Parents::Session(300), Some("two"), Some("two"))]
+    #[case::shared_process_of_others(Parents::Session(300), Some("alone"), None)]
+    #[case::inherited_by_a_shell(Parents::NoSession, Some("alone"), None)]
+    #[case::unknown_process(Parents::NoSession, Some("no-pid"), Some("no-pid"))]
+    #[case::unreadable_parents(Parents::Unknown, Some("alone"), Some("alone"))]
+    #[case::nothing_known(Parents::Unknown, None, None)]
+    fn the_variable_counts_only_if_the_processes_allow_it(
+        #[case] parents: Parents,
+        #[case] variable: Option<&str>,
+        #[case] expected: Option<&str>,
+    ) {
+        let sessions = [
+            session("one").pid(300).build(),
+            session("two").pid(300).build(),
+            session("alone").pid(400).build(),
+            session("no-pid").build(),
+        ];
+        let vars = [(AGENT_ID.to_string(), "A_ID")];
+        let found = caller_among(&sessions, parents, &vars, |_| variable.map(str::to_string));
+        assert_eq!(found.map(|s| s.session_id).as_deref(), expected);
     }
 
     #[rstest]
@@ -157,7 +210,7 @@ mod tests {
             },
         ];
         let vars = [(AGENT_ID.to_string(), "A_ID"), ("beta".to_string(), "B_ID")];
-        let found = from_agent_vars(&vars, &sessions, |var| {
+        let found = caller_among(&sessions, Parents::Unknown, &vars, |var| {
             let value = env.iter().find(|(name, _)| *name == var);
             value.map(|(_, value)| value.to_string())
         });

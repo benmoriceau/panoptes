@@ -269,9 +269,11 @@ Panoptes.
 `factory whoami` is for those sessions. It prints which session runs it, its part in the factory, and the
 sessions of the Manager and of each Unit, also before these have joined the factory. The calling session is
 the one that `PANOPTES_SESSION_ID` names. If that is not set, it is the open session found through the
-parent processes, or else through the variable its agent sets (`CLAUDE_CODE_SESSION_ID` or
-`ANTIGRAVITY_CONVERSATION_ID`). The command exits with status `1` if this finds no session, or if the
-variables of both agents name an open one, as it cannot tell which is right. With `--json`, `manager` is
+parent processes. The variable its agent sets (`CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`)
+decides if several sessions share that process, if the processes cannot be read, or if its session has no
+known process. It does not count if the processes show that the command runs outside that session: a shell
+opened from one can still have it. The command exits with status `1` if this finds no session, or cannot
+tell which one it is. With `--json`, `manager` is
 `null` until the Manager is open.
 
 The Manager never has sub-agents, nor does a Unit without `--sub-unit`. Claude Code enforces this.
@@ -319,9 +321,8 @@ first read of a large session history can take a while. If a provider fails or n
 (with `--json`, see `errors`).
 
 `send` accepts `--from <session-id>` (or `PANOPTES_SESSION_ID`) to identify the sending
-session for cross-session peer messaging; when omitted, Panoptes checks ancestor PIDs,
-then the variable the agent sets. If it finds no session, or the variables of two agents each name
-an open one, the message is sent without a sender. Self-sends are refused. `send` exits with
+session for cross-session peer messaging; when omitted, Panoptes finds the session as
+`factory whoami` does (see above). If it cannot tell, the message is sent without a sender. Self-sends are refused. `send` exits with
 status `1` and prints `Error: …` on stderr (nothing on stdout, even with `--json`) when the
 session is unknown, ambiguous, closed or waiting for input, the message is empty, or the delivery fails, including a provider
 answering `"ok": false`.
