@@ -217,6 +217,10 @@ factory again, as it may be asking a question: it is not part of the factory, so
 launch it a second time. Sessions that are in the factory and open are never launched again. If a
 launch fails, the command exits with status `1`, and the sessions launched before it stay.
 
+Close the dashboard before you run `factory start`, or restart it right after, before you change
+anything in it. An open dashboard does not see the sessions the command adds to the factory, and removes
+them from it the next time it saves.
+
 The Manager never has sub-agents, nor does a Unit without `--sub-unit`. Claude Code enforces this.
 Antigravity cannot, so there it is only a rule in the prompt; the editors, `factory create`, `add-unit`,
 `show` and every start say so. Those three commands do not start plugins, so for a plugin's agent they
