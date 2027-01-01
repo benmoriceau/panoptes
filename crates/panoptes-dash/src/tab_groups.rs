@@ -55,6 +55,17 @@ pub enum TabGroupError {
     },
 }
 
+/// Why [`TabGroupStore::save_new_group`] failed.
+#[derive(Debug, Error)]
+pub enum NewGroupError {
+    /// The name cannot be used.
+    #[error(transparent)]
+    Name(#[from] TabGroupError),
+    /// The file could not be locked or saved.
+    #[error(transparent)]
+    File(#[from] StateFileError),
+}
+
 /// On-disk association between a session tile and its tab group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TileAssignment {
@@ -376,6 +387,37 @@ impl TabGroupStore {
         Ok(name)
     }
 
+    /// Creates a tab group as [`Self::create_group`] does and saves it. Of several processes that
+    /// do so with one name, only the first succeeds.
+    ///
+    /// # Errors
+    /// The name cannot be used, or the file could not be saved.
+    pub fn save_new_group(&mut self, raw_name: &str) -> Result<String, NewGroupError> {
+        self.save_with(|store| Ok(store.create_group(raw_name)?))
+    }
+
+    /// Saves as [`SharedStore::save`] does, after making `change` to what is in the file now.
+    /// Saves nothing if that fails.
+    fn save_with<T, E: From<StateFileError>>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.note_changes();
+        let Some(file) = self.file.clone() else {
+            return change(self);
+        };
+        let _lock = file.lock_exclusive()?;
+        // A missing or damaged file has nothing to take over, and saving keeps a damaged one.
+        if let Ok(Some(on_disk)) = Self::load(&file) {
+            self.take_over(&on_disk);
+        }
+        let result = change(self)?;
+        self.note_changes();
+        file.save(&self.to_saved())?;
+        self.settle(self.unsaved.revision);
+        Ok(result)
+    }
+
     /// Assigns a session tile to `Some(group)` (replacing any prior tab group) or unassigns it
     /// (`None`). The name is matched ignoring ASCII case.
     ///
@@ -461,18 +503,7 @@ impl TabGroupStore {
 impl SharedStore for TabGroupStore {
     /// Does nothing for an in-memory store.
     fn save(&mut self) -> Result<(), StateFileError> {
-        self.note_changes();
-        let Some(file) = self.file.clone() else {
-            return Ok(());
-        };
-        let _lock = file.lock_exclusive()?;
-        // A missing or damaged file has nothing to take over, and saving keeps a damaged one.
-        if let Ok(Some(on_disk)) = Self::load(&file) {
-            self.take_over(&on_disk);
-        }
-        file.save(&self.to_saved())?;
-        self.settle(self.unsaved.revision);
-        Ok(())
+        self.save_with(|_| Ok(()))
     }
 
     fn reload(path: PathBuf) -> Option<Self> {
@@ -808,6 +839,21 @@ mod tests {
         }
         assert_eq!(store.groups(), ["École", "école"]);
         assert_eq!(TabGroupStore::load_from_path(path).0.groups().len(), 2);
+    }
+
+    #[test]
+    fn a_name_saved_by_another_process_is_not_given_out_again() {
+        let (_dir, path, mut first) = persisted_store();
+        let mut second = TabGroupStore::load_from_path(path.clone()).0;
+        assert_eq!(first.save_new_group(" Web ").unwrap(), "Web");
+        let refused = second.save_new_group("web").unwrap_err();
+        assert!(matches!(
+            refused,
+            NewGroupError::Name(TabGroupError::AlreadyExists { existing }) if existing == "Web"
+        ));
+        assert_eq!(second.save_new_group("Web 2").unwrap(), "Web 2");
+        let saved = TabGroupStore::load_from_path(path).0;
+        assert_eq!(saved.groups(), ["Web", "Web 2"]);
     }
 
     #[test]

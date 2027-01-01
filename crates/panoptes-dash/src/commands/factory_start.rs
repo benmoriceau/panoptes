@@ -11,7 +11,7 @@ use crate::factories::{
 };
 use crate::group_summaries::{GroupSummaryStore, delete_group_file};
 use crate::pending::{PendingAttachment, PendingAttachments, resolved_folder};
-use crate::tab_groups::TabGroupStore;
+use crate::tab_groups::{NewGroupError, TabGroupStore};
 use anyhow::{Context, Result, anyhow, bail};
 use panoptes_dash_core::clock::now_ms;
 use panoptes_dash_core::engine::ConversationService;
@@ -71,12 +71,16 @@ pub async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<
         Some(cwd) => FactoryStore::validate_cwd(Some(&cwd.display().to_string()))?,
         None => blueprint.cwd.clone(),
     };
-    let group = groups
-        .create_group(args.name.as_deref().unwrap_or(&blueprint.name))
-        .map_err(|err| anyhow!("{err}; choose a name with --name <factory>"))?;
+    let name = args.name.as_deref().unwrap_or(&blueprint.name);
+    let refused = |err| anyhow!("{err}; choose a name with --name <factory>");
+    groups.clone().create_group(name).map_err(refused)?;
     let state = ready_state(&mut runtime, &blueprint).await?;
+    // Another process may have taken the name since.
+    let group = groups.save_new_group(name).map_err(|err| match err {
+        NewGroupError::Name(err) => refused(err),
+        NewGroupError::File(err) => err.into(),
+    })?;
     let factory = factories.create_factory(&blueprint, &group, cwd, now_ms());
-    groups.save()?;
     factories.save()?;
     // A summary left by an earlier tab of this name would be shown as this factory's.
     if let Some(dir) = GroupSummaryStore::default_dir()

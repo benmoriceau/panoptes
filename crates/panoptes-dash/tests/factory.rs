@@ -635,6 +635,32 @@ fn cli_factory_start_binds_its_sessions_so_start_missing_launches_nothing() {
 }
 
 #[test]
+fn cli_of_two_starts_at_once_only_one_gets_the_name() {
+    let rig = SimRig::new();
+    let cwd = rig.project_dir().display().to_string();
+    let run = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
+    run(&["create", "Web", "--cwd", &cwd]).success();
+    run(&["add-unit", "Web", "--title", "API", "--role", "r"]).success();
+    let start = || {
+        rig.panoptes_std_cmd()
+            .args(["factory", "start", "Web", "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let starts = [start(), start()].map(|start| start.wait_with_output().unwrap());
+    let (done, refused): (Vec<_>, Vec<_>) = starts.iter().partition(|out| out.status.success());
+    assert_eq!((done.len(), refused.len()), (1, 1), "{starts:?}");
+    let error = String::from_utf8_lossy(&refused[0].stderr);
+    assert!(error.contains("--name <factory>"), "{error}");
+    let receipt: serde_json::Value = serde_json::from_slice(&done[0].stdout).unwrap();
+    assert_eq!(receipt["launched"].as_array().unwrap().len(), 2);
+    let pids = fs::read_to_string(rig.terminal().state_dir().join("spawned.pids")).unwrap();
+    assert_eq!(pids.lines().collect::<HashSet<_>>().len(), 2);
+}
+
+#[test]
 fn cli_two_factories_from_one_blueprint_have_their_own_sessions() {
     let rig = SimRig::new();
     let cwd = rig.project_dir().display().to_string();
