@@ -238,6 +238,14 @@ An array with one entry per session. The exit status is `1` if any of them faile
 - `model` and `effort` are omitted when not set: the agent's default applies.
 - A unit without an `agent_id` runs on the blueprint's agent, model and effort. One with an `agent_id` uses only its own.
 
+`instance` has the same `cwd`, `agent_id`, `model`, `effort` and `units`, and:
+
+- `group`, `blueprint_name` (`string`) and `started` (`bool`).
+- `unit_sessions`: `{ "unit_title", "agent_id", "session_id", "removed"? }` for each Unit's session. `removed` is `true` if the Unit was removed since, and omitted otherwise.
+- `launched_models`: `{ "agent_id", "session_id", "model", "effort"? }` for each session, the Manager's included, that was launched with a model. An entry goes away when another model is picked for that session.
+
+Both lists are omitted when empty.
+
 `start` prints what this call launched:
 
 ```json

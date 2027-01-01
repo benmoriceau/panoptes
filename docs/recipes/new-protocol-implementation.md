@@ -85,7 +85,7 @@ Regardless of track, verify every wire mapping against [`../PROTOCOL.md`](../PRO
 - **`ProviderManifest`**:
   - `protocol_version`: `PROTOCOL_VERSION.to_string()` (`"0.1.0"`).
   - `agent_id`: stable lowercase slug; **every** `SessionSnapshot` and `SessionConversation` you emit must carry this exact `agent_id` (foreign `agent_id`s in poll results are dropped and reported in `DashboardState::errors`; in push notifications they are dropped and logged).
-  - `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session`: set accurately. Setting `supports_start_session: true` adds the provider to the TUI's `+` "New Session" picker and `panoptes start`. Setting `supports_resume_session: true` makes `s` on its closed tiles (and `panoptes resume`) reopen the session through the provider.
+  - `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session`: set accurately. Setting `supports_start_session: true` adds the provider to the TUI's `+` "New Session" picker and `panoptes start`. With `supports_send_message: true` as well, factories can run on it. Setting `supports_resume_session: true` makes `s` on its closed tiles (and `panoptes resume`) reopen the session through the provider.
   - `supports_subagent_block`: set it only if the agent itself enforces `allow_subagents: false`. Without it, users are warned that sub-agents are off only by a rule in the prompt.
 - **`SessionSnapshot`**:
   - Always set all required fields: `session_id`, `agent_id`, `agent_display_name`, `title`, `status`, `updated_at_ms`.
@@ -303,8 +303,8 @@ The engine's `start::launch()` already rejects control characters in `cwd` and s
 2. **Validate the working directory**: use `panoptes_dash_core::provider_support::resolve_launch_cwd(params.cwd.as_deref(), dirs::home_dir().as_deref(), None)` to expand `~`, fall back to the current directory when omitted, and verify the path is an existing directory (`StartSessionError::InvalidCwd`).
 3. **Avoid flag and shell injection**: build a `LaunchCommand { program, args, cwd }` and pass it to an injectable `provider_support::Launch` callback (`system_launch()` in production, recording fake in tests). Guard positional prompts that begin with `-` using `--` (or pass via a dedicated option such as `--prompt-interactive <prompt>`).
 4. **Honour the other parameters**, which the engine has checked for form only:
-   - `model` and `effort`: pass both, and refuse with `StartSessionError::InvalidEffort` a level you know the agent would reject.
-   - `title`: make the session report it as its `title` or `peer_name`. Factories find the sessions they launch by it.
+   - `model` and `effort`: pass both, and refuse with `StartSessionError::InvalidEffort` a level you know the agent would reject, such as one the model does not list. At a restart, check this before stopping the process.
+   - `title`: make the session report it as its `title` or `peer_name`, and the launch folder as its `cwd`. Factories find the sessions they launch by both.
    - `allow_subagents: Some(false)`: block sub-agents if the agent can. If it cannot, leave `supports_subagent_block: false` and add a rule to the prompt.
    - `context_files`: give access to their folders, with `provider_support::add_dir_args` if the CLI takes `--add-dir`.
 

@@ -34,7 +34,7 @@ Identifies an agent provider (returned by `agent.handshake`, and listed in `Dash
 | `protocol_version` | `string` | Required | Protocol version spoken by the provider (currently `"0.1.0"`). |
 | `supports_poll` | `bool` | Optional (`true`) | Core may call `agent.list_sessions`, `agent.list_links`, and `agent.get_conversation`. |
 | `supports_push` | `bool` | Optional (`false`) | Provider emits asynchronous push notifications. |
-| `supports_send_message` | `bool` | Optional (`false`) | Provider implements `agent.send_message`. Core never sends messages to a provider that leaves this `false`. |
+| `supports_send_message` | `bool` | Optional (`false`) | Provider implements `agent.send_message`. Core never sends messages to a provider that leaves this `false`. Factories need this flag and `supports_start_session`. |
 | `supports_start_session` | `bool` | Optional (`false`) | Provider implements `agent.start_session`. Dashboard only offers providers with this flag in the `+` "Start New Session" picker. |
 | `supports_resume_session` | `bool` | Optional (`false`) | Provider implements `agent.resume_session`. Dashboard only resumes closed sessions of providers with this flag (`s` on a closed tile, `panoptes resume`). |
 | `supports_restart_session` | `bool` | Optional (`false`) | Provider implements `agent.restart_session`. Dashboard only restarts sessions of providers with this flag (`R`, `panoptes restart`). |
@@ -238,7 +238,7 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
 
 Used by `agent.resume_session` and `panoptes resume` (`--json` prints the result).
 
-- **`ResumeSessionParams`**: `{ "session_id": string, "model"?: string, "effort"?: string, "allow_subagents"?: bool, "context_files"?: string[] }`: the closed session to reopen, and optionally the model and effort level to reopen it with (same rules as in `StartSessionParams`). For a session of a factory, `allow_subagents` and `context_files` are always what the factory sets for it now, since an agent may not restore them. If the user picked no model, `effort` is the one the factory sets and comes without a `model`: apply it to the model the session already has.
+- **`ResumeSessionParams`**: `{ "session_id": string, "model"?: string, "effort"?: string, "allow_subagents"?: bool, "context_files"?: string[] }`: the closed session to reopen, and optionally the model and effort level to reopen it with (same rules as in `StartSessionParams`). For a session of a factory, `allow_subagents` and `context_files` are always what the factory sets for it now, since an agent may not restore them. If the user picked no model, `effort` comes without a `model`: it belongs to the model the factory launched the session with, so apply it to the model the session already has.
 - **`ResumeSessionResult`**:
 
 ```json
@@ -421,7 +421,7 @@ Behavioral rules:
 - **Session launching (`agent.start_session`)**:
   - Only called when the plugin's manifest sets `supports_start_session: true`.
   - `cwd` is rejected if it contains control characters; `prompt` (when non-blank) is pre-sanitized by the core with the same rules as `agent.send_message`.
-  - If the answer has no `session_id`, a factory finds its session by `title`: report the session with that `title` or `peer_name` (ASCII case is ignored). Otherwise it can join its Unit between 10 seconds and 2 minutes after the launch, and only if it is the one new session in its folder and no other launch of the agent is waiting there.
+  - If the answer has no `session_id`, a factory finds its session by `title`: report the session with that `title` or `peer_name` (ASCII case is ignored), and with the folder it was launched in as its `cwd`. A session that reports another `cwd` is not taken, as other factories use the same titles; one that reports none is. Without the title, a session can join its Unit only between 10 seconds and 2 minutes after the launch, and only if it reports that folder, is the one new session there, and no other launch of the agent is waiting there.
   - Returning `{"ok": false, "launch": "..."}` is reported as a launch failure (`StartSessionError::Launch`).
 - **Session resuming (`agent.resume_session`)**:
   - Only called when the plugin's manifest sets `supports_resume_session: true`, and only for a session that this plugin's own poll reported and that is `"close"` there (never for pushed-only sessions, and never for open ones: those are switched to instead).

@@ -201,26 +201,31 @@ panoptes --plugin ./target/release/examples/mock_custom_agent
 --list` shows the levels each model accepts. Claude Code cannot change it in a running session, so
 `model --set <model> --effort <level>` fails there without `--restart`. For Antigravity, `--list` prints one
 row per model with its levels (`gemini-4-neon`); full slugs such as `gemini-4-neon-high` still work as
-a model. With `--all`, a model needs `--agent` if the sessions belong to several agents.
+a model.
+
+A model belongs to one agent. `restart --all` and `model --all` with a model therefore change nothing and
+exit with status `1` if the matching sessions belong to several agents: choose one with `--agent`.
 
 A factory's Manager and Units run on the agent, model and effort of its blueprint. A Unit with an agent
 of its own takes nothing from the blueprint: what it leaves out is that agent's default. `add-unit
 --model` without `--agent` makes the blueprint's current agent the Unit's own. Saving a blueprint also
-updates its factory if that is running: open sessions carry on as they are, and the new settings apply
-to what is launched or restarted from then on. A restart keeps the session's model, though, and the
-effort that goes with it (see below).
+updates its factory if that is running, unless you rename the blueprint: open sessions carry on as they
+are, and the new settings apply to what is launched or restarted from then on. A restart keeps the
+session's model, though, and the effort that goes with it (see below). An attached document that does
+not exist is skipped without a warning, and the agent gets no access to its folder.
 
 `factory start` launches nothing if an agent it needs is not available or cannot receive messages, or
 if the factory cannot be saved. It then waits up to 30 seconds for the sessions it launched to appear
 and adds them to the factory; with `--json`, `result.session_id` names each one. It warns on stderr
-about any it did not find, and still exits with status `0`. Look at the window of such a session before you start the
-factory again, as it may be asking a question: it is not part of the factory, so another start would
-launch it a second time. Sessions that are in the factory and open are never launched again. If a
-launch fails, the command exits with status `1`, and the sessions launched before it stay.
+about any it did not find, and still exits with status `0`. Look at the window of such a session before
+you start the factory again, as it may be asking a question: it is not part of the factory, so another
+start would launch it a second time. Sessions that are in the factory and open are never launched
+again. If a launch fails, the command exits with status `1`, and the sessions launched before it stay.
 
 Close the dashboard before you run `factory start`, or restart it right after, before you change
 anything in it. An open dashboard does not see the sessions the command adds to the factory, and removes
-them from it the next time it saves.
+them from it the next time it saves. The same goes for what `factory create`, `add-unit`, `remove-unit`
+and `delete` change.
 
 The Manager never has sub-agents, nor does a Unit without `--sub-unit`. Claude Code enforces this.
 Antigravity cannot, so there it is only a rule in the prompt; the editors, `factory create`, `add-unit`,
@@ -236,9 +241,12 @@ also gets its access to the attached documents back and, in Claude Code, its sub
 effort: the one the factory sets, if it still sets the model the session was launched on, or else the
 one the session was launched with. If you do pick a model, that effort no longer applies, now or later:
 without `--effort`, the agent's default does. `panoptes` cannot tell if you changed the model inside the
-session, with `/model` for example. The block and the documents stay either way, and a session whose
-Unit was removed is reopened without sub-agents. Restarting works the same way, and so do the
-dashboard's `s`, `R` and `M`.
+session, with `/model` for example. The block and the documents stay either way. A session whose Unit was
+removed is reopened without sub-agents, even if the Unit allowed them, and without the documents. A
+session that is no longer part of the factory gets nothing back, not even the block: one that you moved
+to another tab, one whose factory tab you deleted, or a closed one that a newer session of the same Unit
+(or a new Manager) has replaced. Restarting works the same way, and so do the dashboard's `s`, `R` and
+`M`.
 
 ### Options
 
@@ -297,8 +305,8 @@ On the dashboard:
 | `+` | Open the "Start New Session" dialog (sessions started from a group tab are automatically attached to that group): `←/→` or `1`-`9` chooses the agent, `Tab`/`↓`/`↑` moves between Agent, Folder and the optional Prompt, `Enter` starts, `Esc` cancels |
 | `i` / `m` | Open the conversation window and write a message to the selected session |
 | `s` | Switch to the selected session's terminal tab/window; on a closed session that its provider can resume, resume it in a new tab/window instead (the footer then reads `s: Resume`) |
-| `R` | Open the "Restart Session" dialog (selected session or all eligible sessions in the active tab, with an optional model and effort level: `↑/↓` picks the model, `←/→` in the Effort field one of the levels it supports). A model is passed only to sessions of the selected session's agent |
-| `M` | Open the "Select Model" dialog (selected session or all eligible sessions in the active tab): pick a model and optionally an effort level, then apply them live (`/model`) or by a restart (`--model`). For the whole tab, that is every session of the same agent. Picking an effort level moves the mode to Restart if the agent can restart sessions, because not every agent can change it live. You can move it back: Antigravity then changes both live, while Claude Code refuses. In Claude Code, a live switch also saves the model as the default for new sessions; a restart does not |
+| `R` | Open the "Restart Session" dialog (selected session or all eligible sessions in the active tab, with an optional model and effort level: `↑/↓` picks the model, `←/→` in the Effort field one of the levels it supports). If you pick a model for the whole tab, only sessions of the selected session's agent are restarted, and the dashboard says how many it left out |
+| `M` | Open the "Select Model" dialog (selected session or all eligible sessions in the active tab): pick a model and optionally an effort level, then apply them live (`/model`) or by a restart (`--model`). For the whole tab, that is every session of the selected session's agent; the dashboard says how many others it left out. Picking an effort level moves the mode to Restart if the agent can restart sessions, because not every agent can change it live. You can move it back: Antigravity then changes both live, while Claude Code refuses. In Claude Code, a live switch also saves the model as the default for new sessions; a restart does not |
 | `x` | Dismiss the selected session tile for this run (asks for confirmation; completely detached from `D` group deletion) |
 | `c` | Hide / show `close` sessions |
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
