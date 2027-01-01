@@ -171,7 +171,7 @@ impl FactoryStore {
         let group = tab_groups.group_for(&session.agent_id, &session.session_id)?;
         let instance = self.instance(group)?;
         let blueprint = FactoryBlueprint::from_instance(instance);
-        if tab_groups.is_control_plane(&session.agent_id, &session.session_id) {
+        if tab_groups.was_control_plane(&session.agent_id, &session.session_id) {
             return Some(DefaultFactoryBackend.manager_launch(&blueprint));
         }
         let bound = instance
@@ -598,19 +598,27 @@ mod tests {
     }
 
     #[test]
-    fn a_new_manager_ends_the_records_of_replaced_sessions() {
-        let (mut store, _) = running_factory();
-        let launched = ModelChoice::new(Some("big"), None);
+    fn replaced_sessions_keep_their_restrictions_and_documents() {
+        let (mut store, mut groups) = running_factory();
+        let bp = FactoryBlueprint::from_instance(store.instance("Acme").unwrap());
+        store.start_instance(&bp, "Acme");
         store.bind_unit_session("Acme", "A", session("alpha", "a2"));
-        assert!(store.record_model("Acme", &session("alpha", "a2"), &launched));
-        assert!(store.record_model("Acme", &session("alpha", "mgr2"), &launched));
-        let known: Vec<&str> = store
-            .instance("Acme")
-            .unwrap()
-            .launched_models
-            .iter()
-            .map(|known| known.session_id.as_str())
-            .collect();
-        assert_eq!(known, ["b", "a2", "mgr2"]);
+        groups.assign_session("alpha", "a2", Some("Acme")).unwrap();
+        groups
+            .set_control_plane("Acme", Some(session("alpha", "mgr2")))
+            .unwrap();
+        for (id, documents) in [
+            ("a", &["/docs/a.md"][..]),
+            ("a2", &["/docs/a.md"]),
+            ("mgr", &[]),
+            ("mgr2", &[]),
+        ] {
+            let none = ModelChoice::default();
+            let options = store.reopen_options(&groups, &session("alpha", id), &none);
+            assert_eq!(options.allow_subagents, Some(false), "{id}");
+            assert_eq!(options.context_files, documents, "{id}");
+            let effort = ["a", "mgr"].contains(&id).then_some("high");
+            assert_eq!(options.model, ModelChoice::new(None, effort), "{id}");
+        }
     }
 }

@@ -659,11 +659,9 @@ impl FactoryStore {
                 session.title = factory_manager_title(group);
                 continue;
             }
-            if let Some(binding) = instance
-                .unit_sessions
-                .iter()
-                .find(|b| b.agent_id == session.agent_id && b.session_id == session.session_id)
-            {
+            if let Some(binding) = instance.unit_sessions.iter().find(|b| {
+                !b.replaced && b.agent_id == session.agent_id && b.session_id == session.session_id
+            }) {
                 session.title = binding.unit_title.clone();
             }
         }

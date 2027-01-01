@@ -402,19 +402,31 @@ fn cli_factory_ask_delivers_message_to_factory_manager() {
     mgr.stop();
 }
 
-/// Waits until the agent launched for `session_id` has reported itself.
-fn wait_until_idle(rig: &SimRig, session_id: &str) {
+/// Waits until `session_id` is listed with `status`.
+fn wait_for_status(rig: &SimRig, session_id: &str, status: &str) {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let state = json_stdout(rig.panoptes_cmd().args(["list", "--json"]));
         let sessions = state["sessions"].as_array().unwrap();
         if sessions
             .iter()
-            .any(|s| s["session_id"] == session_id && s["status"] == "idle")
+            .any(|s| s["session_id"] == session_id && s["status"] == status)
         {
             return;
         }
         assert!(Instant::now() < deadline, "{state}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Waits until the conversation of `session_id` has the `reply`.
+fn wait_for_reply(rig: &SimRig, session_id: &str, reply: &str) {
+    let projects = rig.fixture().home().join(".claude/projects");
+    let project = fs::read_dir(projects).unwrap().next().unwrap().unwrap();
+    let transcript = project.path().join(format!("{session_id}.jsonl"));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fs::read_to_string(&transcript).is_ok_and(|text| text.contains(reply)) {
+        assert!(Instant::now() < deadline, "{}", transcript.display());
         thread::sleep(Duration::from_millis(50));
     }
 }
@@ -513,7 +525,7 @@ fn cli_restart_and_resume_keep_what_the_factory_set() {
         let mut wanted = vec![format!("--resume={session_id}")];
         wanted.extend(expected.iter().map(|arg| arg.to_string()));
         assert_eq!(args[0], wanted, "{command} {extra:?}");
-        wait_until_idle(&rig, session_id);
+        wait_for_status(&rig, session_id, "idle");
     }
 }
 
@@ -571,5 +583,61 @@ fn cli_factory_help_names_a_model_list_command_that_works() {
             .assert()
             .success()
             .stdout(contains("`panoptes model --list <AGENT_ID>`"));
+    }
+}
+
+#[test]
+fn cli_resume_keeps_the_block_of_sessions_that_a_later_start_replaced() {
+    let rig = SimRig::new();
+    let cwd = rig.project_dir().display().to_string();
+    let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
+    factory(&["create", "Acme", "--cwd", &cwd]).success();
+    factory(&["add-unit", "Acme", "--title", "API", "--role", "Builds"]).success();
+    let start = || -> Vec<String> {
+        let started = json_stdout(
+            rig.panoptes_cmd()
+                .args(["factory", "start", "Acme", "--json"]),
+        );
+        let launched = started["launched"].as_array().unwrap();
+        let id = |launch: &serde_json::Value| {
+            launch["result"]["session_id"].as_str().map(str::to_string)
+        };
+        launched.iter().map(|launch| id(launch).unwrap()).collect()
+    };
+    let replaced = start();
+    assert_eq!(replaced.len(), 2);
+    for session_id in &replaced {
+        wait_for_status(&rig, session_id, "idle");
+        // Without a message of its own, a Unit's session is not listed once it is closed.
+        rig.panoptes_cmd()
+            .args(["send", session_id, "hello"])
+            .assert()
+            .success();
+        wait_for_reply(&rig, session_id, "echo: hello");
+    }
+    for pid in wait_for_spawned_count(&rig, 2, Duration::from_secs(15)) {
+        fs::write(rig.terminal().state_dir().join(format!("stop_{pid}")), "").unwrap();
+    }
+    for session_id in &replaced {
+        wait_for_status(&rig, session_id, "close");
+    }
+    assert_eq!(start().len(), 2);
+
+    let mut known: HashSet<u32> = wait_for_spawned_count(&rig, 4, Duration::from_secs(15))
+        .into_iter()
+        .collect();
+    for session_id in &replaced {
+        rig.panoptes_cmd()
+            .args(["resume", session_id])
+            .assert()
+            .success();
+        let mut pids = wait_for_spawned_count(&rig, 1, Duration::from_secs(15));
+        pids.retain(|pid| known.insert(*pid));
+        let args = wait_for_args_logs(&rig, &pids, Duration::from_secs(15));
+        let wanted = [
+            format!("--resume={session_id}"),
+            "--disallowed-tools=Agent,Task".into(),
+        ];
+        assert_eq!(args, [wanted]);
     }
 }

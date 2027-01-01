@@ -17,6 +17,9 @@ pub struct UnitSessionBinding {
     /// The unit was removed since. Kept so that the session's restrictions are, too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// A newer session works as the unit. Kept so that this one's restrictions are, too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
 }
 
 /// The model and effort a factory launched a session with.
@@ -55,7 +58,7 @@ pub enum UnitEdit {
 }
 
 impl UnitSessionBinding {
-    /// Whether the session works as the unit titled `unit_title`.
+    /// Whether the session works, or has worked, as the unit titled `unit_title`.
     pub fn is_for(&self, unit_title: &str) -> bool {
         !self.removed && self.unit_title.eq_ignore_ascii_case(unit_title)
     }
@@ -77,8 +80,8 @@ impl FactoryStore {
             .map(|(_, instance)| instance)
     }
 
-    /// Records what the factory `group` launched `session` on; a unit is bound first. Returns
-    /// whether there was anything to record.
+    /// Records what the factory `group` launched `session` on. Returns whether there was
+    /// anything to record.
     pub fn record_model(
         &mut self,
         group: &str,
@@ -88,14 +91,9 @@ impl FactoryStore {
         let (Some(instance), Some(model)) = (self.instance_mut(group), &launched.model) else {
             return false;
         };
-        let is_unit =
-            |known: &dyn Fn(&UnitSessionBinding) -> bool| instance.unit_sessions.iter().any(known);
-        let manager = !is_unit(&|bound| bound.endpoint() == *session);
-        // A new Manager replaces the one before, and ends the records of replaced units.
-        instance.launched_models.retain(|known| {
-            let unit = is_unit(&|bound| known.is_of(&bound.endpoint()));
-            !known.is_of(session) && (unit || !manager)
-        });
+        instance
+            .launched_models
+            .retain(|known| !known.is_of(session));
         instance.launched_models.push(LaunchedModel {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
@@ -137,7 +135,8 @@ impl FactoryStore {
         self.upsert_instance(instance);
     }
 
-    /// Binds a launched session endpoint to `unit_title` inside the factory instance `group`.
+    /// Binds a launched session endpoint to `unit_title` inside the factory instance `group`,
+    /// in place of the session that worked as it so far.
     pub fn bind_unit_session(
         &mut self,
         group: &str,
@@ -147,14 +146,16 @@ impl FactoryStore {
         let Some(instance) = self.instance_mut(group) else {
             return false;
         };
-        instance
-            .unit_sessions
-            .retain(|b| !b.is_for(unit_title) && b.endpoint() != endpoint);
+        instance.unit_sessions.retain(|b| b.endpoint() != endpoint);
+        for bound in &mut instance.unit_sessions {
+            bound.replaced |= bound.is_for(unit_title);
+        }
         instance.unit_sessions.push(UnitSessionBinding {
             unit_title: unit_title.to_string(),
             agent_id: endpoint.agent_id,
             session_id: endpoint.session_id,
             removed: false,
+            replaced: false,
         });
         true
     }
@@ -170,7 +171,7 @@ impl FactoryStore {
         let binding = instance
             .unit_sessions
             .iter()
-            .find(|b| b.is_for(unit_title))?;
+            .find(|b| !b.replaced && b.is_for(unit_title))?;
         sessions.iter().find(|s| {
             s.agent_id == binding.agent_id
                 && s.session_id == binding.session_id

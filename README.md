@@ -243,10 +243,10 @@ one the session was launched with. If you do pick a model, that effort no longer
 without `--effort`, the agent's default does. `panoptes` cannot tell if you changed the model inside the
 session, with `/model` for example. The block and the documents stay either way. A session whose Unit was
 removed is reopened without sub-agents, even if the Unit allowed them, and without the documents. A
-session that is no longer part of the factory gets nothing back, not even the block: one that you moved
-to another tab, one whose factory tab you deleted, or a closed one that a newer session of the same Unit
-(or a new Manager) has replaced. Restarting works the same way, and so do the dashboard's `s`, `R` and
-`M`.
+closed session that a newer one of the same Unit (or a new Manager) has replaced still counts as part of
+the factory, and gets all of this back too. A session that no longer does gets nothing back, not even the
+block: one that you moved to another tab, or one whose factory tab you deleted. Restarting works the same
+way, and so do the dashboard's `s`, `R` and `M`.
 
 ### Options
 
