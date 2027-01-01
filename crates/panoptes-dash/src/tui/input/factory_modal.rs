@@ -1,5 +1,6 @@
 //! Keys and paste handling for [`FactoryModalState`].
 
+use super::factory_model::FactoryModelOutcome;
 use crate::factories::FactoryStore;
 use crate::tui::action::Action;
 use crate::tui::keymap::{
@@ -117,6 +118,7 @@ impl FactoryModalState {
                         bp.next_field();
                         Transition::None
                     }
+                    BlueprintField::RunsOn => Transition::Action(Action::OpenFactoryModelPicker),
                     BlueprintField::Units => {
                         let unit = if let Some(existing) = bp.units.get(bp.selected_unit) {
                             UnitEditorState::from_unit(bp.selected_unit, existing)
@@ -145,6 +147,7 @@ impl FactoryModalState {
                         }
                         Transition::None
                     }
+                    BlueprintField::RunsOn => Transition::None,
                     BlueprintField::Units => {
                         match cmd {
                             EditCommand::Down => bp.step_unit(true),
@@ -173,6 +176,11 @@ impl FactoryModalState {
                                 let mut buf = [0u8; 4];
                                 if bp.cwd.insert_str(ch.encode_utf8(&mut buf)) > 0 {
                                     bp.error = None;
+                                }
+                            }
+                            BlueprintField::RunsOn => {
+                                if ch == ' ' {
+                                    return Some(Action::OpenFactoryModelPicker);
                                 }
                             }
                             BlueprintField::Units => match ch {
@@ -264,6 +272,7 @@ impl FactoryModalState {
                         }
                         Transition::None
                     }
+                    UnitField::RunsOn => Transition::Action(Action::OpenFactoryModelPicker),
                     UnitField::WorkInSubUnit => {
                         unit.work_in_sub_unit = !unit.work_in_sub_unit;
                         Transition::None
@@ -338,7 +347,7 @@ impl FactoryModalState {
                         }
                         Transition::None
                     }
-                    UnitField::Save => Transition::None,
+                    UnitField::RunsOn | UnitField::Save => Transition::None,
                 },
                 None => {
                     if let Some(ch) = typed_char(&key) {
@@ -381,11 +390,21 @@ impl FactoryModalState {
                                     unit.work_in_sub_unit = !unit.work_in_sub_unit;
                                 }
                             }
+                            UnitField::RunsOn => {
+                                if ch == ' ' {
+                                    return Some(Action::OpenFactoryModelPicker);
+                                }
+                            }
                             UnitField::Save => {}
                         }
                     }
                     Transition::None
                 }
+            },
+            FactoryModalView::ModelPicker(picker) => match picker.handle_key(key) {
+                FactoryModelOutcome::Stay(Some(action)) => Transition::Action(action),
+                FactoryModelOutcome::Stay(None) => Transition::None,
+                FactoryModelOutcome::Leave(view) => Transition::ToView(view),
             },
         };
 
@@ -403,6 +422,7 @@ impl FactoryModalState {
     pub fn paste(&mut self, text: &str) {
         match &mut self.view {
             FactoryModalView::List { .. } => {}
+            FactoryModalView::ModelPicker(picker) => picker.paste(text),
             FactoryModalView::BlueprintEditor(bp) => match bp.focus {
                 BlueprintField::Name => {
                     if bp.name.insert_str(text) > 0 {
@@ -414,7 +434,7 @@ impl FactoryModalState {
                         bp.error = None;
                     }
                 }
-                BlueprintField::Units | BlueprintField::Actions => {}
+                BlueprintField::RunsOn | BlueprintField::Units | BlueprintField::Actions => {}
             },
             FactoryModalView::UnitEditor { unit, .. } => match unit.focus {
                 UnitField::Title => {
@@ -432,7 +452,10 @@ impl FactoryModalState {
                         unit.error = None;
                     }
                 }
-                UnitField::DocumentList | UnitField::WorkInSubUnit | UnitField::Save => {}
+                UnitField::RunsOn
+                | UnitField::DocumentList
+                | UnitField::WorkInSubUnit
+                | UnitField::Save => {}
             },
         }
     }

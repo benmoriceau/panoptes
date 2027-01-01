@@ -2015,6 +2015,7 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
     type_text(&mut app, "Backend API");
     press(&mut app, key(KeyCode::Tab)); // Role
     type_text(&mut app, "Builds HTTP endpoints");
+    press(&mut app, key(KeyCode::Tab)); // RunsOn
     press(&mut app, key(KeyCode::Tab)); // DocumentInput
     type_text(&mut app, "/docs/api.md");
     press(&mut app, key(KeyCode::Enter)); // attach doc
@@ -2149,6 +2150,110 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
     assert!(app.factories.blueprint("Acme").is_some());
 }
 
+fn models_loaded(app: &mut App, agent_id: &str, id: &str, levels: &[&str]) {
+    let result = Ok(vec![crate::tui::test_support::model_option(id, levels)]);
+    let agent_id = agent_id.to_string();
+    handle(app, AppEvent::ModelsLoaded { agent_id, result });
+}
+
+fn model_load(agent_id: &str) -> [Effect; 1] {
+    [Effect::LoadModels {
+        agent_id: agent_id.into(),
+    }]
+}
+
+#[test]
+fn factory_editors_choose_what_the_manager_and_each_unit_run_on() {
+    let mut app = factory_ready_app();
+    press(&mut app, key(KeyCode::Char('F')));
+    press(&mut app, key(KeyCode::Char('n')));
+    type_text(&mut app, "Acme");
+
+    // The blueprint: a model and level of the default agent.
+    press(&mut app, key(KeyCode::Tab));
+    press(&mut app, key(KeyCode::Tab));
+    assert_eq!(
+        press(&mut app, key(KeyCode::Enter)),
+        model_load("claude-code")
+    );
+    models_loaded(&mut app, "claude-code", "opus", &["low", "high"]);
+    press(&mut app, key(KeyCode::Down));
+    press(&mut app, key(KeyCode::Tab));
+    press(&mut app, key(KeyCode::Right));
+    press(&mut app, key(KeyCode::Enter));
+
+    // A unit on another agent. A list that arrives for an agent left behind is ignored.
+    press(&mut app, ctrl('a'));
+    type_text(&mut app, "API");
+    press(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "Builds");
+    press(&mut app, key(KeyCode::Tab));
+    assert_eq!(press(&mut app, key(KeyCode::Enter)), []);
+    assert_eq!(
+        press(&mut app, key(KeyCode::Left)),
+        model_load("claude-code")
+    );
+    assert_eq!(press(&mut app, key(KeyCode::Right)), []);
+    assert_eq!(press(&mut app, key(KeyCode::Right)), model_load(AGENT_ID));
+    models_loaded(&mut app, "claude-code", "opus", &["low", "high"]);
+    models_loaded(&mut app, AGENT_ID, "alpha-1", &[]);
+    press(&mut app, key(KeyCode::Down));
+    press(&mut app, key(KeyCode::Enter));
+    press(&mut app, ctrl('s'));
+
+    let starts: Vec<_> = press(&mut app, ctrl('r'))
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::StartSession {
+                agent_id, params, ..
+            } => Some((agent_id, params.model, params.effort)),
+            _ => None,
+        })
+        .collect();
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(
+        starts,
+        [
+            ("claude-code".into(), some("opus"), some("low")),
+            (AGENT_ID.into(), some("alpha-1"), None),
+        ]
+    );
+    let instance = app.factories.instance("Acme").unwrap();
+    assert_eq!(instance.model.as_deref(), Some("opus"));
+}
+
+#[test]
+fn leaving_the_factory_model_dialog_keeps_the_saved_choice() {
+    let mut app = factory_ready_app();
+    let blueprint = crate::factories::FactoryBlueprint {
+        agent_id: "gone".into(),
+        model: Some("m".into()),
+        effort: Some("high".into()),
+        ..crate::factories::FactoryBlueprint::new("Acme", None)
+    };
+    app.factories.save_blueprint(&blueprint, None).unwrap();
+    press(&mut app, key(KeyCode::Char('F')));
+    press(&mut app, key(KeyCode::Char('e')));
+
+    // Confirmed before any model list arrives, then left with Esc after changing the agent.
+    for leave in [KeyCode::Enter, KeyCode::Esc] {
+        act(&mut app, Action::OpenFactoryModelPicker);
+        if leave == KeyCode::Esc {
+            press(&mut app, ctrl('u'));
+            press(&mut app, key(KeyCode::BackTab));
+            press(&mut app, key(KeyCode::Right));
+        }
+        press(&mut app, key(leave));
+        let Modal::Factory(modal) = &app.modal else {
+            panic!("the factory editor is closed");
+        };
+        let crate::tui::state::FactoryModalView::BlueprintEditor(editor) = &modal.view else {
+            panic!("not back in the editor");
+        };
+        assert_eq!(editor.to_blueprint(), blueprint);
+    }
+}
+
 #[test]
 fn factory_refuses_starting_empty_blueprint_or_colliding_group() {
     let mut app = factory_ready_app();
@@ -2167,6 +2272,8 @@ fn factory_refuses_starting_empty_blueprint_or_colliding_group() {
         attached_documents: Vec::new(),
         work_in_sub_unit: false,
         agent_id: None,
+        model: None,
+        effort: None,
     });
     app.factories.save_blueprint(&taken_bp, None).unwrap();
     let effects = act(&mut app, Action::StartFactory("Taken".into()));
@@ -2185,6 +2292,8 @@ fn plus_on_factory_tab_opens_unit_editor_and_adds_unit_to_blueprint() {
         attached_documents: Vec::new(),
         work_in_sub_unit: false,
         agent_id: None,
+        model: None,
+        effort: None,
     });
     app.factories.save_blueprint(&bp, None).unwrap();
     app.tab_groups.create_group("Acme").unwrap();
@@ -2193,6 +2302,8 @@ fn plus_on_factory_tab_opens_unit_editor_and_adds_unit_to_blueprint() {
             group: "Acme".into(),
             blueprint_name: "Acme".into(),
             agent_id: "claude-code".into(),
+            model: None,
+            effort: None,
             cwd: Some("/tmp/acme".into()),
             units: bp.units.clone(),
             started: true,
@@ -2229,6 +2340,8 @@ fn factory_tab_renders_summary_manager_input_and_tiles() {
         attached_documents: Vec::new(),
         work_in_sub_unit: false,
         agent_id: None,
+        model: None,
+        effort: None,
     });
     app.factories.save_blueprint(&bp, None).unwrap();
     app.tab_groups.create_group("Acme").unwrap();
@@ -2251,6 +2364,8 @@ fn factory_tab_renders_summary_manager_input_and_tiles() {
             group: "Acme".into(),
             blueprint_name: "Acme".into(),
             agent_id: "claude-code".into(),
+            model: None,
+            effort: None,
             cwd: Some("/tmp/acme".into()),
             units: bp.units.clone(),
             started: true,

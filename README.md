@@ -184,8 +184,8 @@ panoptes summary get [<group>] [--json]
 panoptes summary clear <group> [--json]
 
 # Create, inspect, start, and message factories (blueprints, restricted Manager, and Units)
-panoptes factory create <name> [--cwd <dir>] [--json]
-panoptes factory add-unit <factory> --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--json]
+panoptes factory create <name> [--cwd <dir>] [--agent <id>] [--model <model> [--effort <level>]] [--json]
+panoptes factory add-unit <factory> --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--agent <id>] [--model <model> [--effort <level>]] [--json]
 panoptes factory remove-unit <factory> "<unit title>" [--json]
 panoptes factory list [--json]
 panoptes factory show <name> [--json]
@@ -202,6 +202,9 @@ panoptes --plugin ./target/release/examples/mock_custom_agent
 `model --set <model> --effort <level>` needs `--restart` there. For Antigravity, `--list` prints one
 row per model with its levels (`gemini-4-neon`); full slugs such as `gemini-4-neon-high` still work as
 a model.
+
+A factory's Manager and Units run on the agent, model and effort of its blueprint. A Unit with an agent
+of its own takes nothing from the blueprint: what it leaves out is that agent's default.
 
 Resuming runs the agent CLI's own resume command in a new tab, pane or window of your terminal:
 `claude --resume=<id>` in the directory the session started in for Claude Code,
@@ -257,7 +260,7 @@ On the dashboard:
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `n` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
-| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, and start a factory with its fixed dispatch-only **Factory Manager**). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to the factory, and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
+| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort on the **Runs on** row of the blueprint and of each Unit, and start a factory with its fixed dispatch-only **Factory Manager**). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to the factory, and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |

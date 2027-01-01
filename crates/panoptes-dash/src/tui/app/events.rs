@@ -4,7 +4,8 @@
 use super::App;
 use crate::tui::action::Effect;
 use crate::tui::state::{
-    ComposerState, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, find_session,
+    ComposerState, FactoryModalView, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS,
+    find_session,
 };
 use panoptes_dash_protocol::{
     DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
@@ -152,6 +153,11 @@ impl App {
                 dialog
                     .picker
                     .set_models(models, dialog.current_model.as_deref());
+            }
+            Modal::Factory(modal) => {
+                if let FactoryModalView::ModelPicker(dialog) = &mut modal.view {
+                    dialog.models_loaded(agent_id, models);
+                }
             }
             _ => {}
         }

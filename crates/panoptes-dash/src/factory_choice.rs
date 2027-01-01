@@ -1,0 +1,239 @@
+//! Which agent, model and effort level each session of a factory runs on.
+
+use crate::factories::{FactoryBlueprint, FactoryError, FactoryInstance, UnitSpec};
+use panoptes_dash_core::adapter::ModelChoice;
+use panoptes_dash_protocol::ProviderManifest;
+
+/// An agent, with the model and effort to run it on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentChoice {
+    /// Provider `agent_id`.
+    pub agent_id: String,
+    /// Model and effort, each `None` for the agent's default.
+    pub model: ModelChoice,
+}
+
+impl AgentChoice {
+    /// `<agent> · <model> · <effort>`, with the agent's display name if `providers` has it.
+    pub fn label(&self, providers: &[ProviderManifest]) -> String {
+        let agent = agent_name(&self.agent_id, providers);
+        let model = self.model.model.as_deref().unwrap_or("(its default)");
+        match &self.model.effort {
+            Some(effort) => format!("{agent} · {model} · {effort}"),
+            None => format!("{agent} · {model}"),
+        }
+    }
+}
+
+/// The display name of `agent_id`, or the id itself if `providers` does not have it.
+pub fn agent_name<'a>(agent_id: &'a str, providers: &'a [ProviderManifest]) -> &'a str {
+    providers
+        .iter()
+        .find(|provider| provider.agent_id == agent_id)
+        .map_or(agent_id, |provider| provider.display_name.as_str())
+}
+
+/// Validates a model and effort. An effort needs a model, since levels differ between models.
+pub fn checked_model(
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<ModelChoice, FactoryError> {
+    let choice = ModelChoice::new(model, effort)
+        .validated(FactoryError::InvalidModel, FactoryError::InvalidEffort)?;
+    if choice.effort.is_some() && choice.model.is_none() {
+        return Err(FactoryError::InvalidEffort("it needs a model".into()));
+    }
+    Ok(choice)
+}
+
+impl UnitSpec {
+    /// The unit's own choice, or `None` if it runs on its factory's.
+    pub fn own_choice(&self) -> Option<AgentChoice> {
+        let agent_id = self
+            .agent_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())?;
+        Some(AgentChoice {
+            agent_id: agent_id.to_string(),
+            model: ModelChoice::new(self.model.as_deref(), self.effort.as_deref()),
+        })
+    }
+
+    /// Validates the unit's model and effort, which need an agent of its own.
+    pub fn checked_model(&self) -> Result<ModelChoice, FactoryError> {
+        let choice = checked_model(self.model.as_deref(), self.effort.as_deref())?;
+        if choice.model.is_some() && self.own_choice().is_none() {
+            return Err(FactoryError::InvalidModel("it needs an agent".into()));
+        }
+        Ok(choice)
+    }
+}
+
+impl FactoryBlueprint {
+    /// What the Factory Manager runs on.
+    pub fn manager_choice(&self) -> AgentChoice {
+        AgentChoice {
+            agent_id: self.agent_id.clone(),
+            model: ModelChoice::new(self.model.as_deref(), self.effort.as_deref()),
+        }
+    }
+
+    /// What `unit` runs on: its own choice, or all of the factory's.
+    pub fn choice_for(&self, unit: &UnitSpec) -> AgentChoice {
+        unit.own_choice().unwrap_or_else(|| self.manager_choice())
+    }
+
+    /// The first agent this factory needs that is not among `providers` or cannot start
+    /// sessions.
+    pub fn missing_agent(&self, providers: &[ProviderManifest]) -> Option<String> {
+        let units = self.units.iter().map(|unit| self.choice_for(unit));
+        std::iter::once(self.manager_choice())
+            .chain(units)
+            .map(|choice| choice.agent_id)
+            .find(|agent_id| {
+                !providers
+                    .iter()
+                    .any(|p| p.agent_id == *agent_id && p.supports_start_session)
+            })
+    }
+
+    /// A blueprint with the definition `instance` runs on.
+    pub fn from_instance(instance: &FactoryInstance) -> Self {
+        Self {
+            name: instance.group.clone(),
+            cwd: instance.cwd.clone(),
+            agent_id: instance.agent_id.clone(),
+            model: instance.model.clone(),
+            effort: instance.effort.clone(),
+            units: instance.units.clone(),
+        }
+    }
+}
+
+impl FactoryInstance {
+    /// A started instance of `blueprint` in the tab group `group`.
+    pub fn started(blueprint: &FactoryBlueprint, group: &str) -> Self {
+        let mut instance = Self {
+            group: group.to_string(),
+            blueprint_name: blueprint.name.clone(),
+            agent_id: String::new(),
+            model: None,
+            effort: None,
+            cwd: None,
+            units: Vec::new(),
+            started: true,
+            unit_sessions: Vec::new(),
+        };
+        instance.adopt(blueprint);
+        instance
+    }
+
+    /// Takes over the folder, choices and units of `blueprint`.
+    pub fn adopt(&mut self, blueprint: &FactoryBlueprint) {
+        self.cwd.clone_from(&blueprint.cwd);
+        self.agent_id.clone_from(&blueprint.agent_id);
+        self.model.clone_from(&blueprint.model);
+        self.effort.clone_from(&blueprint.effort);
+        self.units.clone_from(&blueprint.units);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    fn unit(agent: Option<&str>, model: Option<&str>, effort: Option<&str>) -> UnitSpec {
+        UnitSpec {
+            title: "API".into(),
+            role: "Builds".into(),
+            agent_id: agent.map(str::to_string),
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+            ..UnitSpec::default()
+        }
+    }
+
+    fn blueprint() -> FactoryBlueprint {
+        FactoryBlueprint {
+            agent_id: "alpha".into(),
+            model: Some("big".into()),
+            effort: Some("high".into()),
+            ..FactoryBlueprint::new("Acme", None)
+        }
+    }
+
+    #[rstest]
+    #[case::inherits_everything(None, None, None, "alpha · big · high")]
+    #[case::blank_agent_inherits(Some(" "), None, None, "alpha · big · high")]
+    #[case::own_agent_takes_no_model_from_the_factory(
+        Some("beta"),
+        None,
+        None,
+        "beta · (its default)"
+    )]
+    #[case::same_agent_own_default(Some("alpha"), None, None, "alpha · (its default)")]
+    #[case::own_model(Some("alpha"), Some("small"), None, "alpha · small")]
+    #[case::own_model_and_effort(Some("beta"), Some("small"), Some("low"), "beta · small · low")]
+    fn a_unit_runs_on_its_own_choice_or_the_factorys(
+        #[case] agent: Option<&str>,
+        #[case] model: Option<&str>,
+        #[case] effort: Option<&str>,
+        #[case] expected: &str,
+    ) {
+        let choice = blueprint().choice_for(&unit(agent, model, effort));
+        assert_eq!(choice.label(&[]), expected);
+    }
+
+    #[test]
+    fn an_effort_needs_a_model_and_a_units_model_needs_an_agent() {
+        assert!(matches!(
+            checked_model(None, Some("high")),
+            Err(FactoryError::InvalidEffort(_))
+        ));
+        assert!(matches!(
+            checked_model(Some("--bad"), None),
+            Err(FactoryError::InvalidModel(_))
+        ));
+        assert!(matches!(
+            unit(None, Some("big"), None).checked_model(),
+            Err(FactoryError::InvalidModel(_))
+        ));
+        assert!(
+            unit(Some("alpha"), Some("big"), Some("low"))
+                .checked_model()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_missing_agent_is_named() {
+        let mut bp = blueprint();
+        bp.units.push(unit(Some("beta"), None, None));
+        let mut alpha = crate::tui::test_support::sample_dashboard()
+            .providers
+            .remove(0);
+        alpha.agent_id = "alpha".into();
+        let beta = ProviderManifest {
+            agent_id: "beta".into(),
+            ..alpha.clone()
+        };
+        let silent_beta = ProviderManifest {
+            supports_start_session: false,
+            ..beta.clone()
+        };
+
+        let missing = |providers: &[ProviderManifest]| bp.missing_agent(providers);
+        assert_eq!(missing(&[alpha.clone(), beta]), None);
+        assert_eq!(missing(&[alpha, silent_beta]).as_deref(), Some("beta"));
+        assert_eq!(missing(&[]).as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn an_instance_carries_the_choices_both_ways() {
+        let mut bp = blueprint();
+        bp.units.push(unit(Some("beta"), Some("small"), None));
+        let instance = FactoryInstance::started(&bp, "Acme");
+        assert_eq!(FactoryBlueprint::from_instance(&instance), bp);
+    }
+}

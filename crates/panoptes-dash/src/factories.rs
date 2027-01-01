@@ -1,10 +1,10 @@
 //! Factory blueprints and active factory instances (`<config_dir>/panoptes/factories.json`).
 //!
 //! A **Factory** is a blueprint-driven session group managed by a non-customizable Factory
-//! Manager (a strictly restricted Control Plane). Each unit currently runs on Claude Code
-//! (`DEFAULT_FACTORY_AGENT_ID`), while the data model and [`FactoryBackend`] trait keep the
-//! provider configurable so future factory types and agents can plug in cleanly.
+//! Manager (a strictly restricted Control Plane). `factory_choice` decides which agent, model and
+//! effort each session runs on; [`DEFAULT_FACTORY_AGENT_ID`] is the agent of a new blueprint.
 
+use crate::factory_choice::checked_model;
 use crate::factory_prompts::{factory_manager_prompt, factory_manager_title, factory_unit_prompt};
 use crate::tab_groups::{MAX_TAB_GROUP_NAME_CHARS, TabGroupError, TabGroupStore};
 use panoptes_dash_core::state_file::{StateFile, StateFileError};
@@ -16,9 +16,6 @@ use thiserror::Error;
 
 /// Default agent provider used for factory managers and units.
 pub const DEFAULT_FACTORY_AGENT_ID: &str = "claude-code";
-
-/// Human-readable name for the default factory provider.
-pub const DEFAULT_FACTORY_AGENT_LABEL: &str = "Claude Code";
 
 /// Maximum length (in Unicode scalar values) allowed for a unit's title.
 pub const MAX_UNIT_TITLE_CHARS: usize = 64;
@@ -77,6 +74,12 @@ pub enum FactoryError {
     /// An attached document path is invalid (contains control characters or is too long).
     #[error("Invalid document path: {0}")]
     InvalidDocumentPath(String),
+    /// A model name is malformed, or a unit has one without an agent of its own.
+    #[error("Invalid model: {0}")]
+    InvalidModel(String),
+    /// An effort level is malformed or has no model.
+    #[error("Invalid effort: {0}")]
+    InvalidEffort(String),
     /// The factory working directory is invalid.
     #[error("Invalid working directory: {0}")]
     InvalidCwd(String),
@@ -101,7 +104,7 @@ impl From<TabGroupError> for FactoryError {
 }
 
 /// Specification of one Unit inside a [`FactoryBlueprint`] or [`FactoryInstance`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitSpec {
     /// Tile title for this unit's session.
     pub title: String,
@@ -113,19 +116,15 @@ pub struct UnitSpec {
     /// Whether this unit enables sub-agents (`work in sub-unit`).
     #[serde(default)]
     pub work_in_sub_unit: bool,
-    /// Optional per-unit provider override (defaults to the factory's `agent_id`).
+    /// The unit's own provider. Without one it runs on the factory's agent, model and effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
-}
-
-impl UnitSpec {
-    /// Returns the provider `agent_id` that should run this unit.
-    pub fn effective_agent_id<'a>(&'a self, factory_agent_id: &'a str) -> &'a str {
-        self.agent_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or(factory_agent_id)
-    }
+    /// Model of the unit's own provider (`None` = that provider's default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Effort level of that model (`None` = its default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// Saved template defining a factory's name, default working directory, provider backend, and
@@ -140,6 +139,12 @@ pub struct FactoryBlueprint {
     /// Default provider `agent_id` for the manager and units.
     #[serde(default = "default_agent_id")]
     pub agent_id: String,
+    /// Model for the manager and for units without a provider of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Effort level of that model (`None` = its default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Units defined in this blueprint, in creation order.
     #[serde(default)]
     pub units: Vec<UnitSpec>,
@@ -152,6 +157,8 @@ impl FactoryBlueprint {
             name: name.into(),
             cwd,
             agent_id: default_agent_id(),
+            model: None,
+            effort: None,
             units: Vec::new(),
         }
     }
@@ -188,6 +195,12 @@ pub struct FactoryInstance {
     /// Default provider `agent_id` for this factory.
     #[serde(default = "default_agent_id")]
     pub agent_id: String,
+    /// Model for the manager and for units without a provider of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Effort level of that model (`None` = its default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Working directory used when launching sessions for this factory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -237,13 +250,14 @@ pub struct DefaultFactoryBackend;
 impl FactoryBackend for DefaultFactoryBackend {
     fn manager_launch(&self, factory: &FactoryBlueprint) -> FactoryLaunchSpec {
         let title = factory_manager_title(&factory.name);
+        let runs_on = factory.manager_choice();
         FactoryLaunchSpec {
-            agent_id: factory.agent_id.clone(),
+            agent_id: runs_on.agent_id,
             params: StartSessionParams {
                 cwd: factory.cwd.clone(),
                 prompt: Some(factory_manager_prompt(&factory.name, &factory.units)),
-                model: None,
-                effort: None,
+                model: runs_on.model.model,
+                effort: runs_on.model.effort,
                 title: Some(title.clone()),
                 allow_subagents: Some(false),
                 context_files: Vec::new(),
@@ -258,13 +272,14 @@ impl FactoryBackend for DefaultFactoryBackend {
         unit: &UnitSpec,
         manager: Option<&SessionEndpoint>,
     ) -> FactoryLaunchSpec {
+        let runs_on = factory.choice_for(unit);
         FactoryLaunchSpec {
-            agent_id: unit.effective_agent_id(&factory.agent_id).to_string(),
+            agent_id: runs_on.agent_id,
             params: StartSessionParams {
                 cwd: factory.cwd.clone(),
                 prompt: Some(factory_unit_prompt(&factory.name, unit, manager)),
-                model: None,
-                effort: None,
+                model: runs_on.model.model,
+                effort: runs_on.model.effort,
                 title: Some(unit.title.clone()),
                 allow_subagents: Some(unit.work_in_sub_unit),
                 context_files: unit.attached_documents.clone(),
@@ -464,12 +479,15 @@ impl FactoryStore {
             .map(TabGroupStore::sanitize_name)
             .filter(|s| !s.is_empty());
 
+        let choice = unit.checked_model()?;
         Ok(UnitSpec {
             title,
             role,
             attached_documents,
             work_in_sub_unit: unit.work_in_sub_unit,
             agent_id,
+            model: choice.model,
+            effort: choice.effort,
         })
     }
 
@@ -490,6 +508,8 @@ impl FactoryStore {
                 clean
             }
         };
+
+        let choice = checked_model(blueprint.model.as_deref(), blueprint.effort.as_deref())?;
 
         let existing_pos = match original_name {
             Some(orig) => Some(
@@ -534,6 +554,8 @@ impl FactoryStore {
             name,
             cwd,
             agent_id,
+            model: choice.model,
+            effort: choice.effort,
             units,
         };
         if let Some(idx) = existing_pos {
@@ -730,11 +752,14 @@ fn sanitize_loaded_blueprints(raw: Vec<FactoryBlueprint>) -> Vec<FactoryBlueprin
                 clean
             }
         };
+        let choice = checked_model(bp.model.as_deref(), bp.effort.as_deref()).unwrap_or_default();
         let units = sanitize_loaded_units(bp.units);
         out.push(FactoryBlueprint {
             name,
             cwd,
             agent_id,
+            model: choice.model,
+            effort: choice.effort,
             units,
         });
     }
@@ -744,7 +769,11 @@ fn sanitize_loaded_blueprints(raw: Vec<FactoryBlueprint>) -> Vec<FactoryBlueprin
 fn sanitize_loaded_units(raw: Vec<UnitSpec>) -> Vec<UnitSpec> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for unit in raw {
+    for mut unit in raw {
+        // A bad model must not drop the unit: the next save would erase it.
+        if unit.checked_model().is_err() {
+            (unit.model, unit.effort) = (None, None);
+        }
         let Ok(clean) = FactoryStore::validate_unit(&unit) else {
             continue;
         };
@@ -771,6 +800,8 @@ fn sanitize_loaded_instances(raw: Vec<FactoryInstance>) -> BTreeMap<String, Fact
             }
         };
         let cwd = FactoryStore::validate_cwd(inst.cwd.as_deref()).unwrap_or(None);
+        let choice =
+            checked_model(inst.model.as_deref(), inst.effort.as_deref()).unwrap_or_default();
         let units = sanitize_loaded_units(inst.units);
         let unit_sessions = inst
             .unit_sessions
@@ -787,6 +818,8 @@ fn sanitize_loaded_instances(raw: Vec<FactoryInstance>) -> BTreeMap<String, Fact
                 group,
                 blueprint_name,
                 agent_id,
+                model: choice.model,
+                effort: choice.effort,
                 cwd,
                 units,
                 started: inst.started,
@@ -813,6 +846,8 @@ mod tests {
             attached_documents: Vec::new(),
             work_in_sub_unit: false,
             agent_id: None,
+            model: None,
+            effort: None,
         }
     }
 
@@ -887,6 +922,8 @@ mod tests {
             attached_documents: vec![" /a.md ".into(), "".into(), "/a.md".into(), "/b.md".into()],
             work_in_sub_unit: true,
             agent_id: Some("  ".into()),
+            model: None,
+            effort: Some(" ".into()),
         };
         let clean = FactoryStore::validate_unit(&messy).unwrap();
         assert_eq!(clean.title, "Backend API");
@@ -949,12 +986,16 @@ mod tests {
             attached_documents: vec!["/docs/spec.md".into()],
             work_in_sub_unit: true,
             agent_id: None,
+            model: None,
+            effort: None,
         });
         store.save_blueprint(&bp, None).unwrap();
         store.upsert_instance(FactoryInstance {
             group: "Core".into(),
             blueprint_name: "Core".into(),
             agent_id: DEFAULT_FACTORY_AGENT_ID.into(),
+            model: None,
+            effort: None,
             cwd: Some("/tmp/core".into()),
             units: bp.units.clone(),
             started: true,
@@ -980,6 +1021,104 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_models_is_saved_unchanged() {
+        let (_dir, path, _) = persisted();
+        let text = serde_json::json!({
+            "version": 1,
+            "blueprints": [{
+                "name": "Core",
+                "agent_id": "claude-code",
+                "units": [{ "title": "API", "role": "Builds", "work_in_sub_unit": false }]
+            }],
+            "instances": [{
+                "group": "Core",
+                "blueprint_name": "Core",
+                "agent_id": "claude-code",
+                "units": [],
+                "started": true
+            }]
+        });
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text.to_string()).unwrap();
+
+        let (store, warning) = FactoryStore::load_from_path(path.clone());
+        assert!(warning.is_none());
+        store.save().unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved, text);
+    }
+
+    #[test]
+    fn a_bad_model_in_the_file_is_dropped_and_its_unit_kept() {
+        let (_dir, path, _) = persisted();
+        let units = serde_json::json!([
+            { "title": "API", "role": "r", "agent_id": "x", "model": "--bad", "effort": "low" },
+            { "title": "UI", "role": "r", "model": "no-agent" },
+            { "title": "QA", "role": "r", "agent_id": "x", "model": "ok", "effort": "low" }
+        ]);
+        let text = serde_json::json!({
+            "version": 1,
+            "blueprints": [{ "name": "Core", "effort": "low", "units": units }],
+            "instances": [{
+                "group": "Core", "blueprint_name": "Core", "model": "a b", "units": units
+            }]
+        });
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text.to_string()).unwrap();
+
+        let (store, _) = FactoryStore::load_from_path(path);
+        let bp = store.blueprint("Core").unwrap();
+        let inst = store.instance("Core").unwrap();
+        assert_eq!((&bp.effort, &inst.model), (&None, &None));
+        for units in [&bp.units, &inst.units] {
+            let models: Vec<_> = units.iter().map(|u| u.model.as_deref()).collect();
+            assert_eq!(models, [None, None, Some("ok")]);
+            assert_eq!(units[2].effort.as_deref(), Some("low"));
+        }
+    }
+
+    #[rstest]
+    #[case::claude_manager("claude-code", "antigravity")]
+    #[case::antigravity_manager("antigravity", "claude-code")]
+    fn launches_carry_each_sessions_agent_model_and_effort(
+        #[case] manager: &str,
+        #[case] other: &str,
+    ) {
+        let bp = FactoryBlueprint {
+            agent_id: manager.into(),
+            model: Some("m1".into()),
+            effort: Some("high".into()),
+            units: vec![
+                unit("Same", "r"),
+                UnitSpec {
+                    agent_id: Some(other.into()),
+                    model: Some("m2".into()),
+                    ..unit("Other", "r")
+                },
+            ],
+            ..FactoryBlueprint::new("Core", None)
+        };
+        let launches = [
+            DefaultFactoryBackend.manager_launch(&bp),
+            DefaultFactoryBackend.unit_launch(&bp, &bp.units[0], None),
+            DefaultFactoryBackend.unit_launch(&bp, &bp.units[1], None),
+        ];
+        let got = launches.each_ref().map(|l| {
+            let p = &l.params;
+            (l.agent_id.as_str(), p.model.as_deref(), p.effort.as_deref())
+        });
+        assert_eq!(
+            got,
+            [
+                (manager, Some("m1"), Some("high")),
+                (manager, Some("m1"), Some("high")),
+                (other, Some("m2"), None),
+            ]
+        );
+    }
+
+    #[test]
     fn apply_to_sessions_sets_manager_and_unit_titles() {
         let mut groups = TabGroupStore::new_in_memory();
         groups.create_group("Acme").unwrap();
@@ -1001,6 +1140,8 @@ mod tests {
             group: "Acme".into(),
             blueprint_name: "Acme".into(),
             agent_id: DEFAULT_FACTORY_AGENT_ID.into(),
+            model: None,
+            effort: None,
             cwd: None,
             units: vec![unit("Backend API", "API")],
             started: true,
@@ -1040,6 +1181,8 @@ mod tests {
             attached_documents: vec!["/docs/style.md".into()],
             work_in_sub_unit: false,
             agent_id: None,
+            model: None,
+            effort: None,
         };
         bp.units.push(u.clone());
         let backend = DefaultFactoryBackend;

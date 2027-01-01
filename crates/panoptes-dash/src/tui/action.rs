@@ -102,6 +102,10 @@ pub enum Action {
         /// Whether to start the factory right after saving.
         start_after: bool,
     },
+    /// Open the agent, model and effort dialog for the factory editor shown.
+    OpenFactoryModelPicker,
+    /// Load the models of the agent just chosen in that dialog.
+    LoadFactoryModels,
     /// Start the named factory blueprint.
     StartFactory(String),
     /// Delete the named factory blueprint.

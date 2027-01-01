@@ -1,6 +1,7 @@
 //! Factory blueprints modal: list saved blueprints, edit a blueprint, and add/edit units.
 
-use crate::factories::{DEFAULT_FACTORY_AGENT_LABEL, FactoryStore};
+use crate::factories::FactoryStore;
+use crate::factory_choice::agent_name;
 use crate::text::truncate_end;
 use crate::tui::keymap::{FACTORY_BLUEPRINT, FACTORY_LIST, FACTORY_UNIT, Placement, hints};
 use crate::tui::layout::centered::centered_fixed;
@@ -10,15 +11,17 @@ use crate::tui::state::{
 };
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
+use crate::tui::widgets::modals::FactoryModelModal;
 use crate::tui::widgets::popup::Popup;
 use crate::tui::widgets::text_input::TextInput;
+use panoptes_dash_protocol::ProviderManifest;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Widget};
 
 const LIST_SIZE: (u16, u16) = (74, 18);
-const BLUEPRINT_SIZE: (u16, u16) = (78, 22);
+const BLUEPRINT_SIZE: (u16, u16) = (78, 24);
 const UNIT_SIZE: (u16, u16) = (78, 24);
 const MIN_AREA: (u16, u16) = (20, 9);
 
@@ -29,6 +32,8 @@ pub struct FactoryModal<'a> {
     pub state: &'a FactoryModalState,
     /// Saved factory blueprints and active instances.
     pub store: &'a FactoryStore,
+    /// Known agents, for their names.
+    pub providers: &'a [ProviderManifest],
     /// Colours.
     pub theme: &'a Theme,
 }
@@ -116,12 +121,19 @@ impl FactoryModal<'_> {
                 "(current directory)",
                 width,
             ),
+            self.runs_on_line(
+                bp.focus == BlueprintField::RunsOn,
+                "Runs on: ",
+                &bp.choice().label(self.providers),
+                width,
+            ),
             Line::from(vec![
                 Span::styled("  Manager: ", t.dim()),
                 Span::styled(
                     truncate_end(
                         &format!(
-                            "Fixed dispatch-only Control Plane ({DEFAULT_FACTORY_AGENT_LABEL})"
+                            "Fixed dispatch-only Control Plane ({})",
+                            agent_name(&bp.agent_id, self.providers)
                         ),
                         width.saturating_sub(11),
                     ),
@@ -147,7 +159,7 @@ impl FactoryModal<'_> {
             )),
         ];
 
-        let unit_rows = height.saturating_sub(12).max(2);
+        let unit_rows = height.saturating_sub(13).max(2);
         let start = bp.selected_unit.saturating_sub(unit_rows.saturating_sub(1));
         for row_idx in start..bp.unit_row_count().min(start + unit_rows) {
             let selected = bp.focus == BlueprintField::Units && row_idx == bp.selected_unit;
@@ -169,7 +181,10 @@ impl FactoryModal<'_> {
                 } else {
                     ""
                 };
-                format!("    • {}{docs}{sub}", u.title)
+                let runs_on = u.own_choice().map_or_else(String::new, |choice| {
+                    format!(" · {}", choice.label(self.providers))
+                });
+                format!("    • {}{docs}{sub}{runs_on}", u.title)
             } else {
                 "    + Add unit".to_string()
             };
@@ -219,6 +234,7 @@ impl FactoryModal<'_> {
             let help = match bp.focus {
                 BlueprintField::Name => "Name for the factory blueprint and tab group",
                 BlueprintField::Directory => "Working directory for manager and units",
+                BlueprintField::RunsOn => "Enter: choose the agent, model and effort",
                 BlueprintField::Units => "Enter: add/edit unit · Ctrl+A: add · Ctrl+D: remove",
                 BlueprintField::Actions => "←/→/Space: choose button · Enter: confirm",
             };
@@ -234,9 +250,9 @@ impl FactoryModal<'_> {
 
     fn render_unit(
         &self,
+        bp: &BlueprintEditorState,
         unit: &UnitEditorState,
         width: usize,
-        _height: usize,
     ) -> (String, Vec<Line<'static>>) {
         let t = self.theme;
         let title = if unit.editing_index.is_some() {
@@ -259,6 +275,15 @@ impl FactoryModal<'_> {
                 "Role:      ",
                 &unit.role,
                 "(what this unit is responsible for)",
+                width,
+            ),
+            self.runs_on_line(
+                unit.focus == UnitField::RunsOn,
+                "Runs on:   ",
+                &unit.choice().map_or_else(
+                    || format!("(blueprint: {})", bp.choice().label(self.providers)),
+                    |choice| choice.label(self.providers),
+                ),
                 width,
             ),
             Line::from(""),
@@ -349,6 +374,7 @@ impl FactoryModal<'_> {
             let help = match unit.focus {
                 UnitField::Title => "Shown as the unit's dashboard tile title",
                 UnitField::Role => "Responsibilities (Ctrl+J for newline)",
+                UnitField::RunsOn => "Enter: choose the agent, model and effort",
                 UnitField::DocumentInput => "Enter: attach document path (optional)",
                 UnitField::DocumentList => "↑/↓: select · d/Ctrl+D: remove document",
                 UnitField::WorkInSubUnit => "Space: toggle sub-agent support for this unit",
@@ -362,6 +388,21 @@ impl FactoryModal<'_> {
         let entries = hints(FACTORY_UNIT, Placement::Footer, |_| false);
         lines.push(Line::from(KeyHints::bracketed(&entries, t).spans(width)));
         (title.to_string(), lines)
+    }
+
+    fn runs_on_line(&self, focused: bool, label: &str, value: &str, width: usize) -> Line<'static> {
+        let t = self.theme;
+        let (marker, style) = if focused {
+            ("▶ ", t.bold(t.accent))
+        } else {
+            ("  ", t.dim())
+        };
+        let label = format!("{marker}{label} ");
+        let room = width.saturating_sub(label.chars().count());
+        Line::from(vec![
+            Span::styled(label, style),
+            Span::styled(truncate_end(value, room), t.fg(t.text)),
+        ])
     }
 
     fn single_line_field(
@@ -403,6 +444,14 @@ impl Widget for FactoryModal<'_> {
             return;
         }
         let size = match &self.state.view {
+            FactoryModalView::ModelPicker(picker) => {
+                let theme = self.theme;
+                return FactoryModelModal {
+                    state: picker,
+                    theme,
+                }
+                .render(area, buf);
+            }
             FactoryModalView::List { .. } => LIST_SIZE,
             FactoryModalView::BlueprintEditor(_) => BLUEPRINT_SIZE,
             FactoryModalView::UnitEditor { .. } => UNIT_SIZE,
@@ -417,7 +466,10 @@ impl Widget for FactoryModal<'_> {
                 self.render_list(*selected_idx, width, height)
             }
             FactoryModalView::BlueprintEditor(bp) => self.render_blueprint(bp, width, height),
-            FactoryModalView::UnitEditor { unit, .. } => self.render_unit(unit, width, height),
+            FactoryModalView::UnitEditor { blueprint, unit } => {
+                self.render_unit(blueprint, unit, width)
+            }
+            FactoryModalView::ModelPicker(_) => return,
         };
         Popup::new(title, t.bold(t.accent_soft), t.fg(t.accent_soft)).render(popup, buf);
         if inner.width > 0 && inner.height > 0 {
@@ -443,6 +495,8 @@ mod tests {
             attached_documents: vec!["/docs/api.md".into()],
             work_in_sub_unit: true,
             agent_id: None,
+            model: None,
+            effort: None,
         });
         store.save_blueprint(&bp, None).unwrap();
 
@@ -450,6 +504,7 @@ mod tests {
             FactoryModal {
                 state: &FactoryModalState::list(0),
                 store: &store,
+                providers: &[],
                 theme: &theme,
             },
             90,
@@ -467,6 +522,7 @@ mod tests {
                     )),
                 },
                 store: &store,
+                providers: &[],
                 theme: &theme,
             },
             90,
@@ -486,6 +542,7 @@ mod tests {
                     },
                 },
                 store: &store,
+                providers: &[],
                 theme: &theme,
             },
             90,

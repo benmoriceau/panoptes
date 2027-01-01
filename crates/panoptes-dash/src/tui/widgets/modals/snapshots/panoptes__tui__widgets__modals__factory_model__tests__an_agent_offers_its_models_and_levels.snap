@@ -1,0 +1,25 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/factory_model.rs
+expression: draw(&state)
+---
+
+
+ ╔ ❖ What This Unit Runs On ══════════════════════════════════════════════════╗
+ ║  Agent:  Agent Alpha                                                       ║
+ ║                                                                            ║
+ ║▶ Model:  (pick below or type custom model id)                              ║
+ ║    (the agent's default)                                                   ║
+ ║  ▸ big                                                                     ║
+ ║    small                                                                   ║
+ ║  Effort: default · [low] · high                                            ║
+ ║                                                                            ║
+ ║[Enter] Apply    [Tab] Field    [↓] Select    [Esc] Cancel    [←→] Change   ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ╚════════════════════════════════════════════════════════════════════════════╝

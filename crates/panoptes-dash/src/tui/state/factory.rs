@@ -1,12 +1,14 @@
 //! State for the Factory Manager input bar and the Factory blueprint/unit modal.
 
-use super::TextArea;
+use super::{FactoryModelState, TextArea};
 use crate::factories::{
     DEFAULT_FACTORY_AGENT_ID, FactoryBlueprint, MAX_DOC_PATH_CHARS, MAX_UNIT_ROLE_CHARS,
     MAX_UNIT_TITLE_CHARS, UnitSpec,
 };
+use crate::factory_choice::AgentChoice;
 use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
 use crate::tui::widgets::detail::composer::{ComposerRows, composer_rows};
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::terminal::MAX_MESSAGE_CHARS;
 use std::cell::RefCell;
 
@@ -128,6 +130,8 @@ pub enum FactoryModalView {
         /// Unit editor state.
         unit: Box<UnitEditorState>,
     },
+    /// Choose what the factory or unit being edited runs on.
+    ModelPicker(Box<FactoryModelState>),
 }
 
 /// Focused section inside [`BlueprintEditorState`].
@@ -138,6 +142,8 @@ pub enum BlueprintField {
     Name,
     /// Optional working directory input.
     Directory,
+    /// Agent, model and effort of the manager and units.
+    RunsOn,
     /// Unit list (add / edit / delete units).
     Units,
     /// Save Blueprint / Save & Start Factory buttons.
@@ -163,8 +169,10 @@ pub struct BlueprintEditorState {
     pub name: TextArea,
     /// Optional working directory input.
     pub cwd: TextArea,
-    /// Backend provider id (kept generic for future factories; defaults to Claude Code).
+    /// Agent of the manager, and of units without their own.
     pub agent_id: String,
+    /// Model and effort on that agent.
+    pub model: ModelChoice,
     /// Units defined in this blueprint.
     pub units: Vec<UnitSpec>,
     /// Highlighted row in the units list (`0..units.len()` = existing units, `units.len()` = add).
@@ -191,6 +199,7 @@ impl BlueprintEditorState {
             name: TextArea::single_line(MAX_TAB_GROUP_NAME_CHARS),
             cwd,
             agent_id: DEFAULT_FACTORY_AGENT_ID.to_string(),
+            model: ModelChoice::default(),
             units: Vec::new(),
             selected_unit: 0,
             action_btn: BlueprintActionButton::SaveAndStart,
@@ -213,6 +222,7 @@ impl BlueprintEditorState {
             name,
             cwd,
             agent_id: bp.agent_id.clone(),
+            model: bp.manager_choice().model,
             units: bp.units.clone(),
             selected_unit: 0,
             action_btn: BlueprintActionButton::SaveAndStart,
@@ -229,15 +239,33 @@ impl BlueprintEditorState {
             name: self.name.text().to_string(),
             cwd: (!cwd_text.is_empty()).then(|| cwd_text.to_string()),
             agent_id: self.agent_id.clone(),
+            model: self.model.model.clone(),
+            effort: self.model.effort.clone(),
             units: self.units.clone(),
         }
+    }
+
+    /// What the factory runs on.
+    pub fn choice(&self) -> AgentChoice {
+        AgentChoice {
+            agent_id: self.agent_id.clone(),
+            model: self.model.clone(),
+        }
+    }
+
+    /// Makes the factory run on `choice`.
+    pub fn set_choice(&mut self, choice: AgentChoice) {
+        self.agent_id = choice.agent_id;
+        self.model = choice.model;
+        self.error = None;
     }
 
     /// Moves focus forward across blueprint fields.
     pub fn next_field(&mut self) {
         self.focus = match self.focus {
             BlueprintField::Name => BlueprintField::Directory,
-            BlueprintField::Directory => BlueprintField::Units,
+            BlueprintField::Directory => BlueprintField::RunsOn,
+            BlueprintField::RunsOn => BlueprintField::Units,
             BlueprintField::Units => BlueprintField::Actions,
             BlueprintField::Actions => BlueprintField::Name,
         };
@@ -248,7 +276,8 @@ impl BlueprintEditorState {
         self.focus = match self.focus {
             BlueprintField::Name => BlueprintField::Actions,
             BlueprintField::Directory => BlueprintField::Name,
-            BlueprintField::Units => BlueprintField::Directory,
+            BlueprintField::RunsOn => BlueprintField::Directory,
+            BlueprintField::Units => BlueprintField::RunsOn,
             BlueprintField::Actions => BlueprintField::Units,
         };
     }
@@ -285,6 +314,8 @@ pub enum UnitField {
     Title,
     /// Multi-line role description.
     Role,
+    /// Agent, model and effort of this unit.
+    RunsOn,
     /// Optional document path input (press Enter to attach).
     DocumentInput,
     /// List of already attached documents (selectable for removal).
@@ -312,8 +343,10 @@ pub struct UnitEditorState {
     pub selected_doc: usize,
     /// Whether this unit enables sub-agents.
     pub work_in_sub_unit: bool,
-    /// Optional per-unit agent override preserved across edits.
+    /// The unit's own agent (`None` = all of the blueprint's choice).
     pub agent_id: Option<String>,
+    /// Model and effort on that agent.
+    pub model: ModelChoice,
     /// Currently focused field.
     pub focus: UnitField,
     /// Validation error from the last save/attach attempt.
@@ -338,6 +371,7 @@ impl UnitEditorState {
             selected_doc: 0,
             work_in_sub_unit: false,
             agent_id: None,
+            model: ModelChoice::default(),
             focus: UnitField::Title,
             error: None,
         }
@@ -358,6 +392,7 @@ impl UnitEditorState {
             selected_doc: 0,
             work_in_sub_unit: unit.work_in_sub_unit,
             agent_id: unit.agent_id.clone(),
+            model: ModelChoice::new(unit.model.as_deref(), unit.effort.as_deref()),
             focus: UnitField::Title,
             error: None,
         }
@@ -371,14 +406,31 @@ impl UnitEditorState {
             attached_documents: self.attached_documents.clone(),
             work_in_sub_unit: self.work_in_sub_unit,
             agent_id: self.agent_id.clone(),
+            model: self.model.model.clone(),
+            effort: self.model.effort.clone(),
         }
+    }
+
+    /// What the unit runs on, or `None` for the blueprint's choice.
+    pub fn choice(&self) -> Option<AgentChoice> {
+        self.to_unit().own_choice()
+    }
+
+    /// Makes the unit run on `choice`, or on the blueprint's.
+    pub fn set_choice(&mut self, choice: Option<AgentChoice>) {
+        (self.agent_id, self.model) = match choice {
+            Some(choice) => (Some(choice.agent_id), choice.model),
+            None => (None, ModelChoice::default()),
+        };
+        self.error = None;
     }
 
     /// Moves focus forward across unit editor fields (skipping empty document list).
     pub fn next_field(&mut self) {
         self.focus = match self.focus {
             UnitField::Title => UnitField::Role,
-            UnitField::Role => UnitField::DocumentInput,
+            UnitField::Role => UnitField::RunsOn,
+            UnitField::RunsOn => UnitField::DocumentInput,
             UnitField::DocumentInput => {
                 if self.attached_documents.is_empty() {
                     UnitField::WorkInSubUnit
@@ -397,7 +449,8 @@ impl UnitEditorState {
         self.focus = match self.focus {
             UnitField::Title => UnitField::Save,
             UnitField::Role => UnitField::Title,
-            UnitField::DocumentInput => UnitField::Role,
+            UnitField::RunsOn => UnitField::Role,
+            UnitField::DocumentInput => UnitField::RunsOn,
             UnitField::DocumentList => UnitField::DocumentInput,
             UnitField::WorkInSubUnit => {
                 if self.attached_documents.is_empty() {

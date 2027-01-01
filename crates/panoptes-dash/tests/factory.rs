@@ -138,6 +138,69 @@ fn cli_factory_blueprint_crud_and_refusals() {
 }
 
 #[test]
+fn cli_factory_start_passes_each_sessions_model_and_effort() {
+    let rig = SimRig::new();
+    let cwd = rig.project_dir().display().to_string();
+    let add = ["factory", "add-unit", "Web", "--role", "Works", "--title"];
+    json_stdout(rig.panoptes_cmd().args([
+        "factory", "create", "Web", "--cwd", &cwd, "--model", "sonnet", "--effort", "medium",
+        "--json",
+    ]));
+    json_stdout(rig.panoptes_cmd().args(add).args(["Same", "--json"]));
+    let updated = json_stdout(
+        rig.panoptes_cmd()
+            .args(add)
+            .args(["Own", "--model", "opus", "--json"]),
+    );
+    assert_eq!(updated["units"][0].get("agent_id"), None);
+    assert_eq!(updated["units"][1]["agent_id"], "claude-code");
+    rig.panoptes_cmd()
+        .args(["factory", "show", "Web"])
+        .assert()
+        .success()
+        .stdout(contains("on claude-code · sonnet · medium"))
+        .stdout(contains("runs on: claude-code · opus\n"));
+
+    json_stdout(
+        rig.panoptes_cmd()
+            .args(["factory", "start", "Web", "--json"]),
+    );
+    let pids = wait_for_spawned_count(&rig, 3, Duration::from_secs(15));
+    let args_list = wait_for_args_logs(&rig, &pids, Duration::from_secs(15));
+    for (title, model, effort) in [
+        ("Factory Manager", "--model=sonnet", Some("--effort=medium")),
+        ("Same", "--model=sonnet", Some("--effort=medium")),
+        ("Own", "--model=opus", None),
+    ] {
+        let name = format!("--name={title}");
+        let args = args_list.iter().find(|args| args.contains(&name)).unwrap();
+        assert!(args.iter().any(|arg| arg == model), "{args:?}");
+        let given = args.iter().find(|arg| arg.starts_with("--effort="));
+        assert_eq!(given.map(String::as_str), effort);
+    }
+}
+
+#[test]
+fn cli_factory_refuses_bad_choices_and_starts_nothing_with_an_unknown_agent() {
+    let rig = SimRig::new();
+    let run = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
+    run(&["create", "Bad", "--effort", "high"]).failure();
+    run(&["create", "Bad", "--model", "a b"])
+        .failure()
+        .stderr(contains("Invalid model"));
+
+    run(&["create", "Web"]).success();
+    run(&[
+        "add-unit", "Web", "--title", "A", "--role", "r", "--agent", "nope",
+    ])
+    .success();
+    run(&["start", "Web"])
+        .failure()
+        .stderr(contains("provider 'nope' is not available"));
+    assert!(!rig.terminal().state_dir().join("spawned.pids").exists());
+}
+
+#[test]
 fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
     let rig = SimRig::new();
     let cwd = rig.project_dir().display().to_string();
@@ -187,6 +250,14 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
 
     let pids = wait_for_spawned_count(&rig, 3, Duration::from_secs(15));
     let args_list = wait_for_args_logs(&rig, &pids, Duration::from_secs(15));
+
+    // Without a choice, the agent keeps its own defaults.
+    assert!(
+        !args_list
+            .iter()
+            .flatten()
+            .any(|arg| arg.starts_with("--model") || arg.starts_with("--effort"))
+    );
 
     let mgr_args = args_list
         .iter()

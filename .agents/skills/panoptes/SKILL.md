@@ -156,8 +156,8 @@ Everything that can refuse a restart is checked before the live process is stopp
 
 ```bash
 # Create, inspect, and update saved factory blueprints (stored in factories.json)
-"$BIN" factory create "<name>" [--cwd <dir>] [--json]
-"$BIN" factory add-unit "<factory>" --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--json]
+"$BIN" factory create "<name>" [--cwd <dir>] [--agent <id>] [--model <model> [--effort <level>]] [--json]
+"$BIN" factory add-unit "<factory>" --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--agent <id>] [--model <model> [--effort <level>]] [--json]
 "$BIN" factory remove-unit "<factory>" "<unit title>" [--json]
 "$BIN" factory list [--json]
 "$BIN" factory show "<name>" [--json]
@@ -169,6 +169,8 @@ Everything that can refuse a restart is checked before the live process is stopp
 # Send work to a running factory's Factory Manager (dispatches to Units or refuses if no Unit matches)
 "$BIN" factory ask "<name>" "<request>" [--json]
 ```
+
+The Manager and Units run on the blueprint's agent (default `claude-code`), model and effort. `add-unit --agent` or `--model` gives one Unit its own choice, which takes nothing from the blueprint. `start` launches nothing if a needed agent is unavailable.
 ```
 
 `title set` validates the 5-word functional title limit, calls `agent.set_title` when the provider declares `supports_set_title`, and persists the title atomically under `<config_dir>/panoptes/titles.json` so `list` and the dashboard update live across all coding agents.

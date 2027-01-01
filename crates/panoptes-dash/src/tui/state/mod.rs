@@ -5,6 +5,7 @@
 
 mod detail;
 mod factory;
+mod factory_model;
 mod filter;
 mod modal;
 mod model_picker;
@@ -19,6 +20,7 @@ pub use factory::{
     BlueprintActionButton, BlueprintEditorState, BlueprintField, FactoryInputState,
     FactoryModalState, FactoryModalView, UnitEditorState, UnitField,
 };
+pub use factory_model::{FactoryModelField, FactoryModelState};
 pub use filter::{SortMode, StatusFilter};
 pub use modal::{
     AssignTabGroupState, AssignTarget, BulkScope, ConfirmDeleteState, ConfirmDeleteTabGroupState,

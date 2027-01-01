@@ -490,6 +490,18 @@ pub struct FactoryCreateArgs {
     #[arg(long, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
 
+    /// Agent for the manager and units (default: claude-code)
+    #[arg(long, value_name = "AGENT")]
+    pub agent: Option<String>,
+
+    /// Model for the manager and units (default: the agent's own)
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+
+    /// Effort level for that model (see `panoptes model <session> --list`)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
+
     /// Output the created blueprint as JSON
     #[arg(long)]
     pub json: bool,
@@ -511,6 +523,18 @@ pub struct FactoryAddUnitArgs {
     /// Optional document path to attach to the unit's context (repeatable)
     #[arg(long = "doc", value_name = "PATH")]
     pub docs: Vec<PathBuf>,
+
+    /// Agent for this unit alone (default: the factory's agent, model and effort)
+    #[arg(long, value_name = "AGENT")]
+    pub agent: Option<String>,
+
+    /// Model for this unit alone, on the factory's agent unless --agent is given
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+
+    /// Effort level for that model (see `panoptes model <session> --list`)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
 
     /// Enable sub-agents (`work in sub-unit`) for this unit's session
     #[arg(long)]
@@ -809,7 +833,23 @@ mod tests {
             action: FactoryAction::Create(FactoryCreateArgs {
                 name: "Acme".into(),
                 cwd: Some(PathBuf::from("/tmp/acme")),
+                agent: None,
+                model: None,
+                effort: None,
                 json: true,
+            })
+        })
+    )]
+    #[case::factory_create_with_a_model(
+        &["factory", "create", "Acme", "--agent", "a", "--model", "m", "--effort", "low"],
+        Command::Factory(FactoryArgs {
+            action: FactoryAction::Create(FactoryCreateArgs {
+                name: "Acme".into(),
+                cwd: None,
+                agent: Some("a".into()),
+                model: Some("m".into()),
+                effort: Some("low".into()),
+                json: false,
             })
         })
     )]
@@ -825,6 +865,8 @@ mod tests {
             "--doc",
             "/docs/a.md",
             "--sub-unit",
+            "--model",
+            "m",
         ],
         Command::Factory(FactoryArgs {
             action: FactoryAction::AddUnit(FactoryAddUnitArgs {
@@ -832,6 +874,9 @@ mod tests {
                 title: "Backend API".into(),
                 role: "Builds endpoints".into(),
                 docs: vec![PathBuf::from("/docs/a.md")],
+                agent: None,
+                model: Some("m".into()),
+                effort: None,
                 sub_unit: true,
                 json: false,
             })

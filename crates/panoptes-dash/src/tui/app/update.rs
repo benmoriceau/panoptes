@@ -109,6 +109,8 @@ impl App {
             Action::SaveFactoryBlueprint { start_after } => {
                 return self.save_factory_blueprint(start_after);
             }
+            Action::OpenFactoryModelPicker => return self.open_factory_model_picker(),
+            Action::LoadFactoryModels => return self.load_factory_models(),
             Action::StartFactory(name) => return self.start_factory(&name),
             Action::DeleteFactoryBlueprint(name) => return self.delete_factory_blueprint(&name),
             Action::BlurFactoryInput => self.factory_input.focused = false,
@@ -200,12 +202,7 @@ impl App {
             && let Some(bp) = self.factories.blueprint(factory_name).cloned().or_else(|| {
                 self.factories
                     .instance(factory_name)
-                    .map(|inst| FactoryBlueprint {
-                        name: inst.group.clone(),
-                        cwd: inst.cwd.clone(),
-                        agent_id: inst.agent_id.clone(),
-                        units: inst.units.clone(),
-                    })
+                    .map(FactoryBlueprint::from_instance)
             })
         {
             self.modal = Modal::Factory(FactoryModalState::add_unit_to(&bp));
@@ -1017,7 +1014,9 @@ impl App {
                 | FactoryModalView::UnitEditor { blueprint: bp, .. } => {
                     (bp.to_blueprint(), bp.original_name.clone())
                 }
-                FactoryModalView::List { .. } => return Vec::new(),
+                FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => {
+                    return Vec::new();
+                }
             },
             _ => return Vec::new(),
         };
@@ -1034,7 +1033,7 @@ impl App {
                         FactoryModalView::UnitEditor { unit, .. } => {
                             unit.error = Some(err.to_string());
                         }
-                        FactoryModalView::List { .. } => {}
+                        FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => {}
                     }
                 }
                 return Vec::new();
@@ -1044,8 +1043,7 @@ impl App {
         // Keep any existing instance's unit list synced when saving updates to an active factory.
         let mut effects = Vec::new();
         if let Some(mut instance) = self.factories.instance(&saved.name).cloned() {
-            instance.units = saved.units.clone();
-            instance.cwd = saved.cwd.clone();
+            instance.adopt(&saved);
             self.factories.upsert_instance(instance);
         }
         effects.push(self.save_factories());
@@ -1133,26 +1131,12 @@ impl App {
         }
 
         // Ensure the required provider(s) are registered and capable of starting sessions.
-        let mut needed_agents = vec![blueprint.agent_id.clone()];
-        for unit in &blueprint.units {
-            let agent = unit.effective_agent_id(&blueprint.agent_id).to_string();
-            if !needed_agents.contains(&agent) {
-                needed_agents.push(agent);
-            }
-        }
-        for agent_id in &needed_agents {
-            let capable = self
-                .state
-                .providers
-                .iter()
-                .any(|p| p.agent_id == *agent_id && p.supports_start_session);
-            if !capable {
-                self.warn(
-                    format!("Provider '{agent_id}' is not available or cannot start sessions"),
-                    NOTICE_LONG_MS,
-                );
-                return Vec::new();
-            }
+        if let Some(agent_id) = blueprint.missing_agent(&self.state.providers) {
+            self.warn(
+                format!("Provider '{agent_id}' is not available or cannot start sessions"),
+                NOTICE_LONG_MS,
+            );
+            return Vec::new();
         }
 
         let group_name = match self.tab_groups.canonical_group_name(&blueprint.name) {
@@ -1172,13 +1156,8 @@ impl App {
             .map(|inst| inst.unit_sessions.clone())
             .unwrap_or_default();
         self.factories.upsert_instance(FactoryInstance {
-            group: group_name.clone(),
-            blueprint_name: blueprint.name.clone(),
-            agent_id: blueprint.agent_id.clone(),
-            cwd: blueprint.cwd.clone(),
-            units: blueprint.units.clone(),
-            started: true,
             unit_sessions: existing_bindings,
+            ..FactoryInstance::started(&blueprint, &group_name)
         });
 
         let mut effects = vec![self.save_tab_groups(), self.save_factories()];

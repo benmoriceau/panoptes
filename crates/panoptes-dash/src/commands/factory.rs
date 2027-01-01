@@ -106,7 +106,12 @@ fn run_show(store: &FactoryStore, args: &FactoryShowArgs) -> Result<()> {
 
 fn run_create(store: &mut FactoryStore, args: &FactoryCreateArgs) -> Result<()> {
     let cwd = args.cwd.as_ref().map(|p| p.display().to_string());
-    let bp = FactoryBlueprint::new(args.name.clone(), cwd);
+    let mut bp = FactoryBlueprint::new(args.name.clone(), cwd);
+    if let Some(agent_id) = &args.agent {
+        bp.agent_id.clone_from(agent_id);
+    }
+    bp.model.clone_from(&args.model);
+    bp.effort.clone_from(&args.effort);
     let saved = store.save_blueprint(&bp, None)?;
     store.save()?;
     if args.json {
@@ -117,16 +122,23 @@ fn run_create(store: &mut FactoryStore, args: &FactoryCreateArgs) -> Result<()> 
 }
 
 fn run_add_unit(store: &mut FactoryStore, args: &FactoryAddUnitArgs) -> Result<()> {
+    // A model belongs to an agent, so the unit keeps this one even if the factory's changes.
+    let agent_id = args.agent.clone().or_else(|| {
+        let blueprint = store.blueprint(&args.factory)?;
+        args.model.as_ref().map(|_| blueprint.agent_id.clone())
+    });
     let unit = UnitSpec {
         title: args.title.clone(),
         role: args.role.clone(),
         attached_documents: args.docs.iter().map(|p| p.display().to_string()).collect(),
         work_in_sub_unit: args.sub_unit,
-        agent_id: None,
+        agent_id,
+        model: args.model.clone(),
+        effort: args.effort.clone(),
     };
     let updated = store.add_unit(&args.factory, &unit)?;
     if let Some(mut inst) = store.instance(&updated.name).cloned() {
-        inst.units = updated.units.clone();
+        inst.adopt(&updated);
         store.upsert_instance(inst);
     }
     store.save()?;
@@ -147,7 +159,7 @@ fn run_add_unit(store: &mut FactoryStore, args: &FactoryAddUnitArgs) -> Result<(
 fn run_remove_unit(store: &mut FactoryStore, args: &FactoryRemoveUnitArgs) -> Result<()> {
     let updated = store.remove_unit(&args.factory, &args.title)?;
     if let Some(mut inst) = store.instance(&updated.name).cloned() {
-        inst.units = updated.units.clone();
+        inst.adopt(&updated);
         store.upsert_instance(inst);
     }
     store.save()?;
@@ -204,6 +216,9 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
     }
 
     let state = poll_sessions(&mut runtime.engine).await;
+    if let Some(agent_id) = blueprint.missing_agent(&state.providers) {
+        bail!("provider '{agent_id}' is not available or cannot start sessions");
+    }
     let group_name = match groups.canonical_group_name(&blueprint.name) {
         Some(existing) => existing.to_string(),
         None => groups.create_group(&blueprint.name)?,
@@ -214,13 +229,8 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
         .map(|inst| inst.unit_sessions.clone())
         .unwrap_or_default();
     factories.upsert_instance(FactoryInstance {
-        group: group_name.clone(),
-        blueprint_name: blueprint.name.clone(),
-        agent_id: blueprint.agent_id.clone(),
-        cwd: blueprint.cwd.clone(),
-        units: blueprint.units.clone(),
-        started: true,
         unit_sessions: existing_bindings,
+        ..FactoryInstance::started(&blueprint, &group_name)
     });
     groups.save()?;
     factories.save()?;
@@ -382,7 +392,11 @@ pub fn write_factory_detail<W: Write>(w: &mut W, out: &FactoryShowOutput) -> io:
     let bp = &out.blueprint;
     writeln!(w, "Factory: {}", bp.name)?;
     writeln!(w, "Provider: {}", bp.agent_id)?;
-    writeln!(w, "Manager: fixed dispatch-only Control Plane")?;
+    writeln!(
+        w,
+        "Manager: fixed dispatch-only Control Plane, on {}",
+        bp.manager_choice().label(&[])
+    )?;
     if let Some(cwd) = &bp.cwd {
         writeln!(w, "Folder: {cwd}")?;
     }
@@ -399,6 +413,7 @@ pub fn write_factory_detail<W: Write>(w: &mut W, out: &FactoryShowOutput) -> io:
     for unit in &bp.units {
         writeln!(w, "  • {}", unit.title)?;
         writeln!(w, "      role: {}", unit.role.replace('\n', " "))?;
+        writeln!(w, "      runs on: {}", bp.choice_for(unit).label(&[]))?;
         writeln!(
             w,
             "      sub-units: {}",

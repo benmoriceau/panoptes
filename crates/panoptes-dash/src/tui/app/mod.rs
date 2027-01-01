@@ -9,6 +9,7 @@
 //! terminal, the disk or the engine, so every behaviour is testable without a terminal.
 
 mod events;
+mod factory_model;
 #[cfg(test)]
 mod tests;
 mod update;
