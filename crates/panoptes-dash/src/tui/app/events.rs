@@ -108,11 +108,24 @@ impl App {
         }
     }
 
+    /// Once `target` runs on a model the user picked, the effort its factory launched it with
+    /// must not follow it there. Returns the save this needs, if any.
+    fn forget_launched_model(&mut self, target: &SessionEndpoint) -> Vec<Effect> {
+        let forgotten = self.factories.forget_model(target);
+        forgotten
+            .then(|| self.save_factories())
+            .into_iter()
+            .collect()
+    }
+
     pub(super) fn on_session_restarted(
         &mut self,
+        target: &SessionEndpoint,
         label: &str,
+        picked: bool,
         result: Result<RestartSessionResult, String>,
-    ) {
+    ) -> Vec<Effect> {
+        let changed = picked && result.as_ref().is_ok_and(|restarted| restarted.ok);
         match result {
             Ok(restarted) => {
                 let via = restarted
@@ -124,6 +137,10 @@ impl App {
             }
             Err(err) => self.warn(format!("Restart failed ({label}): {err}"), NOTICE_LONG_MS),
         }
+        if changed {
+            return self.forget_launched_model(target);
+        }
+        Vec::new()
     }
 
     pub(super) fn on_models_loaded(
@@ -152,10 +169,12 @@ impl App {
 
     pub(super) fn on_model_set(
         &mut self,
+        target: &SessionEndpoint,
         label: &str,
         model: &str,
         result: Result<SetModelResult, String>,
-    ) {
+    ) -> Vec<Effect> {
+        let changed = result.as_ref().is_ok_and(|set| set.ok);
         match result {
             Ok(set) => {
                 let via = set
@@ -170,6 +189,10 @@ impl App {
                 NOTICE_LONG_MS,
             ),
         }
+        if changed {
+            return self.forget_launched_model(target);
+        }
+        Vec::new()
     }
 
     pub(super) fn on_dismiss_done(&mut self, label: &str, result: Result<(), String>) {

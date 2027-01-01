@@ -173,6 +173,8 @@ pub enum Effect {
         label: String,
         /// Optional model and effort to pass when reopening.
         reopen: ReopenOptions,
+        /// Whether the user picked a model or effort for it.
+        picked: bool,
         /// Optional open Control Plane session to co-locate the reopened shell with.
         co_locate_with: Option<SessionEndpoint>,
     },
@@ -280,8 +282,12 @@ pub enum AppEvent {
     },
     /// [`Effect::RestartSession`] finished.
     SessionRestarted {
+        /// The session.
+        target: SessionEndpoint,
         /// Short label of the session.
         label: String,
+        /// Whether the user picked a model or effort for it.
+        picked: bool,
         /// The restart outcome, or the error.
         result: Result<RestartSessionResult, String>,
     },
@@ -294,6 +300,8 @@ pub enum AppEvent {
     },
     /// [`Effect::SetModel`] finished.
     ModelSet {
+        /// The session.
+        target: SessionEndpoint,
         /// Short label of the session.
         label: String,
         /// Selected model id.

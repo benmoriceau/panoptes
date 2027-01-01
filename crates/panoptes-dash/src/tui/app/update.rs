@@ -859,7 +859,6 @@ impl App {
             format!("Restarting {} sessions…", targets.len())
         };
         self.inform(with_left_out(msg, left_out), NOTICE_LONG_MS);
-        let forgotten = self.forget_launched_models(&targets, &choice);
         targets
             .into_iter()
             .map(|(target, label)| {
@@ -871,27 +870,11 @@ impl App {
                     target,
                     label,
                     reopen,
+                    picked: choice != ModelChoice::default(),
                     co_locate_with,
                 }
             })
-            .chain(forgotten)
             .collect()
-    }
-
-    /// Once the user picks a model for `targets`, the effort their factory launched them with
-    /// must not follow them to it. Returns the save this needs, if any.
-    fn forget_launched_models(
-        &mut self,
-        targets: &[(SessionEndpoint, String)],
-        picked: &ModelChoice,
-    ) -> Option<Effect> {
-        let mut forgotten = false;
-        if *picked != ModelChoice::default() {
-            for (session, _) in targets {
-                forgotten |= self.factories.forget_model(session);
-            }
-        }
-        forgotten.then(|| self.save_factories())
     }
 
     /// The sessions of the active tab that pass `eligible`, and how many of them were left out
@@ -1018,7 +1001,6 @@ impl App {
             format!("{action_verb} {model_label} on {} sessions…", targets.len())
         };
         self.inform(with_left_out(msg, left_out), NOTICE_LONG_MS);
-        let forgotten = self.forget_launched_models(&targets, &choice);
         targets
             .into_iter()
             .map(|(target, label)| match mode {
@@ -1037,11 +1019,11 @@ impl App {
                         target,
                         label,
                         reopen,
+                        picked: true,
                         co_locate_with,
                     }
                 }
             })
-            .chain(forgotten)
             .collect()
     }
 

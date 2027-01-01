@@ -177,6 +177,7 @@ impl EffectRunner {
                 target,
                 label,
                 reopen,
+                picked,
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
@@ -185,7 +186,12 @@ impl EffectRunner {
                         .restart_session(&target, &reopen, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
-                    AppEvent::SessionRestarted { label, result }
+                    AppEvent::SessionRestarted {
+                        target,
+                        label,
+                        picked,
+                        result,
+                    }
                 });
             }
             Effect::LoadModels { agent_id } => {
@@ -212,6 +218,7 @@ impl EffectRunner {
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::ModelSet {
+                        target,
                         label,
                         model,
                         result,
@@ -644,6 +651,7 @@ mod tests {
         target: endpoint("s1"),
         label: "s1".into(),
         reopen: ReopenOptions::default(),
+        picked: false,
         co_locate_with: None,
     })]
     #[case::model(Effect::SetModel {

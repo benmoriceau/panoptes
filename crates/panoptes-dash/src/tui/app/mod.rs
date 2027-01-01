@@ -174,22 +174,22 @@ impl App {
                 self.on_session_resumed(&label, result);
                 Vec::new()
             }
-            AppEvent::SessionRestarted { label, result } => {
-                self.on_session_restarted(&label, result);
-                Vec::new()
-            }
+            AppEvent::SessionRestarted {
+                target,
+                label,
+                picked,
+                result,
+            } => self.on_session_restarted(&target, &label, picked, result),
             AppEvent::ModelsLoaded { agent_id, result } => {
                 self.on_models_loaded(&agent_id, result);
                 Vec::new()
             }
             AppEvent::ModelSet {
+                target,
                 label,
                 model,
                 result,
-            } => {
-                self.on_model_set(&label, &model, result);
-                Vec::new()
-            }
+            } => self.on_model_set(&target, &label, &model, result),
             AppEvent::SessionStarted {
                 ticket,
                 agent_id,

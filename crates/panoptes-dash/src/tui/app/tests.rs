@@ -2319,28 +2319,21 @@ fn restarting_and_resuming_a_unit_keep_the_effort_of_its_factory() {
         "{effects:?}"
     );
 
-    // A picked model ends that effort.
-    open_detail(&mut app, CLOSED_ID);
-    act(&mut app, Action::OpenRestartSession);
-    let Modal::RestartSession(dialog) = &mut app.modal else {
-        panic!("no restart dialog");
-    };
-    dialog.picker.insert("haiku");
-    let effects = act(&mut app, Action::SubmitRestartSession);
-    assert!(
-        matches!(
-            &effects[..],
-            [Effect::RestartSession { .. }, Effect::SaveFactories(_)]
-        ),
-        "{effects:?}"
-    );
-    open_detail(&mut app, CLOSED_ID);
-    act(&mut app, Action::OpenRestartSession);
-    let effects = act(&mut app, Action::SubmitRestartSession);
-    assert!(
-        matches!(&effects[..], [Effect::RestartSession { reopen, .. }] if reopen.model == ModelChoice::default()),
-        "{effects:?}"
-    );
+    // Asking for another model does not end that effort, as it may be refused.
+    for (model, picked) in [("haiku", true), ("", false)] {
+        open_detail(&mut app, CLOSED_ID);
+        act(&mut app, Action::OpenRestartSession);
+        let Modal::RestartSession(dialog) = &mut app.modal else {
+            panic!("no restart dialog");
+        };
+        dialog.picker.insert(model);
+        let effects = act(&mut app, Action::SubmitRestartSession);
+        let [Effect::RestartSession { reopen, .. }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        let effort = (!picked).then_some("high");
+        assert_eq!(reopen.model.effort.as_deref(), effort);
+    }
 }
 
 #[test]
@@ -2726,4 +2719,47 @@ fn a_new_blueprint_can_be_saved_again_after_a_refused_start() {
     );
     assert!(notice_text(&app).contains("Saved factory blueprint"));
     assert_eq!(app.factories.blueprints().len(), 1);
+}
+
+#[rstest::rstest]
+#[case::restart(false)]
+#[case::live_model_change(true)]
+fn only_a_successful_model_change_ends_the_launch_record(#[case] live: bool) {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, AGENT_ID, false);
+    let target = endpoint(WORKING_ID);
+    let launched = ModelChoice::new(Some("opus"), Some("high"));
+    app.factories.record_model("Acme", &target, &launched);
+    let finished = |ok: Option<bool>, picked: bool| {
+        let refused = || "refused".to_string();
+        if live {
+            AppEvent::ModelSet {
+                target: endpoint(WORKING_ID),
+                label: "x".into(),
+                model: "haiku".into(),
+                result: ok
+                    .map(|ok| panoptes_dash_protocol::SetModelResult { ok, detail: None })
+                    .ok_or_else(refused),
+            }
+        } else {
+            AppEvent::SessionRestarted {
+                target: endpoint(WORKING_ID),
+                label: "x".into(),
+                picked,
+                result: ok
+                    .map(|ok| panoptes_dash_protocol::RestartSessionResult { ok, launch: None })
+                    .ok_or_else(refused),
+            }
+        }
+    };
+    for (ok, picked) in [(None, true), (Some(false), true), (Some(true), false)] {
+        // A model change always has a model that was picked.
+        if picked || !live {
+            assert!(handle(&mut app, finished(ok, picked)).is_empty());
+            assert!(app.factories.launched_model(&target).is_some());
+        }
+    }
+    let effects = handle(&mut app, finished(Some(true), true));
+    assert!(matches!(&effects[..], [Effect::SaveFactories(_)]));
+    assert!(app.factories.launched_model(&target).is_none());
 }
