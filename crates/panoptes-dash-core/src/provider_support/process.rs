@@ -132,8 +132,6 @@ mod tests {
     #[case::plain("high", Some("high"))]
     #[case::padded("  xhigh ", Some("xhigh"))]
     #[case::other_vocabulary("Level_2.5-b", Some("Level_2.5-b"))]
-    #[case::longest(&"a".repeat(MAX_EFFORT_LEVEL_LEN), Some(&*"a".repeat(MAX_EFFORT_LEVEL_LEN)))]
-    #[case::too_long(&"a".repeat(MAX_EFFORT_LEVEL_LEN + 1), None)]
     #[case::blank("  ", None)]
     #[case::flag("--yolo", None)]
     #[case::inner_space("very high", None)]
@@ -141,6 +139,13 @@ mod tests {
     #[case::not_ascii("élevé", None)]
     fn effort_levels_are_checked_for_form(#[case] raw: &str, #[case] expected: Option<&str>) {
         assert_eq!(validate_effort_level(raw).ok().as_deref(), expected);
+    }
+
+    #[test]
+    fn effort_levels_are_limited_in_length() {
+        let longest = "a".repeat(MAX_EFFORT_LEVEL_LEN);
+        assert_eq!(validate_effort_level(&longest), Ok(longest.clone()));
+        assert!(validate_effort_level(&format!("{longest}a")).is_err());
     }
 
     const DEAD_PID: u32 = 999_999_999;
