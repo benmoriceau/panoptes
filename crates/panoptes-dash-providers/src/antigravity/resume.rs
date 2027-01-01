@@ -309,14 +309,24 @@ mod tests {
 
     #[test]
     fn resume_args_restore_the_folders_and_need_nothing_for_the_rule() {
+        let root = tempfile::TempDir::new().unwrap();
+        let (docs, work) = (root.path().join("docs"), root.path().join("work"));
+        for (dir, file) in [(&docs, "a.md"), (&work, "b.md")] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join(file), "").unwrap();
+        }
         let reopen = ReopenOptions {
             allow_subagents: Some(false),
-            context_files: vec!["/docs/a.md".into()],
+            context_files: vec![
+                docs.join("a.md").display().to_string(),
+                work.join("b.md").display().to_string(),
+            ],
             ..ReopenOptions::default()
         };
+        let add_dir = format!("--add-dir={}", docs.display());
         assert_eq!(
-            resume_args(ID, Path::new("/work"), &reopen).unwrap(),
-            [&format!("--conversation={ID}"), "--add-dir=/docs"]
+            resume_args(ID, &work, &reopen).unwrap(),
+            [format!("--conversation={ID}"), add_dir]
         );
     }
 

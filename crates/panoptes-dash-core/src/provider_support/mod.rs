@@ -113,6 +113,7 @@ fn expand_tilde(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, StartSess
 
 /// One `--add-dir=<folder>` argument for each folder outside `cwd` that holds one of `files`:
 /// the file's parent, or the path itself if it is a folder. Relative paths start at `cwd`.
+/// Paths that do not exist are left out, as the parent of a deleted folder is not meant.
 ///
 /// # Errors
 /// [`StartSessionError::InvalidContextFile`] for a path with control characters.
@@ -130,8 +131,10 @@ pub fn add_dir_args(files: &[String], cwd: &Path) -> Result<Vec<String>, StartSe
         let path = cwd.join(file);
         let dir = if path.is_dir() {
             Some(path.as_path())
+        } else if path.exists() {
+            path.parent()
         } else {
-            path.parent().filter(|dir| !dir.as_os_str().is_empty())
+            None
         };
         if let Some(dir) = dir
             && dir != cwd
@@ -220,6 +223,10 @@ mod tests {
         let docs = root.path().join("docs");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(cwd.join("sub")).unwrap();
+        for file in ["docs/a.md", "docs/b.md", "app/notes.md", "app/sub/spec.md"] {
+            std::fs::write(root.path().join(file), "").unwrap();
+        }
         let docs = docs.display().to_string();
         let files = [
             format!("{docs}/a.md"),
@@ -236,6 +243,12 @@ mod tests {
                 format!("--add-dir={docs}"),
                 format!("--add-dir={}/sub", cwd.display())
             ]
+        );
+        let gone = [format!("{docs}/specs"), format!("{docs}/gone.md")];
+        assert_eq!(
+            add_dir_args(&gone, &cwd).unwrap(),
+            Vec::<String>::new(),
+            "the parent of a missing path must not be opened up"
         );
         assert!(matches!(
             add_dir_args(&["a\nb".into()], &cwd),

@@ -605,6 +605,7 @@ async fn start_session_passes_title_rule_and_document_folders() {
     let home = AntigravityHome::new();
     let workspace = home.app_dir("workspace");
     let docs = home.app_dir("docs");
+    fs::write(docs.join("a.md"), "").unwrap();
     let (adapter, launcher) = home.launching_adapter();
     let mut params = panoptes_dash_protocol::StartSessionParams {
         cwd: Some(workspace.display().to_string()),

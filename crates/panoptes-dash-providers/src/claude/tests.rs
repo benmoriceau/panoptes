@@ -751,6 +751,9 @@ async fn start_session_passes_title_subagent_policy_and_deduplicated_context_dir
 
     // allow_subagents = false adds --disallowed-tools=Agent,Task; external docs add deduplicated
     // --add-dir flags; files directly in cwd are skipped.
+    for file in [&file_in_cwd, &doc_a1, &doc_a2, &doc_b] {
+        fs::write(file, "").unwrap();
+    }
     adapter
         .start_session(
             &panoptes_dash_protocol::StartSessionParams {

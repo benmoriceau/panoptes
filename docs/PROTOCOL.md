@@ -218,7 +218,7 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
   - `effort` (`string?`, optional, omitted when `null`): effort level for that model, in the provider's own words (see [2.11](#211-model-selection-and-session-restarts)). The core checks only its form: 1 to 32 ASCII letters, digits, `.`, `_` or `-`, not starting with `-`. The provider decides whether the model accepts the level, and what a level without a `model` means (the Antigravity provider refuses it).
   - `title` (`string?`, optional, omitted when `null`): display name / tile title to pass when starting the session (for Claude Code, `--name=<title>`; for Antigravity, which has no such option, a first prompt line `[Panoptes Title] <title>` that `panoptes` reads back, so it needs a prompt). Must not contain control characters; blank strings normalize to `null`.
   - `allow_subagents` (`bool?`, optional, omitted when `null`): enables (`true`) or disables (`false`) sub-agents in the launched session (for Claude Code, `false` passes `--disallowed-tools=Agent,Task`; Antigravity cannot block them, so `false` only adds a rule to the prompt).
-  - `context_files` (`string[]`, optional, omitted when empty): file paths attached to the session as extra context (for Claude Code and Antigravity, deduplicated `--add-dir=<parent_dir>` flags excluding `cwd`). Must not contain control characters.
+  - `context_files` (`string[]`, optional, omitted when empty): file paths attached to the session as extra context (for Claude Code and Antigravity, deduplicated `--add-dir=<parent_dir>` flags excluding `cwd`; paths that do not exist are left out). Must not contain control characters.
 
 - **`StartSessionResult`**:
 

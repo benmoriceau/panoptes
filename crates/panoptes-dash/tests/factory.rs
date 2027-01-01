@@ -11,7 +11,7 @@ use predicates::str::contains;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -404,7 +404,7 @@ fn cli_factory_ask_delivers_message_to_factory_manager() {
 
 /// Saves a started factory "Acme" on `model: opus, effort: high`, whose Manager is `manager` and
 /// whose unit "API" is `unit`.
-fn write_running_factory(rig: &SimRig, manager: &str, unit: &str) {
+fn write_running_factory(rig: &SimRig, manager: &str, unit: &str, document: &Path) {
     let member = |id: &str| serde_json::json!({ "agent_id": "claude-code", "session_id": id, "group": "Acme" });
     let groups = serde_json::json!({
         "version": 1,
@@ -425,7 +425,7 @@ fn write_running_factory(rig: &SimRig, manager: &str, unit: &str) {
                 "title": "API",
                 "role": "Builds",
                 "work_in_sub_unit": false,
-                "attached_documents": ["/docs/spec.md"]
+                "attached_documents": [document]
             }],
             "started": true,
             "unit_sessions": [
@@ -444,7 +444,6 @@ fn cli_restart_and_resume_keep_what_the_factory_set() {
     const MANAGER: &str = "facmgr00-0000-4000-8000-000000000002";
     const UNIT: &str = "facunit0-0000-4000-8000-000000000003";
     const BLOCK: &str = "--disallowed-tools=Agent,Task";
-    const DOCS: &str = "--add-dir=/docs";
     const OUTSIDE: &str = "outside0-0000-4000-8000-000000000004";
     let mut rig = SimRig::new();
     for session_id in [MANAGER, UNIT, OUTSIDE] {
@@ -455,7 +454,11 @@ fn cli_restart_and_resume_keep_what_the_factory_set() {
         })
         .stop();
     }
-    write_running_factory(&rig, MANAGER, UNIT);
+    let docs = rig.fixture().home().join("docs");
+    fs::create_dir(&docs).unwrap();
+    fs::write(docs.join("spec.md"), "").unwrap();
+    write_running_factory(&rig, MANAGER, UNIT, &docs.join("spec.md"));
+    let add_dir = format!("--add-dir={}", docs.display());
 
     // The simulated terminal records a pid before it returns, and the agent once more.
     let mut known: HashSet<u32> = wait_for_spawned_count(&rig, 3, Duration::from_secs(15))
@@ -463,12 +466,12 @@ fn cli_restart_and_resume_keep_what_the_factory_set() {
         .collect();
     for (command, session_id, extra, expected) in [
         ("resume", MANAGER, &[][..], &["--effort=high", BLOCK][..]),
-        ("restart", UNIT, &[], &["--effort=high", BLOCK, DOCS]),
+        ("restart", UNIT, &[], &["--effort=high", BLOCK, &add_dir]),
         (
             "restart",
             UNIT,
             &["--model=sonnet"],
-            &["--model=sonnet", BLOCK, DOCS],
+            &["--model=sonnet", BLOCK, &add_dir],
         ),
         ("resume", OUTSIDE, &[], &[]),
     ] {
