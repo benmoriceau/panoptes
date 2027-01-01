@@ -241,7 +241,7 @@ An array with one entry per session. The exit status is `1` if any of them faile
 `instance` has the same `cwd`, `agent_id`, `model`, `effort` and `units`, and:
 
 - `group`, `blueprint_name` (`string`) and `started` (`bool`).
-- `unit_sessions`: `{ "unit_title", "agent_id", "session_id", "removed"? }` for each Unit's session. `removed` is `true` if the Unit was removed since, and omitted otherwise.
+- `unit_sessions`: `{ "unit_title", "agent_id", "session_id", "removed"?, "replaced"? }` for each session that works or has worked as a Unit, so one title can appear several times. `removed` is `true` if the Unit was removed since, `replaced` if a newer session works as the Unit now; both are omitted otherwise. A Unit's current session has neither.
 - `launched_models`: `{ "agent_id", "session_id", "model", "effort"? }` for each session, the Manager's included, that was launched with a model. An entry goes away when another model is picked for that session.
 
 Both lists are omitted when empty.

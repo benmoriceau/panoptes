@@ -304,7 +304,7 @@ The engine's `start::launch()` already rejects control characters in `cwd` and s
 3. **Avoid flag and shell injection**: build a `LaunchCommand { program, args, cwd }` and pass it to an injectable `provider_support::Launch` callback (`system_launch()` in production, recording fake in tests). Guard positional prompts that begin with `-` using `--` (or pass via a dedicated option such as `--prompt-interactive <prompt>`).
 4. **Honour the other parameters**, which the engine has checked for form only:
    - `model` and `effort`: pass both, and refuse with `StartSessionError::InvalidEffort` a level you know the agent would reject, such as one the model does not list. At a restart, check this before stopping the process.
-   - `title`: make the session report it as its `title` or `peer_name`, and the launch folder as its `cwd`. Factories find the sessions they launch by both.
+   - `title`: make the session report it as its `title` or `peer_name`, and the launch folder as its `cwd`. Factories find the sessions they launch by both, and use `started_at_ms` to tell apart several that fit.
    - `allow_subagents: Some(false)`: block sub-agents if the agent can. If it cannot, leave `supports_subagent_block: false` and add a rule to the prompt.
    - `context_files`: give access to their folders, with `provider_support::add_dir_args` if the CLI takes `--add-dir`.
 
