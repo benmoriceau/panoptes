@@ -297,6 +297,7 @@ impl App {
             agent_id: agent_id.clone(),
             group: target_group,
             cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
+            resolved_cwd: None,
             known,
             created_ms: self.now_ms,
             is_control_plane: false,
@@ -540,6 +541,7 @@ impl App {
                 agent_id: agent_id.clone(),
                 group: Some(created.clone()),
                 cwd: cwd.clone().or_else(|| self.info.default_cwd.clone()),
+                resolved_cwd: None,
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: true,
@@ -1208,6 +1210,7 @@ impl App {
                     .cwd
                     .clone()
                     .or_else(|| self.info.default_cwd.clone()),
+                resolved_cwd: None,
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: true,
@@ -1245,6 +1248,7 @@ impl App {
                     .cwd
                     .clone()
                     .or_else(|| self.info.default_cwd.clone()),
+                resolved_cwd: None,
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: false,

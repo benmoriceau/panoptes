@@ -11,6 +11,7 @@
 use crate::factories::FactoryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
+use panoptes_dash_core::provider_support::resolve_launch_cwd;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use std::collections::HashSet;
 
@@ -36,8 +37,10 @@ pub struct PendingAttachment {
     pub agent_id: String,
     /// Optional tab group to attach the newly started session to.
     pub group: Option<String>,
-    /// Requested working directory (or default cwd), used to prefer matching candidates.
+    /// Requested working directory (or default cwd).
     pub cwd: Option<String>,
+    /// The same folder as [`resolved_folder`] gives it, once known.
+    pub resolved_cwd: Option<String>,
     /// Session IDs of `agent_id` already present when the launch was submitted.
     pub known: HashSet<String>,
     /// Timestamp when the launch was submitted, in Unix milliseconds.
@@ -64,16 +67,32 @@ impl PendingAttachment {
         self.age_ms(now_ms) >= ttl
     }
 
+    /// The launch's folder, as requested and as resolved: a session may report either.
+    fn folders(&self) -> impl Iterator<Item = &str> {
+        [&self.cwd, &self.resolved_cwd]
+            .into_iter()
+            .filter_map(|folder| folder.as_deref())
+    }
+
+    fn is_in_folder(&self, cwd: Option<&str>) -> bool {
+        self.folders().any(|folder| cwd_matches(cwd, Some(folder)))
+    }
+
+    /// Whether `cwd` is known to be another folder than the launch's.
+    fn is_elsewhere(&self, cwd: Option<&str>) -> bool {
+        cwd.is_some() && self.folders().next().is_some() && !self.is_in_folder(cwd)
+    }
+
     /// Whether `other` waits for a session of the same agent in the same folder.
     fn competes_with(&self, other: &Self) -> bool {
-        self.agent_id == other.agent_id && cwd_matches(self.cwd.as_deref(), other.cwd.as_deref())
+        self.agent_id == other.agent_id && other.folders().any(|cwd| self.is_in_folder(Some(cwd)))
     }
 }
 
 /// Which new sessions a pending launch may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MatchRule {
-    /// Only one with the expected title.
+    /// Only one with the expected title, and not in another folder.
     Title,
     /// The best one by folder, then by start time.
     Newest,
@@ -139,6 +158,13 @@ impl PendingAttachments {
         Some(self.entries.remove(pos))
     }
 
+    /// Records where the launch with `ticket` turned out to run.
+    pub fn set_resolved_cwd(&mut self, ticket: u64, folder: Option<String>) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.ticket == ticket) {
+            entry.resolved_cwd = folder;
+        }
+    }
+
     /// Clears the target group on any pending launch targeting `group` (keeping the launch
     /// tracked so the session is still recorded as app-created when it appears).
     pub fn remove_group(&mut self, group: &str) {
@@ -170,7 +196,7 @@ impl PendingAttachments {
     /// Uses three deterministic passes so concurrent factory launches in the same `cwd` never
     /// steal each other's sessions:
     /// 1. Entries with `expected_title` match sessions whose `title` or `peer_name` equals it
-    ///    (ignoring ASCII case).
+    ///    (ignoring ASCII case), unless it runs in another folder.
     /// 2. Entries without `expected_title` match by `cwd` + `started_at_ms` ranking.
     /// 3. For providers that do not echo the title, an entry with `expected_title` aged between
     ///    [`EXPECTED_TITLE_FALLBACK_MS`] and [`PENDING_ATTACHMENT_TTL_MS`] takes the only new
@@ -211,18 +237,19 @@ impl PendingAttachments {
                     && (pending.group.is_none()
                         || tab_groups.group_for(&s.agent_id, &s.session_id).is_none())
                     && match rule {
-                        MatchRule::Title => title_matches(s, pending.expected_title.as_deref()),
-                        MatchRule::Newest => true,
-                        MatchRule::OnlyInFolder => {
-                            cwd_matches(s.cwd.as_deref(), pending.cwd.as_deref())
+                        MatchRule::Title => {
+                            title_matches(s, pending.expected_title.as_deref())
+                                && !pending.is_elsewhere(s.cwd.as_deref())
                         }
+                        MatchRule::Newest => true,
+                        MatchRule::OnlyInFolder => pending.is_in_folder(s.cwd.as_deref()),
                     }
             });
             let best = if rule == MatchRule::OnlyInFolder {
                 let mut candidates = candidates;
                 candidates.next().filter(|_| candidates.next().is_none())
             } else {
-                candidates.max_by(|a, b| compare_candidates(a, b, pending.cwd.as_deref()))
+                candidates.max_by(|a, b| compare_candidates(a, b, pending))
             };
 
             let Some(matched) = best else {
@@ -349,6 +376,14 @@ impl PendingAttachments {
     }
 }
 
+/// The folder a launch in `cwd` runs in, with symbolic links followed, as agents report it.
+/// Reads the file system.
+pub fn resolved_folder(cwd: Option<&str>) -> Option<String> {
+    let folder = resolve_launch_cwd(cwd, dirs::home_dir().as_deref(), None).ok()?;
+    let real = folder.canonicalize().ok()?;
+    real.to_str().map(str::to_string)
+}
+
 /// Orders two candidate sessions so the better match is `Greater`.
 ///
 /// Prefers normalized `cwd` equality when both sides are known, then newest `started_at_ms`,
@@ -356,10 +391,10 @@ impl PendingAttachments {
 fn compare_candidates(
     a: &SessionSnapshot,
     b: &SessionSnapshot,
-    requested_cwd: Option<&str>,
+    pending: &PendingAttachment,
 ) -> std::cmp::Ordering {
-    let a_cwd = cwd_matches(a.cwd.as_deref(), requested_cwd);
-    let b_cwd = cwd_matches(b.cwd.as_deref(), requested_cwd);
+    let a_cwd = pending.is_in_folder(a.cwd.as_deref());
+    let b_cwd = pending.is_in_folder(b.cwd.as_deref());
     a_cwd
         .cmp(&b_cwd)
         .then_with(|| a.started_at_ms.cmp(&b.started_at_ms))
@@ -419,6 +454,7 @@ mod tests {
             agent_id: AGENT_ID.into(),
             group: group.map(str::to_string),
             cwd: cwd.map(str::to_string),
+            resolved_cwd: None,
             known: known.iter().map(|s| (*s).to_string()).collect(),
             created_ms,
             is_control_plane: false,
@@ -437,6 +473,7 @@ mod tests {
             agent_id: AGENT_ID.into(),
             group: Some("Acme".into()),
             cwd: Some("/tmp/acme".into()),
+            resolved_cwd: None,
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: true,
@@ -448,6 +485,7 @@ mod tests {
             agent_id: AGENT_ID.into(),
             group: Some("Acme".into()),
             cwd: Some("/tmp/acme".into()),
+            resolved_cwd: None,
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: false,
@@ -459,6 +497,7 @@ mod tests {
             agent_id: AGENT_ID.into(),
             group: Some("Acme".into()),
             cwd: Some("/tmp/acme".into()),
+            resolved_cwd: None,
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: false,
@@ -520,6 +559,7 @@ mod tests {
             agent_id: AGENT_ID.into(),
             group: Some("Acme".into()),
             cwd: Some("/tmp/acme".into()),
+            resolved_cwd: None,
             known: HashSet::new(),
             created_ms: FIXED_NOW_MS,
             is_control_plane: false,
@@ -792,5 +832,66 @@ mod tests {
 
         queue.prune(FIXED_NOW_MS + PENDING_ATTACHMENT_TTL_MS, &store);
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn a_title_counts_only_in_the_folder_of_the_launch() {
+        let manager = |ticket, group: &str, cwd: &str| PendingAttachment {
+            is_control_plane: true,
+            expected_title: Some("Factory Manager".into()),
+            ..pending(ticket, Some(group), Some(cwd), &[], FIXED_NOW_MS)
+        };
+        let mut store = store_with(&["A", "B"]);
+        let mut queue = PendingAttachments::default();
+        queue.push(manager(1, "A", "/work/a"));
+        queue.push(manager(2, "B", "/work/b"));
+        // The window of A still waits on a question.
+        let b = SessionBuilder::new("s-b")
+            .cwd("/work/b")
+            .title("Factory Manager")
+            .build();
+        let now = FIXED_NOW_MS + 5_000;
+        queue.apply_discovered(&[b], &mut store, &mut HashSet::new(), now);
+        let manager_of = |group| {
+            store
+                .control_plane_for(group)
+                .map(|s| s.session_id.as_str())
+        };
+        assert_eq!(manager_of("A"), None);
+        assert_eq!(manager_of("B"), Some("s-b"));
+        assert_eq!(queue.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_behind_a_link_is_the_same_folder() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let session = [SessionBuilder::new("s")
+            .cwd(real.to_str().unwrap())
+            .title("API")
+            .build()];
+
+        let mut queue = PendingAttachments::default();
+        let cwd = link.to_str().map(str::to_string);
+        queue.push(PendingAttachment {
+            cwd: cwd.clone(),
+            ..titled(1, "API")
+        });
+        assert!(bound(&mut queue, &session, 0).is_empty());
+        queue.set_resolved_cwd(1, resolved_folder(cwd.as_deref()));
+        assert_eq!(bound(&mut queue, &session, 0), ["API"]);
+    }
+
+    #[test]
+    fn a_title_in_an_unknown_folder_counts() {
+        let mut queue = PendingAttachments::default();
+        queue.push(titled(1, "API"));
+        let mut session = SessionBuilder::new("s").title("API").build();
+        session.cwd = None;
+        assert_eq!(bound(&mut queue, &[session], 0), ["API"]);
     }
 }

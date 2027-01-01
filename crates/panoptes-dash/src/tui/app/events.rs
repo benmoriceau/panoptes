@@ -278,8 +278,10 @@ impl App {
         ticket: u64,
         agent_id: &str,
         display_name: &str,
+        folder: Option<String>,
         result: Result<StartSessionResult, String>,
     ) -> Vec<Effect> {
+        self.pending_attachments.set_resolved_cwd(ticket, folder);
         match result {
             Ok(started) => {
                 let via = started

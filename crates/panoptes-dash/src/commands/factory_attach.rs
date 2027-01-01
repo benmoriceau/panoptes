@@ -97,6 +97,7 @@ mod tests {
             agent_id: "ag".into(),
             group: None,
             cwd: None,
+            resolved_cwd: None,
             known: HashSet::new(),
             created_ms: now_ms(),
             is_control_plane: false,

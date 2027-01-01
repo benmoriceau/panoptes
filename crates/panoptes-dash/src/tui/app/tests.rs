@@ -921,6 +921,7 @@ fn session_started_events_report_success_and_error() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: 0,
             agent_id: AGENT_ID.into(),
             display_name: "Agent Alpha".into(),
@@ -940,6 +941,7 @@ fn session_started_events_report_success_and_error() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: 1,
             agent_id: "agent-beta".into(),
             display_name: "Agent Beta".into(),
@@ -990,6 +992,7 @@ fn starting_session_from_group_tab_auto_attaches_via_immediate_session_id() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1038,6 +1041,7 @@ fn starting_session_from_group_tab_auto_attaches_on_later_poll() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1139,6 +1143,7 @@ fn starting_session_from_all_or_ungrouped_does_not_auto_attach() {
         let effects = handle(
             &mut app,
             AppEvent::SessionStarted {
+                folder: None,
                 ticket: *ticket,
                 agent_id: agent_id.clone(),
                 display_name: "Agent Alpha".into(),
@@ -1176,6 +1181,7 @@ fn failed_session_start_drops_pending_attachment() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: *ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1240,6 +1246,7 @@ fn deleting_group_before_match_drops_pending_attachment() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1283,6 +1290,7 @@ fn app_only_mode_hides_existing_sessions_and_shows_only_app_started_tiles() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: *ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1349,6 +1357,7 @@ fn app_only_mode_tracks_immediate_session_id_and_control_plane_launches() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: *ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1376,6 +1385,7 @@ fn app_only_mode_tracks_immediate_session_id_and_control_plane_launches() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: cp_ticket,
             agent_id: AGENT_ID.into(),
             display_name: "Agent Alpha".into(),
@@ -1421,6 +1431,7 @@ fn failed_launch_and_resumed_past_session_are_not_marked_app_created() {
     handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket: *ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),
@@ -1571,6 +1582,7 @@ fn creating_group_with_control_plane_launches_session_and_records_on_immediate_i
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name,
@@ -1625,6 +1637,7 @@ fn creating_group_with_control_plane_records_session_when_discovered_on_poll() {
     let effects = handle(
         &mut app,
         AppEvent::SessionStarted {
+            folder: None,
             ticket,
             agent_id: agent_id.clone(),
             display_name: "Agent Alpha".into(),

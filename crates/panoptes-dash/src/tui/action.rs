@@ -309,6 +309,8 @@ pub enum AppEvent {
         agent_id: String,
         /// Human-readable provider name.
         display_name: String,
+        /// Where it was launched, with symbolic links followed.
+        folder: Option<String>,
         /// The launch outcome, or the error.
         result: Result<StartSessionResult, String>,
     },

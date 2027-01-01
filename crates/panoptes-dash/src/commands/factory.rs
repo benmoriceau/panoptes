@@ -11,7 +11,7 @@ use crate::factories::{
     DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryInstance,
     FactoryStore, UnitSpec,
 };
-use crate::pending::{PendingAttachment, PendingAttachments};
+use crate::pending::{PendingAttachment, PendingAttachments, resolved_folder};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Context, Result, bail};
 use panoptes_dash_core::adapter::AdapterRegistry;
@@ -368,6 +368,7 @@ async fn launch_missing(
                 agent_id: spec.agent_id.clone(),
                 group: Some(group.clone()),
                 cwd: spec.params.cwd.clone(),
+                resolved_cwd: resolved_folder(spec.params.cwd.as_deref()),
                 known: sessions
                     .iter()
                     .filter(|s| s.agent_id == spec.agent_id)

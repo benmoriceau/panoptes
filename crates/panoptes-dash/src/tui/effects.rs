@@ -6,6 +6,7 @@
 use super::action::{AppEvent, Effect};
 use crate::factories::FactoryStore;
 use crate::group_summaries::{GroupSummaryStore, delete_group_file};
+use crate::pending::resolved_folder;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
@@ -230,10 +231,15 @@ impl EffectRunner {
                         .start_session(&agent_id, &params, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
+                    let folder =
+                        tokio::task::spawn_blocking(move || resolved_folder(params.cwd.as_deref()))
+                            .await
+                            .unwrap_or_default();
                     AppEvent::SessionStarted {
                         ticket,
                         agent_id,
                         display_name,
+                        folder,
                         result,
                     }
                 });

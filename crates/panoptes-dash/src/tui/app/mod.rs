@@ -194,8 +194,9 @@ impl App {
                 ticket,
                 agent_id,
                 display_name,
+                folder,
                 result,
-            } => self.on_session_started(ticket, &agent_id, &display_name, result),
+            } => self.on_session_started(ticket, &agent_id, &display_name, folder, result),
             AppEvent::TabGroupsSaved(result) => {
                 self.on_tab_groups_saved(result);
                 Vec::new()
