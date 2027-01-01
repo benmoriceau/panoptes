@@ -2,7 +2,7 @@
 
 use crate::factories::FactoryStore;
 use crate::factory_choice::{agent_name, subagent_note};
-use crate::text::{truncate_end, wrap_text_lines};
+use crate::text::{display_width, truncate_end, wrap_text_lines};
 use crate::tui::keymap::{FACTORY_BLUEPRINT, FACTORY_LIST, FACTORY_UNIT, Placement, hints};
 use crate::tui::layout::centered::centered_fixed;
 use crate::tui::state::{
@@ -428,7 +428,7 @@ impl FactoryModal<'_> {
             ("  ", t.dim())
         };
         let label = format!("{marker}{label} ");
-        let room = width.saturating_sub(label.chars().count());
+        let room = width.saturating_sub(display_width(&label));
         Line::from(vec![
             Span::styled(label, style),
             Span::styled(truncate_end(value, room), t.fg(t.text)),
