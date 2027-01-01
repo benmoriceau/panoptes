@@ -1103,6 +1103,15 @@ impl App {
         }
         effects.push(self.save_factories());
 
+        // The editor stays open if the start is refused, and may save again.
+        if let Modal::Factory(factory_modal) = &mut self.modal
+            && let FactoryModalView::BlueprintEditor(bp)
+            | FactoryModalView::UnitEditor { blueprint: bp, .. } = &mut factory_modal.view
+        {
+            bp.original_name = Some(saved.name.clone());
+            bp.edits.clear();
+        }
+
         if start_after {
             let mut start_effects = self.start_factory(&saved.name);
             effects.append(&mut start_effects);

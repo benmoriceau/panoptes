@@ -2628,23 +2628,21 @@ fn rename_unit(app: &mut App, index: usize, title: &str) {
     press(app, ctrl('s'));
 }
 
-#[test]
-fn a_unit_renamed_in_the_editor_keeps_its_session_and_its_block() {
-    let mut app = factory_ready_app();
+/// Runs the factory "Acme" on `agent`, with the units API (no sub-agents) and UI.
+fn run_two_units(app: &mut App, agent: &str, ui_sub_agents: bool) {
+    let unit = |title: &str, work_in_sub_unit| crate::factories::UnitSpec {
+        title: title.into(),
+        role: "r".into(),
+        work_in_sub_unit,
+        ..Default::default()
+    };
     let blueprint = crate::factories::FactoryBlueprint {
-        agent_id: AGENT_ID.into(),
-        units: ["API", "UI"]
-            .map(|title| crate::factories::UnitSpec {
-                title: title.into(),
-                role: "r".into(),
-                ..Default::default()
-            })
-            .to_vec(),
+        agent_id: agent.into(),
+        units: vec![unit("API", false), unit("UI", ui_sub_agents)],
         ..crate::factories::FactoryBlueprint::new("Acme", None)
     };
     app.factories.save_blueprint(&blueprint, None).unwrap();
-    let instance = crate::factories::FactoryInstance::started(&blueprint, "Acme");
-    app.factories.upsert_instance(instance);
+    app.factories.start_instance(&blueprint, "Acme");
     app.tab_groups.create_group("Acme").unwrap();
     for (title, id) in [("API", CLOSED_ID), ("UI", WORKING_ID)] {
         app.tab_groups
@@ -2652,6 +2650,12 @@ fn a_unit_renamed_in_the_editor_keeps_its_session_and_its_block() {
             .unwrap();
         app.factories.bind_unit_session("Acme", title, endpoint(id));
     }
+}
+
+#[test]
+fn a_unit_renamed_in_the_editor_keeps_its_session_and_its_block() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, AGENT_ID, false);
 
     // Swap the two titles by way of a third one.
     act(&mut app, Action::OpenFactories);
@@ -2677,4 +2681,49 @@ fn a_unit_renamed_in_the_editor_keeps_its_session_and_its_block() {
         &ModelChoice::default(),
     );
     assert_eq!(reopen.allow_subagents, Some(false));
+}
+
+#[test]
+fn saving_again_after_a_refused_start_applies_the_renames_once() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, "gone", true);
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Char('e')));
+    for (index, title) in [(0, "Tmp"), (1, "API"), (0, "UI")] {
+        rename_unit(&mut app, index, title);
+    }
+    for start_after in [true, false] {
+        assert!(matches!(app.modal, Modal::Factory(_)));
+        act(&mut app, Action::SaveFactoryBlueprint { start_after });
+        for (id, allowed) in [(CLOSED_ID, false), (WORKING_ID, true)] {
+            let none = ModelChoice::default();
+            let reopen = app
+                .factories
+                .reopen_options(&app.tab_groups, &endpoint(id), &none);
+            assert_eq!(reopen.allow_subagents, Some(allowed), "{id} {start_after}");
+        }
+    }
+}
+
+#[test]
+fn a_new_blueprint_can_be_saved_again_after_a_refused_start() {
+    use crate::tui::state::FactoryModalView;
+    let mut app = factory_ready_app();
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Char('n')));
+    let Modal::Factory(modal) = &mut app.modal else {
+        panic!("no factory dialog");
+    };
+    let FactoryModalView::BlueprintEditor(blueprint) = &mut modal.view else {
+        panic!("no blueprint editor");
+    };
+    blueprint.name.insert_str("Fresh");
+    // Without a unit, the start is refused.
+    act(&mut app, Action::SaveFactoryBlueprint { start_after: true });
+    act(
+        &mut app,
+        Action::SaveFactoryBlueprint { start_after: false },
+    );
+    assert!(notice_text(&app).contains("Saved factory blueprint"));
+    assert_eq!(app.factories.blueprints().len(), 1);
 }
