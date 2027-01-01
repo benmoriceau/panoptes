@@ -11,15 +11,12 @@ use crate::commands::{
 };
 use crate::factories::{FactoryError, FactoryInstance, launch_name};
 use crate::factory_prompts::FACTORY_MANAGER_TITLE;
-use crate::pending::is_named;
+use crate::pending::{is_named, started_before};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus};
 use serde::Serialize;
 use std::io::{self, Write};
-
-/// An agent may report when a session started in whole seconds.
-const START_PRECISION_MS: u64 = 1_000;
 
 /// A session of the factory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -95,13 +92,10 @@ fn describe(
             .find(|session| endpoint_of(session) == *endpoint)
     };
     // A deleted factory of this name can have left sessions open.
-    let is_since = |started: u64| {
-        let created = factory.created_at_ms;
-        created.is_none_or(|created| started.saturating_add(START_PRECISION_MS) >= created)
-    };
-    let is_new = |session: &SessionSnapshot| match session.started_at_ms {
-        Some(started) => is_since(started),
-        None => factory.created_at_ms.is_none(),
+    let is_new = |session: &SessionSnapshot| {
+        factory.created_at_ms.is_none_or(|created| {
+            session.started_at_ms.is_some() && !started_before(session, created)
+        })
     };
     // Only if it is the only one, as any session can be given that name.
     let launched_as = |title: &str| {

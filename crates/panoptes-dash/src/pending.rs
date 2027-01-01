@@ -98,7 +98,7 @@ impl PendingAttachment {
 /// Which new sessions a pending launch may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MatchRule {
-    /// Only one with the launch name, and not in another folder.
+    /// Only one with the launch name, not in another folder nor older than the launch.
     Title,
     /// The best one by folder, then by start time, that no factory has launched.
     Newest,
@@ -213,7 +213,7 @@ impl PendingAttachments {
     /// Uses three deterministic passes so concurrent factory launches in the same `cwd` never
     /// steal each other's sessions:
     /// 1. Entries with `launch_name` match sessions whose `title` or `peer_name` equals it
-    ///    (ignoring ASCII case), unless it runs in another folder.
+    ///    (ignoring ASCII case), unless it runs in another folder or started before the launch.
     /// 2. Entries without `launch_name` match by `cwd` + `started_at_ms` ranking, except for
     ///    sessions with the launch name of a running factory in `factories`, which may be
     ///    waiting for them in another process.
@@ -266,6 +266,7 @@ impl PendingAttachments {
                                 .as_deref()
                                 .is_some_and(|name| is_named(s, name))
                                 && !pending.is_elsewhere(s.cwd.as_deref())
+                                && !started_before(s, pending.created_ms)
                         }
                         MatchRule::Newest => !is_of_a_factory(s, factories, tab_groups),
                         MatchRule::OnlyInFolder => {
@@ -445,6 +446,14 @@ fn compare_candidates(
             (_, a, b) => a.cmp(&b),
         })
         .then_with(|| a.session_id.cmp(&b.session_id))
+}
+
+/// Whether `session` is known to have started before `at_ms`. Agents may report whole seconds, so
+/// it is not known within one.
+pub fn started_before(session: &SessionSnapshot, at_ms: u64) -> bool {
+    session
+        .started_at_ms
+        .is_some_and(|started| started.saturating_add(1_000) < at_ms)
 }
 
 /// Whether `session` reports `name`, ignoring ASCII case, as its title or peer name.
@@ -1210,5 +1219,28 @@ mod tests {
         assert_eq!(groups.group_for(AGENT_ID, "new"), expected);
         // The launch still waits for its own session.
         assert_eq!(waiting.is_empty(), expected.is_some());
+    }
+
+    /// Only the window that a deleted factory left has opened its session so far.
+    #[rstest::rstest]
+    #[case::before(Some(1_001), false)]
+    #[case::same_second(Some(1_000), true)]
+    #[case::not_known(None, true)]
+    fn a_session_older_than_its_launch_is_not_taken(
+        #[case] started_before_ms: Option<u64>,
+        #[case] taken: bool,
+    ) {
+        let mut groups = store_with(&["Acme"]);
+        let factories = FactoryStore::new_in_memory();
+        let mut waiting = PendingAttachments::default();
+        waiting.push(planner(1, "Acme", FIXED_NOW_MS));
+        let mut old = SessionBuilder::new("old").title("Acme: Planner").build();
+        old.started_at_ms = started_before_ms.map(|before| FIXED_NOW_MS - before);
+        let now = FIXED_NOW_MS + 2_000;
+        let mut app_created = HashSet::new();
+        let old = [old];
+        let out = waiting.apply_discovered(&old, &mut groups, &factories, &mut app_created, now);
+        assert_eq!(out.matched_units.len(), usize::from(taken));
+        assert_eq!(waiting.is_empty(), taken);
     }
 }
