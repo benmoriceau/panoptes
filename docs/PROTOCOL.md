@@ -215,9 +215,9 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
   - `prompt` (`string?`, optional, omitted when `null`): initial prompt to pass when starting the session. Blank strings normalize to `null`; non-empty prompts are sanitized with the same rules as `agent.send_message` (max `16_000` chars).
   - `model` (`string?`, optional, omitted when `null`): model identifier or alias to launch with, at most `128` characters, without whitespace or control characters and not starting with `-`. Blank strings normalize to `null` (provider default).
   - `effort` (`string?`, optional, omitted when `null`): effort level for that model, in the provider's own words (see [2.11](#211-model-selection-and-session-restarts)). The core checks only its form: 1 to 32 ASCII letters, digits, `.`, `_` or `-`, not starting with `-`.
-  - `title` (`string?`, optional, omitted when `null`): display name / tile title to pass when starting the session (for Claude Code, `--name=<title>`). Must not contain control characters; blank strings normalize to `null`.
-  - `allow_subagents` (`bool?`, optional, omitted when `null`): enables (`true`) or disables (`false`) sub-agents in the launched session (for Claude Code, `false` passes `--disallowed-tools=Agent,Task`).
-  - `context_files` (`string[]`, optional, omitted when empty): file paths attached to the session as extra context (for Claude Code, deduplicated `--add-dir=<parent_dir>` flags excluding `cwd`). Must not contain control characters.
+  - `title` (`string?`, optional, omitted when `null`): display name / tile title to pass when starting the session (for Claude Code, `--name=<title>`; for Antigravity, which has no such option, a first prompt line `[Panoptes Title] <title>` that `panoptes` reads back, so it needs a prompt). Must not contain control characters; blank strings normalize to `null`.
+  - `allow_subagents` (`bool?`, optional, omitted when `null`): enables (`true`) or disables (`false`) sub-agents in the launched session (for Claude Code, `false` passes `--disallowed-tools=Agent,Task`; Antigravity cannot block them, so `false` only adds a rule to the prompt).
+  - `context_files` (`string[]`, optional, omitted when empty): file paths attached to the session as extra context (for Claude Code and Antigravity, deduplicated `--add-dir=<parent_dir>` flags excluding `cwd`). Must not contain control characters.
 
 - **`StartSessionResult`**:
 

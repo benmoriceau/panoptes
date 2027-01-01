@@ -13,6 +13,7 @@
 //!   (`panoptes_dash_core::provider_support::jsonl`, `transcript`, `conversation`, `usage`,
 //!   panoptes-protocol `peers`).
 //!
+//! `start_prompt` puts what `agy` has no start option for into the first prompt.
 //! `models` groups the output of `agy models` into models with effort levels.
 //!
 //! `state` does all the work, keeping what it parsed in `cache`.
@@ -35,6 +36,7 @@ mod quota;
 mod resume;
 mod send;
 mod snapshot;
+mod start_prompt;
 mod state;
 mod summary_db;
 mod transcript;

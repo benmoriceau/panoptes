@@ -547,6 +547,104 @@ fn worker_registration_title_comes_from_second_prompt_in_antigravity() {
     );
 }
 
+/// A transcript of user messages, one per step.
+fn user_messages(messages: &[&str]) -> TranscriptMetadata {
+    use super::transcript::TranscriptStep;
+
+    let mut tr = TranscriptMetadata::default();
+    for (index, text) in messages.iter().enumerate() {
+        let step = json!({
+            "step_index": index,
+            "type": "USER_INPUT",
+            "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>")
+        });
+        tr.apply_step(TranscriptStep::parse(&step.to_string()).unwrap());
+    }
+    tr
+}
+
+#[rstest]
+#[case::unit("[Panoptes Title] API\n[Group Control Plane]\nYou are Unit API", "API")]
+#[case::manager(
+    "[Panoptes Title] Factory Manager\nYou are the manager",
+    "Factory Manager"
+)]
+#[case::not_on_the_first_line("Fix it\n[Panoptes Title] API", "Generated")]
+fn the_launch_title_is_read_back_and_beats_a_generated_one(
+    #[case] prompt: &str,
+    #[case] expected: &str,
+) {
+    let db = DbSummaryRow {
+        title: "Generated".into(),
+        preview: prompt.into(),
+        ..Default::default()
+    };
+    let tr = user_messages(&[prompt, "[Panoptes Title] Later"]);
+    assert_eq!(resolve_title(None, Some(&db), Some(&tr), None), expected);
+}
+
+#[test]
+fn prompt_titles_never_show_the_marker() {
+    let tr = user_messages(&["[Panoptes Title] Lead\nFix the parser"]);
+    assert_eq!(tr.launch_title.as_deref(), Some("Lead"));
+    assert_eq!(tr.first_user_prompt.as_deref(), Some("Fix the parser"));
+    assert_eq!(tr.last_user_prompt.as_deref(), Some("Fix the parser"));
+}
+
+#[test]
+fn a_marker_in_the_preview_is_not_shown_as_a_title() {
+    let db = DbSummaryRow {
+        preview: "[Panoptes Title] API You are…".into(),
+        ..Default::default()
+    };
+    assert_eq!(resolve_title(None, Some(&db), None, Some("/a/app")), "app");
+}
+
+#[tokio::test]
+async fn start_session_passes_title_rule_and_document_folders() {
+    let home = AntigravityHome::new();
+    let workspace = home.app_dir("workspace");
+    let docs = home.app_dir("docs");
+    let (adapter, launcher) = home.launching_adapter();
+    let mut params = panoptes_dash_protocol::StartSessionParams {
+        cwd: Some(workspace.display().to_string()),
+        prompt: Some("Do it".into()),
+        title: Some("API".into()),
+        allow_subagents: Some(false),
+        context_files: vec![docs.join("a.md").display().to_string()],
+        ..Default::default()
+    };
+    adapter
+        .start_session(&params, &LaunchOptions::default())
+        .await
+        .unwrap();
+    let args = launcher.take().remove(0).args;
+    assert_eq!(
+        args[..2],
+        [
+            format!("--add-dir={}", docs.display()),
+            "--prompt-interactive".into()
+        ]
+    );
+    assert!(args[2].starts_with("[Panoptes Title] API\nDo it\n\nSUB-AGENTS ARE OFF"));
+    assert_eq!(args.len(), 3);
+
+    params.title = Some("A\u{7}B".into());
+    let refused = adapter
+        .start_session(&params, &LaunchOptions::default())
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AdapterError::StartSession(StartSessionError::InvalidTitle(
+                _
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert!(launcher.take().is_empty());
+}
+
 #[test]
 fn control_plane_session_keeps_its_own_title_in_antigravity() {
     use super::transcript::TranscriptStep;

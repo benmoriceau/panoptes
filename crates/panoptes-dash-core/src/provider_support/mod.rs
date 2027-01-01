@@ -111,6 +111,41 @@ fn expand_tilde(raw: &str, home_dir: Option<&Path>) -> Result<PathBuf, StartSess
     Ok(PathBuf::from(raw))
 }
 
+/// One `--add-dir=<folder>` argument for each folder outside `cwd` that holds one of `files`:
+/// the file's parent, or the path itself if it is a folder. Relative paths start at `cwd`.
+///
+/// # Errors
+/// [`StartSessionError::InvalidContextFile`] for a path with control characters.
+pub fn add_dir_args(files: &[String], cwd: &Path) -> Result<Vec<String>, StartSessionError> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for file in files.iter().map(|file| file.trim()) {
+        if file.is_empty() {
+            continue;
+        }
+        if file.chars().any(char::is_control) {
+            return Err(StartSessionError::InvalidContextFile(
+                "context file path must not contain control characters".into(),
+            ));
+        }
+        let path = cwd.join(file);
+        let dir = if path.is_dir() {
+            Some(path.as_path())
+        } else {
+            path.parent().filter(|dir| !dir.as_os_str().is_empty())
+        };
+        if let Some(dir) = dir
+            && dir != cwd
+            && !dirs.iter().any(|known| known == dir)
+        {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    Ok(dirs
+        .iter()
+        .map(|dir| format!("--add-dir={}", dir.display()))
+        .collect())
+}
+
 /// Runs blocking provider `work` on Tokio's blocking thread pool so async runtime threads
 /// are never stalled by filesystem, SQLite, or subprocess I/O.
 ///
@@ -176,6 +211,36 @@ mod tests {
             resolve_launch_cwd(Some("   "), Some(home.path()), Some(default.path())).unwrap(),
             default.path()
         );
+    }
+
+    #[test]
+    fn add_dir_args_name_each_folder_outside_the_cwd_once() {
+        let root = TempDir::new().unwrap();
+        let cwd = root.path().join("app");
+        let docs = root.path().join("docs");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        let docs = docs.display().to_string();
+        let files = [
+            format!("{docs}/a.md"),
+            format!(" {docs}/b.md "),
+            docs.clone(),
+            "notes.md".into(),
+            "sub/spec.md".into(),
+            "  ".into(),
+        ];
+
+        assert_eq!(
+            add_dir_args(&files, &cwd).unwrap(),
+            [
+                format!("--add-dir={docs}"),
+                format!("--add-dir={}/sub", cwd.display())
+            ]
+        );
+        assert!(matches!(
+            add_dir_args(&["a\nb".into()], &cwd),
+            Err(StartSessionError::InvalidContextFile(_))
+        ));
     }
 
     #[test]

@@ -14,6 +14,7 @@ use super::peers::build_links;
 use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::{verify_owner, verify_send_target};
 use super::snapshot::{CandidateInputs, RankedSnapshot, build_snapshot, deduplicate_snapshots};
+use super::start_prompt::start_prompt;
 use super::summary_db::{DbStamp, DbSummaryRow, parse_timestamp_ms, read_summary_db};
 use panoptes_dash_core::adapter::{
     AdapterError, AdapterResult, LaunchOptions, ModelChoice, PollContext,
@@ -25,7 +26,7 @@ use panoptes_dash_core::error::{
 use panoptes_dash_core::provider_support::jsonl::modified_ms;
 use panoptes_dash_core::provider_support::process::{is_process_alive, validate_model_name};
 use panoptes_dash_core::provider_support::{
-    CheckLaunch, Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd,
+    CheckLaunch, Deliver, Launch, Terminate, add_dir_args, lock_cache_or_reset, resolve_launch_cwd,
     system_check_launch, system_deliver, system_launch, system_terminate,
 };
 use panoptes_dash_core::terminal::{
@@ -491,7 +492,8 @@ impl AntigravityState {
         (self.env.deliver)(message, &verify)
     }
 
-    /// Launches a new interactive Antigravity CLI (`agy`) session in a terminal window/tab.
+    /// Launches a new interactive Antigravity CLI (`agy`) session in a terminal window/tab. Its
+    /// title and a rule against sub-agents go into the prompt (see `start_prompt`).
     pub fn start_session(
         &self,
         params: &StartSessionParams,
@@ -510,14 +512,15 @@ impl AntigravityState {
             ));
         }
         let mut args = model_args(&choice);
-        if let Some(prompt) = params
-            .prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        args.extend(add_dir_args(&params.context_files, &cwd)?);
+        let prompt = start_prompt(
+            params.title.as_deref(),
+            params.prompt.as_deref(),
+            params.allow_subagents != Some(false),
+        )?;
+        if let Some(prompt) = prompt {
             args.push("--prompt-interactive".to_string());
-            args.push(prompt.to_string());
+            args.push(prompt);
         }
         let cmd = LaunchCommand {
             program: "agy".to_string(),

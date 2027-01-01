@@ -27,7 +27,7 @@ use panoptes_dash_core::error::{
 use panoptes_dash_core::provider_support::jsonl::modified_ms;
 use panoptes_dash_core::provider_support::process::{is_process_alive, validate_model_name};
 use panoptes_dash_core::provider_support::{
-    CheckLaunch, Deliver, Launch, Terminate, lock_cache_or_reset, resolve_launch_cwd,
+    CheckLaunch, Deliver, Launch, Terminate, add_dir_args, lock_cache_or_reset, resolve_launch_cwd,
     system_check_launch, system_deliver, system_launch, system_terminate,
 };
 use panoptes_dash_core::terminal::{
@@ -342,40 +342,7 @@ impl ClaudeState {
         if params.allow_subagents == Some(false) {
             args.push("--disallowed-tools=Agent,Task".to_string());
         }
-        let mut added_dirs: Vec<PathBuf> = Vec::new();
-        let cwd_path = Path::new(&cwd);
-        for raw in &params.context_files {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if trimmed.chars().any(char::is_control) {
-                return Err(StartSessionError::InvalidContextFile(
-                    "context file path must not contain control characters".into(),
-                ));
-            }
-            let raw_path = Path::new(trimmed);
-            let resolved = if raw_path.is_absolute() {
-                raw_path.to_path_buf()
-            } else {
-                cwd_path.join(raw_path)
-            };
-            let dir = if resolved.is_dir() {
-                resolved
-            } else if let Some(parent) = resolved.parent() {
-                if parent.as_os_str().is_empty() {
-                    continue;
-                }
-                parent.to_path_buf()
-            } else {
-                continue;
-            };
-            if dir == cwd_path || added_dirs.contains(&dir) {
-                continue;
-            }
-            args.push(format!("--add-dir={}", dir.display()));
-            added_dirs.push(dir);
-        }
+        args.extend(add_dir_args(&params.context_files, &cwd)?);
         if let Some(prompt) = params
             .prompt
             .as_deref()
