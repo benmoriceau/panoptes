@@ -239,7 +239,9 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
 
     let state = poll_sessions(&mut runtime.engine).await;
     if let Some(agent_id) = blueprint.missing_agent(&state.providers) {
-        bail!("provider '{agent_id}' is not available or cannot start sessions");
+        bail!(
+            "provider '{agent_id}' is not available, or cannot start sessions and receive messages"
+        );
     }
     print_warnings(&blueprint.subagent_warnings(&state.providers));
     let group_name = match groups.canonical_group_name(&blueprint.name) {

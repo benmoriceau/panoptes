@@ -38,6 +38,11 @@ pub fn agent_name<'a>(agent_id: &'a str, providers: &'a [ProviderManifest]) -> &
         .map_or(agent_id, |provider| provider.display_name.as_str())
 }
 
+/// Whether a factory can run on `provider`: it starts sessions and hands messages to them.
+pub fn can_join_factory(provider: &ProviderManifest) -> bool {
+    provider.supports_start_session && provider.supports_send_message
+}
+
 /// What to tell the user about a session on `agent_id` whose sub-agents are off; `None` if the
 /// agent enforces that itself.
 pub fn subagent_note(agent_id: &str, providers: &[ProviderManifest]) -> Option<String> {
@@ -128,8 +133,8 @@ impl FactoryBlueprint {
             .collect()
     }
 
-    /// The first agent this factory needs that is not among `providers` or cannot start
-    /// sessions.
+    /// The first agent this factory needs that is not among `providers` or cannot be part of a
+    /// factory.
     pub fn missing_agent(&self, providers: &[ProviderManifest]) -> Option<String> {
         let units = self.units.iter().map(|unit| self.choice_for(unit));
         std::iter::once(self.manager_choice())
@@ -138,7 +143,7 @@ impl FactoryBlueprint {
             .find(|agent_id| {
                 !providers
                     .iter()
-                    .any(|p| p.agent_id == *agent_id && p.supports_start_session)
+                    .any(|p| p.agent_id == *agent_id && can_join_factory(p))
             })
     }
 
@@ -318,8 +323,16 @@ mod tests {
         };
 
         let missing = |providers: &[ProviderManifest]| bp.missing_agent(providers);
-        assert_eq!(missing(&[alpha.clone(), beta]), None);
-        assert_eq!(missing(&[alpha, silent_beta]).as_deref(), Some("beta"));
+        assert_eq!(missing(&[alpha.clone(), beta.clone()]), None);
+        let deaf_beta = ProviderManifest {
+            supports_send_message: false,
+            ..beta
+        };
+        assert_eq!(
+            missing(&[alpha.clone(), silent_beta]).as_deref(),
+            Some("beta")
+        );
+        assert_eq!(missing(&[alpha, deaf_beta]).as_deref(), Some("beta"));
         assert_eq!(missing(&[]).as_deref(), Some("alpha"));
     }
 

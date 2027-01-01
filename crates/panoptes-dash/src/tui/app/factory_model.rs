@@ -7,7 +7,7 @@ use crate::tui::state::{FactoryModalView, FactoryModelState, Modal};
 impl App {
     /// Opens the agent, model and effort dialog over the factory editor shown.
     pub(super) fn open_factory_model_picker(&mut self) -> Vec<Effect> {
-        let providers = self.launchable_providers();
+        let providers = self.factory_providers();
         let Modal::Factory(modal) = &mut self.modal else {
             return Vec::new();
         };

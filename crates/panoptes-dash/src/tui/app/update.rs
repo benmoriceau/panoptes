@@ -1145,7 +1145,7 @@ impl App {
         // Ensure the required provider(s) are registered and capable of starting sessions.
         if let Some(agent_id) = blueprint.missing_agent(&self.state.providers) {
             self.warn(
-                format!("Provider '{agent_id}' is not available or cannot start sessions"),
+                format!("Provider '{agent_id}' is not available, or cannot start sessions and receive messages"),
                 NOTICE_LONG_MS,
             );
             return Vec::new();

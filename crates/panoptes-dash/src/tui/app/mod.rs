@@ -21,6 +21,7 @@ use super::state::{
 };
 use super::theme::SPINNER_FRAMES;
 use crate::factories::FactoryStore;
+use crate::factory_choice::can_join_factory;
 use crate::group_summaries::GroupSummaryStore;
 use crate::pending::PendingAttachments;
 use crate::session_titles::SessionTitleStore;
@@ -226,6 +227,13 @@ impl App {
             .filter(|p| p.supports_start_session)
             .cloned()
             .collect()
+    }
+
+    /// Agents a factory can run on.
+    pub fn factory_providers(&self) -> Vec<ProviderManifest> {
+        let mut providers = self.state.providers.clone();
+        providers.retain(can_join_factory);
+        providers
     }
 
     /// Whether the trailing `+` "New Session" tile is shown in the grid.

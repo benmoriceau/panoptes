@@ -2482,3 +2482,17 @@ fn factory_tab_renders_summary_manager_input_and_tiles() {
         "Manager input must appear below Summary"
     );
 }
+
+#[test]
+fn a_factory_offers_only_agents_that_can_receive_messages() {
+    let mut app = factory_ready_app();
+    let mut deaf = app.state.providers[0].clone();
+    deaf.agent_id = "deaf".into();
+    deaf.supports_send_message = false;
+    app.state.providers.push(deaf);
+    let offered = |providers: Vec<panoptes_dash_protocol::ProviderManifest>| {
+        providers.iter().any(|provider| provider.agent_id == "deaf")
+    };
+    assert!(offered(app.launchable_providers()));
+    assert!(!offered(app.factory_providers()));
+}

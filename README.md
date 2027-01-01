@@ -209,10 +209,10 @@ of its own takes nothing from the blueprint: what it leaves out is that agent's 
 updates its factory if that is running: open sessions carry on as they are, and the new settings apply
 to what is launched or restarted from then on. A restart keeps the session's model, though (see below).
 
-`factory start` launches nothing if an agent it needs is not available, or if the factory cannot be
-saved. It then waits up to 30 seconds for the sessions it launched to appear and adds them to the
-factory; with `--json`, `result.session_id` names each one. It warns on stderr about any it did not
-find, and still exits with status `0`. Look at the window of such a session before you start the
+`factory start` launches nothing if an agent it needs is not available or cannot receive messages, or
+if the factory cannot be saved. It then waits up to 30 seconds for the sessions it launched to appear
+and adds them to the factory; with `--json`, `result.session_id` names each one. It warns on stderr
+about any it did not find, and still exits with status `0`. Look at the window of such a session before you start the
 factory again, as it may be asking a question: it is not part of the factory, so another start would
 launch it a second time. Sessions that are in the factory and open are never launched again. If a
 launch fails, the command exits with status `1`, and the sessions launched before it stay.
