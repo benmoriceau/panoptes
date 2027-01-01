@@ -222,6 +222,19 @@ you start the factory again, as it may be asking a question: it is not part of t
 start would launch it a second time. Sessions that are in the factory and open are never launched
 again. If a launch fails, the command exits with status `1`, and the sessions launched before it stay.
 
+Before you start a factory, check two things:
+
+- The sessions run `panoptes` themselves, to report to each other and to publish the status summary. The
+  `panoptes` on their `PATH` must have `send --from` and `summary`. The 0.1.0 release has neither. A newer
+  build can show the same version number, so check that `panoptes send --help` lists `--from`.
+- Antigravity asks whether you trust a folder that is new to it, and the sessions wait for your answer. If
+  that takes longer than the 30 seconds, they never join the factory. Trust the folder first, by running
+  `agy` in it once, or start the factory from the dashboard, which looks for its sessions for 30 minutes
+  while it stays open.
+
+Antigravity can also ask for approval before a session runs `panoptes send`. The factory then stalls at the
+first report until you answer in that window, unless you allow the command permanently there.
+
 A Unit that you remove and add again, even under the same title, is a new one: the next `factory start`
 launches a session for it, even if the old one is still open. To change a Unit and keep its session, edit
 it in the dashboard.
