@@ -58,8 +58,13 @@ pub async fn attach_launched(
     while !pending.is_empty() && Instant::now() < deadline {
         let sessions = engine.tick_once().await.sessions;
         if let Some(mut saved) = load() {
-            let found =
-                pending.apply_discovered(&sessions, &mut saved.groups, &mut taken, now_ms());
+            let found = pending.apply_discovered(
+                &sessions,
+                &mut saved.groups,
+                &saved.factories,
+                &mut taken,
+                now_ms(),
+            );
             let recorded = found.record(&mut saved.factories, &mut saved.titles);
             if found.assigned_any {
                 saved.groups.save()?;

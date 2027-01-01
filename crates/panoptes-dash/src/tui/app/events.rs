@@ -28,6 +28,7 @@ impl App {
         let discovered = self.pending_attachments.apply_discovered(
             &state.sessions,
             &mut self.tab_groups,
+            &self.factories,
             &mut self.app_created_sessions,
             self.now_ms,
         );
