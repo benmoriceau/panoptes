@@ -212,7 +212,7 @@ An array with one entry per session. The exit status is `1` if any of them faile
 
 ## Factories (`factory … --json`)
 
-`create`, `add-unit`, `remove-unit` and `delete` print the blueprint. `list` prints an array of them, each with `factories` (`string[]`), the names of the factories started from it. `show` prints `{ "blueprint": …, "factories": [ … ] }`:
+`create`, `add-unit`, `remove-unit` and `delete` print the blueprint. `list` prints an array of them, each with `factories` (`string[]`), the names of the factories started from it. Factories whose blueprint was deleted are not in this JSON, only in the text output. `show` prints `{ "blueprint": …, "factories": [ … ] }`:
 
 ```json
 {

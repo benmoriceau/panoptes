@@ -221,19 +221,30 @@ that factory only, and not the blueprint. Nothing else in a running factory can 
 
 One blueprint can have several factories, each with its own tab, Manager and Units: press `F`, then `Enter`
 on the blueprint, or run `factory start <blueprint> --name <factory>`. Without `--name`, a factory gets its
-blueprint's name, and `start` refuses if the blueprint has one already. `--cwd` gives it another folder than
-the blueprint's. `ask`, `whoami`, `start-missing`, `summary` and every `--group` take the factory's name;
-`create`, `add-unit`, `remove-unit`, `show`, `delete` and `start` take the blueprint's. Give each its own folder if they change files, such as a git worktree: factories in one
-folder share its files and its checkout.
+blueprint's name, and `start` refuses, with exit status `1`, if the blueprint has a factory already. A name
+that another tab has is refused too. `--cwd` gives the factory another folder than the blueprint's. If your
+factories change files, give each a folder of its own, such as a git worktree: factories in one folder share
+its files and its checkout. A status summary left by an earlier tab of the same name is deleted.
+
+`ask`, `whoami`, `start-missing`, `summary` and every `--group` take the factory's name; `create`,
+`add-unit`, `remove-unit`, `show`, `delete` and `start` take the blueprint's. `factory list` also shows
+factories whose blueprint was deleted, but not with `--json`.
+
+Each session is launched under the name `<factory>: <title>`, such as `Acme 2: Planner`. Links, the top edge
+of a tile and the output of `send` show that name for Claude Code; the title in the tile is just `Planner`.
 
 `factory start-missing` launches the Manager and Units of a factory that have no open session, from the
-factory's own definition. Both it and `factory start` launch nothing if an agent it needs is not available or cannot receive messages, or
-if the factory cannot be saved. They then wait up to 30 seconds for the sessions it launched to appear
-and add them to the factory; with `--json`, `result.session_id` names each one. They warn on stderr
-about any they did not find, and still exit with status `0`. Look at the window of such a session before
-you run `start-missing`, as it may be asking a question: it is not part of the factory, so that would
-launch it a second time. Sessions that are in the factory and open are never launched
-again. If a launch fails, the command exits with status `1`, and the sessions launched before it stay.
+factory's own definition. Both it and `factory start` launch nothing if an agent the factory needs is not
+available or cannot receive messages, or if the factory cannot be saved. They then wait up to 30 seconds for
+the sessions they launched to appear and add them to the factory; with `--json`, `result.session_id` names
+each one. They warn on stderr about any they did not find, and still exit with status `0`. Look at the window
+of such a session before you run `start-missing`, as it may be asking a question: it is not part of the
+factory, so that would launch it a second time. A Unit whose session is in the factory and open is never
+launched again. If a launch fails, the command exits with status `1`; the factory and the sessions launched
+before it stay, and `start-missing` launches the rest.
+
+Leave the Manager in the factory's tab. Once you move it to another tab, `factory ask` and the Manager Input
+bar no longer reach it, and `start-missing` launches a second Manager, even after you move it back.
 
 Before you start a factory, check two things:
 
@@ -246,19 +257,22 @@ Before you start a factory, check two things:
   `agy` in it once, or start the factory from the dashboard, which looks for its sessions for 30 minutes
   while it stays open.
 
-Antigravity can also ask for approval before a session runs `panoptes send`. The factory then stalls at the
-first report until you answer in that window, unless you allow the command permanently there.
+Antigravity can also ask for approval before a session runs `panoptes`, for example `panoptes send`. That
+session then waits until you answer in its window, unless you allow the command permanently there.
 
 The dashboard can stay open meanwhile. It shows what a command changed in the factories and tab groups at
 its next update, and neither undoes what the other has saved. If both change the same blueprint, factory
-or tile at the same moment, the last save counts. A dashboard of an earlier version does undo such
-changes: restart it after an update of Panoptes.
+or tile at the same moment, the last save counts for all of it, which for a factory includes the record of
+its sessions. A dashboard of an earlier version does undo such changes: restart it after an update of
+Panoptes.
 
 `factory whoami` is for those sessions. It prints which session runs it, its part in the factory, and the
-sessions of the Manager and of each Unit, also while they are still starting. It finds the calling session
-by `PANOPTES_SESSION_ID`, then by its parent processes, then by the variable its agent sets
-(`CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`), and exits with status `1` if none names an open
-session. With `--json`, `manager` is `null` until the Manager is open.
+sessions of the Manager and of each Unit, also before these have joined the factory. The calling session is
+the one that `PANOPTES_SESSION_ID` names. If that is not set, it is the open session found through the
+parent processes, or else through the variable its agent sets (`CLAUDE_CODE_SESSION_ID` or
+`ANTIGRAVITY_CONVERSATION_ID`). The command exits with status `1` if this finds no session, or if the
+variables of both agents name an open one, as it cannot tell which is right. With `--json`, `manager` is
+`null` until the Manager is open.
 
 The Manager never has sub-agents, nor does a Unit without `--sub-unit`. Claude Code enforces this.
 Antigravity cannot, so there it is only a rule in the prompt; the editors, `factory create`, `add-unit`,
@@ -275,10 +289,10 @@ effort: the one it was launched with. If you do pick a model, that effort no lon
 without `--effort`, the agent's default does. `panoptes` cannot tell if you changed the model inside the
 session, with `/model` for example. The block and the documents stay either way. A session whose Unit an
 earlier version of `panoptes` removed from the factory is reopened without sub-agents, even if the Unit
-allowed them, and without the documents. A closed session that a newer one of the same Unit (or a new Manager) has replaced still counts as part of
-the factory, and gets all of this back too. So does one that you moved to another tab, as long as the
-factory's own tab exists: deleting that tab ends it. The Manager of a factory started by an earlier version
-loses all this for good when you move it. Restarting works the same
+allowed them, and without the documents. A closed session that a newer one of the same Unit (or a new
+Manager) has replaced still counts as part of the factory, and gets all of this back too. So does one that
+you moved to another tab, as long as the factory's own tab exists: deleting that tab ends it. The Manager of
+a factory started by an earlier version loses all this for good when you move it. Restarting works the same
 way, and so do the dashboard's `s`, `R` and `M`.
 
 ### Options
@@ -307,9 +321,10 @@ first read of a large session history can take a while. If a provider fails or n
 
 `send` accepts `--from <session-id>` (or `PANOPTES_SESSION_ID`) to identify the sending
 session for cross-session peer messaging; when omitted, Panoptes checks ancestor PIDs,
-then the variable the agent sets. Self-sends are refused. `send` exits with status `1` and prints `Error: …` on
-stderr (nothing on stdout, even with `--json`) when the session is unknown, ambiguous, closed
-or waiting for input, the message is empty, or the delivery fails, including a provider
+then the variable the agent sets. If it finds no session, or the variables of two agents each name
+an open one, the message is sent without a sender. Self-sends are refused. `send` exits with
+status `1` and prints `Error: …` on stderr (nothing on stdout, even with `--json`) when the
+session is unknown, ambiguous, closed or waiting for input, the message is empty, or the delivery fails, including a provider
 answering `"ok": false`.
 
 Messages sent to one terminal at the same moment, even by separate `panoptes` processes, are
@@ -331,7 +346,7 @@ On the dashboard:
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `n` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
-| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort on the **Runs on** row of the blueprint and of each Unit, and start a factory with its fixed dispatch-only **Factory Manager**). Below each blueprint are the factories started from it, with how many of their sessions are open. `Enter` on a blueprint starts a factory; if it has one already, a dialog asks for the **Name** and **Folder** of another. `Enter` on a factory starts the sessions it is missing, and on its tab `F` highlights it. A factory is deleted with its tab (`D`). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to that factory only (not to its blueprint), and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
+| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort on the **Runs on** row of the blueprint and of each Unit, and start a factory with its fixed dispatch-only **Factory Manager**). Below each blueprint are the factories started from it, with how many of their sessions are open. `Enter` on a blueprint starts a factory; if it has one already, or a tab has its name, a dialog asks for the **Name** and **Folder** of the new one. `differs from blueprint` means that the two no longer have the same Units, agent or models, because the blueprint was edited or a Unit was added with `+`. `Enter` on a factory starts the sessions it is missing, and on its tab `F` highlights it. A factory is deleted with its tab (`D`). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to that factory only (not to its blueprint), and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |
@@ -375,11 +390,12 @@ If one of the files there is damaged (or was written by a newer Panoptes), Panop
 without its content, warns you, and leaves it in place so that you can repair it and restart.
 The next change that Panoptes saves to that file first moves the damaged one to
 `<file>.corrupt-<time>` next to it. A file that Panoptes has no permission to read is never
-saved over.
+saved over. Once it can read `groups.json` or `factories.json` again, the next save adds its changes
+to what is in there.
 
 Empty lock files in `locks/`, in the per-user state directory that also holds the
 [log file](#logging), keep messages sent at the same moment apart. Those next to the files above
-(`<file>.lock`) do the same for saves. They can all stay there.
+(`<file>.lock`, on macOS and Linux) do the same for saves. They can all stay there.
 
 ### Logging
 
