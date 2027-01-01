@@ -325,6 +325,8 @@ pub struct RestartSessionState {
     pub tab_label: String,
     /// Number of eligible sessions in the active tab.
     pub tab_session_count: usize,
+    /// How many of them belong to `agent_id`: only those take a picked model.
+    pub agent_session_count: usize,
     /// Single session or all eligible sessions in tab.
     pub scope: BulkScope,
     /// Currently focused field.
@@ -337,13 +339,19 @@ pub struct RestartSessionState {
 
 impl RestartSessionState {
     /// Creates a restart dialog for `target`.
-    pub fn new(target: AssignTarget, tab_label: String, tab_session_count: usize) -> Self {
+    pub fn new(
+        target: AssignTarget,
+        tab_label: String,
+        tab_session_count: usize,
+        agent_session_count: usize,
+    ) -> Self {
         let agent_id = target.agent_id.clone();
         Self {
             target,
             agent_id,
             tab_label,
             tab_session_count,
+            agent_session_count,
             scope: BulkScope::Selected,
             focus: RestartField::Scope,
             picker: ModelPickerState::new(Some("(keep current / default model)")),
@@ -399,7 +407,7 @@ pub struct SelectModelState {
     pub current_model: Option<String>,
     /// Human-readable active tab name (for bulk scope label).
     pub tab_label: String,
-    /// Number of eligible sessions in the active tab.
+    /// Number of eligible sessions of `agent_id` in the active tab.
     pub tab_session_count: usize,
     /// Single session or all eligible sessions in tab.
     pub scope: BulkScope,

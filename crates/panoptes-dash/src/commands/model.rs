@@ -3,7 +3,8 @@
 use crate::bootstrap::Runtime;
 use crate::cli::ModelArgs;
 use crate::commands::{
-    load_factories, poll_sessions, print_warnings, resolve_session, write_json, write_stdout,
+    check_one_agent, load_factories, poll_sessions, print_warnings, resolve_session, write_json,
+    write_stdout,
 };
 use anyhow::{Result, bail};
 use panoptes_dash_core::adapter::ModelChoice;
@@ -103,6 +104,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
                 .is_none_or(|g| groups.group_for(&s.agent_id, &s.session_id) == Some(g))
         })
         .collect();
+    check_one_agent(&targets, &choice)?;
 
     let mut entries = Vec::with_capacity(targets.len());
     let mut failures = 0usize;

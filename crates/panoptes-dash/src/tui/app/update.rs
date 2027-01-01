@@ -796,6 +796,8 @@ impl App {
             .count()
             .max(1);
         let agent_id = session.agent_id.clone();
+        let (of_agent, _) =
+            self.targets_in_tab(Some(&agent_id), |s| self.restart_capable(&s.agent_id));
         let target = AssignTarget {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
@@ -805,6 +807,7 @@ impl App {
             target,
             self.active_tab_label(),
             eligible_count,
+            of_agent.len().max(1),
         ));
         vec![Effect::LoadModels { agent_id }]
     }
@@ -826,6 +829,7 @@ impl App {
         let target = dialog.target.clone();
         self.modal = Modal::None;
 
+        let mut left_out = 0;
         let targets: Vec<(SessionEndpoint, String)> = match scope {
             BulkScope::Selected => vec![(
                 SessionEndpoint {
@@ -834,15 +838,12 @@ impl App {
                 },
                 target.peer_label,
             )],
-            BulkScope::AllInTab => self
-                .visible_sessions()
-                .into_iter()
-                .filter(|s| self.restart_capable(&s.agent_id))
-                .map(|s| {
-                    let label = short_peer_label(&s);
-                    (endpoint_of(&s), label)
-                })
-                .collect(),
+            BulkScope::AllInTab => {
+                let agent = (choice != ModelChoice::default()).then_some(&*target.agent_id);
+                let found = self.targets_in_tab(agent, |s| self.restart_capable(&s.agent_id));
+                left_out = found.1;
+                found.0
+            }
         };
         if targets.is_empty() {
             self.warn("No eligible sessions to restart", NOTICE_MS);
@@ -853,7 +854,7 @@ impl App {
         } else {
             format!("Restarting {} sessions…", targets.len())
         };
-        self.inform(msg, NOTICE_LONG_MS);
+        self.inform(with_left_out(msg, left_out), NOTICE_LONG_MS);
         targets
             .into_iter()
             .map(|(target, label)| {
@@ -869,6 +870,25 @@ impl App {
                 }
             })
             .collect()
+    }
+
+    /// The sessions of the active tab that pass `eligible`, and how many of them were left out
+    /// for not belonging to `agent`: a model is only known to the agent it was picked for.
+    fn targets_in_tab(
+        &self,
+        agent: Option<&str>,
+        eligible: impl Fn(&SessionSnapshot) -> bool,
+    ) -> (Vec<(SessionEndpoint, String)>, usize) {
+        let mut sessions = self.visible_sessions();
+        sessions.retain(eligible);
+        let all = sessions.len();
+        sessions.retain(|s| agent.is_none_or(|agent| s.agent_id == agent));
+        let left_out = all - sessions.len();
+        let targets = sessions
+            .iter()
+            .map(|s| (endpoint_of(s), short_peer_label(s)))
+            .collect();
+        (targets, left_out)
     }
 
     /// Opens the "select model" dialog and loads the provider's model catalog.
@@ -897,7 +917,7 @@ impl App {
         let eligible_count = self
             .visible_sessions()
             .into_iter()
-            .filter(|s| self.model_capable(&s.agent_id) || self.restart_capable(&s.agent_id))
+            .filter(|s| s.agent_id == session.agent_id)
             .count()
             .max(1);
         let agent_id = session.agent_id.clone();
@@ -940,6 +960,7 @@ impl App {
         let target = dialog.target.clone();
         self.modal = Modal::None;
 
+        let mut left_out = 0;
         let targets: Vec<(SessionEndpoint, String)> = match scope {
             BulkScope::Selected => vec![(
                 SessionEndpoint {
@@ -948,18 +969,14 @@ impl App {
                 },
                 target.peer_label,
             )],
-            BulkScope::AllInTab => self
-                .visible_sessions()
-                .into_iter()
-                .filter(|s| match mode {
+            BulkScope::AllInTab => {
+                let found = self.targets_in_tab(Some(&target.agent_id), |s| match mode {
                     ModelApplyMode::Live => s.status.is_open() && self.model_capable(&s.agent_id),
                     ModelApplyMode::Restart => self.restart_capable(&s.agent_id),
-                })
-                .map(|s| {
-                    let label = short_peer_label(&s);
-                    (endpoint_of(&s), label)
-                })
-                .collect(),
+                });
+                left_out = found.1;
+                found.0
+            }
         };
         if targets.is_empty() {
             self.warn("No eligible sessions for model switch", NOTICE_MS);
@@ -978,7 +995,7 @@ impl App {
         } else {
             format!("{action_verb} {model_label} on {} sessions…", targets.len())
         };
-        self.inform(msg, NOTICE_LONG_MS);
+        self.inform(with_left_out(msg, left_out), NOTICE_LONG_MS);
         targets
             .into_iter()
             .map(|(target, label)| match mode {
@@ -1319,5 +1336,14 @@ impl App {
             .filter(|s| s.agent_id == agent_id)
             .map(|s| s.session_id.clone())
             .collect()
+    }
+}
+
+/// `message`, with how many sessions a picked model was not meant for.
+fn with_left_out(message: String, left_out: usize) -> String {
+    match left_out {
+        0 => message,
+        1 => format!("{message} 1 of another agent left out"),
+        _ => format!("{message} {left_out} of other agents left out"),
     }
 }

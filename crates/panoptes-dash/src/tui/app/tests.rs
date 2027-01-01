@@ -2496,3 +2496,66 @@ fn a_factory_offers_only_agents_that_can_receive_messages() {
     assert!(offered(app.launchable_providers()));
     assert!(!offered(app.factory_providers()));
 }
+
+/// The sample tab with one more session, of an agent whose models are not loaded.
+fn mixed_tab() -> App {
+    let mut app = app();
+    for provider in &mut app.state.providers {
+        provider.supports_restart_session = true;
+        provider.supports_model_selection = true;
+    }
+    let mut other = app.state.sessions[0].clone();
+    other.agent_id = "agent-beta".into();
+    other.session_id = "beta-1".into();
+    app.state.sessions.push(other);
+    app
+}
+
+/// The agents that `effects` restart or switch, without repeats.
+fn agents_changed(effects: &[Effect]) -> Vec<&str> {
+    let mut agents: Vec<&str> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::RestartSession { target, .. } | Effect::SetModel { target, .. } => {
+                Some(target.agent_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    agents.sort_unstable();
+    agents.dedup();
+    agents
+}
+
+#[test]
+fn a_model_picked_for_the_whole_tab_goes_to_one_agent_only() {
+    for (dialog, scope_first) in [('R', true), ('M', false)] {
+        let mut app = mixed_tab();
+        press(&mut app, key(KeyCode::Char(dialog)));
+        load_models(&mut app);
+        if scope_first {
+            press(&mut app, key(KeyCode::Char(' ')));
+            press(&mut app, key(KeyCode::Down)); // opus
+        } else if let Modal::SelectModel(dialog) = &mut app.modal {
+            dialog.scope = crate::tui::state::BulkScope::AllInTab;
+        }
+        let effects = press(&mut app, key(KeyCode::Enter));
+        assert!(!effects.is_empty(), "{dialog}");
+        assert_eq!(agents_changed(&effects), [AGENT_ID], "{dialog}");
+        let notice = app.notice.as_ref().unwrap();
+        assert!(
+            notice.text.contains("1 of another agent left out"),
+            "{notice:?}"
+        );
+    }
+}
+
+#[test]
+fn restarting_a_whole_tab_without_a_model_reaches_every_agent() {
+    let mut app = mixed_tab();
+    press(&mut app, key(KeyCode::Char('R')));
+    load_models(&mut app);
+    press(&mut app, key(KeyCode::Char(' ')));
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert_eq!(agents_changed(&effects), [AGENT_ID, "agent-beta"]);
+}

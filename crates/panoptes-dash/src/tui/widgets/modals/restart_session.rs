@@ -8,6 +8,7 @@ use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
 use crate::tui::widgets::model_picker::{ModelPicker, PickerFocus};
 use crate::tui::widgets::popup::Popup;
+use panoptes_dash_core::adapter::ModelChoice;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span, Text};
@@ -39,7 +40,12 @@ impl RestartSessionModal<'_> {
             BulkScope::Selected => format!("Selected session ({})", s.target.peer_label),
             BulkScope::AllInTab => format!(
                 "All {} eligible sessions in '{}'",
-                s.tab_session_count, s.tab_label
+                if s.picker.choice() == ModelChoice::default() {
+                    s.tab_session_count
+                } else {
+                    s.agent_session_count
+                },
+                s.tab_label
             ),
         };
         let scope_focused = s.focus == RestartField::Scope;

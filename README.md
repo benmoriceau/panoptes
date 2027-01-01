@@ -201,7 +201,7 @@ panoptes --plugin ./target/release/examples/mock_custom_agent
 --list` shows the levels each model accepts. Claude Code cannot change it in a running session, so
 `model --set <model> --effort <level>` fails there without `--restart`. For Antigravity, `--list` prints one
 row per model with its levels (`gemini-4-neon`); full slugs such as `gemini-4-neon-high` still work as
-a model.
+a model. With `--all`, a model needs `--agent` if the sessions belong to several agents.
 
 A factory's Manager and Units run on the agent, model and effort of its blueprint. A Unit with an agent
 of its own takes nothing from the blueprint: what it leaves out is that agent's default. `add-unit
@@ -293,8 +293,8 @@ On the dashboard:
 | `+` | Open the "Start New Session" dialog (sessions started from a group tab are automatically attached to that group): `←/→` or `1`-`9` chooses the agent, `Tab`/`↓`/`↑` moves between Agent, Folder and the optional Prompt, `Enter` starts, `Esc` cancels |
 | `i` / `m` | Open the conversation window and write a message to the selected session |
 | `s` | Switch to the selected session's terminal tab/window; on a closed session that its provider can resume, resume it in a new tab/window instead (the footer then reads `s: Resume`) |
-| `R` | Open the "Restart Session" dialog (selected session or all eligible sessions in the active tab, with an optional model and effort level: `↑/↓` picks the model, `←/→` in the Effort field one of the levels it supports) |
-| `M` | Open the "Select Model" dialog (selected session or all eligible sessions in the active tab): pick a model and optionally an effort level, then apply them live (`/model`) or by a restart (`--model`). Picking an effort level moves the mode to Restart if the agent can restart sessions, because not every agent can change it live. You can move it back: Antigravity then changes both live, while Claude Code refuses. In Claude Code, a live switch also saves the model as the default for new sessions; a restart does not |
+| `R` | Open the "Restart Session" dialog (selected session or all eligible sessions in the active tab, with an optional model and effort level: `↑/↓` picks the model, `←/→` in the Effort field one of the levels it supports). A model is passed only to sessions of the selected session's agent |
+| `M` | Open the "Select Model" dialog (selected session or all eligible sessions in the active tab): pick a model and optionally an effort level, then apply them live (`/model`) or by a restart (`--model`). For the whole tab, that is every session of the same agent. Picking an effort level moves the mode to Restart if the agent can restart sessions, because not every agent can change it live. You can move it back: Antigravity then changes both live, while Claude Code refuses. In Claude Code, a live switch also saves the model as the default for new sessions; a restart does not |
 | `x` | Dismiss the selected session tile for this run (asks for confirmation; completely detached from `D` group deletion) |
 | `c` | Hide / show `close` sessions |
 | `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
