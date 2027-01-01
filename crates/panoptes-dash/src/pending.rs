@@ -257,7 +257,7 @@ impl PendingAttachments {
                 let mut candidates = candidates;
                 candidates.next().filter(|_| candidates.next().is_none())
             } else {
-                candidates.max_by(|a, b| compare_candidates(a, b, pending))
+                candidates.max_by(|a, b| compare_candidates(a, b, pending, rule))
             };
 
             let Some(matched) = best else {
@@ -399,18 +399,23 @@ pub fn resolved_folder(cwd: Option<&str>) -> Option<String> {
 
 /// Orders two candidate sessions so the better match is `Greater`.
 ///
-/// Prefers normalized `cwd` equality when both sides are known, then newest `started_at_ms`,
-/// then `session_id` for determinism.
+/// Prefers normalized `cwd` equality when both sides are known, then the newest
+/// `started_at_ms`, or for [`MatchRule::Title`] the oldest: launches of the same title are
+/// matched in the order they were made. Then `session_id` for determinism.
 fn compare_candidates(
     a: &SessionSnapshot,
     b: &SessionSnapshot,
     pending: &PendingAttachment,
+    rule: MatchRule,
 ) -> std::cmp::Ordering {
     let a_cwd = pending.is_in_folder(a.cwd.as_deref());
     let b_cwd = pending.is_in_folder(b.cwd.as_deref());
     a_cwd
         .cmp(&b_cwd)
-        .then_with(|| a.started_at_ms.cmp(&b.started_at_ms))
+        .then_with(|| match (rule, a.started_at_ms, b.started_at_ms) {
+            (MatchRule::Title, Some(a), Some(b)) => b.cmp(&a),
+            (_, a, b) => a.cmp(&b),
+        })
         .then_with(|| a.session_id.cmp(&b.session_id))
 }
 
@@ -609,6 +614,40 @@ mod tests {
         assert!(out.assigned_any);
         assert!(queue.is_empty());
         assert_eq!(out.matched_units[0].1, "Backend API");
+    }
+
+    #[test]
+    fn managers_of_one_folder_go_to_their_own_factory_in_launch_order() {
+        let mut store = store_with(&["A", "B"]);
+        let mut queue = PendingAttachments::default();
+        for (ticket, group) in [(1, "A"), (2, "B")] {
+            queue.push(PendingAttachment {
+                is_control_plane: true,
+                expected_title: Some("Factory Manager".into()),
+                ..pending(ticket, Some(group), Some("/tmp/acme"), &[], FIXED_NOW_MS)
+            });
+        }
+        let manager = |id: &str, started_at_ms| SessionSnapshot {
+            started_at_ms,
+            ..SessionBuilder::new(id)
+                .cwd("/tmp/acme")
+                .title("Factory Manager")
+                .build()
+        };
+        let sessions = [
+            manager("s-unknown-start", None),
+            manager("s-b", Some(FIXED_NOW_MS + 900)),
+            manager("s-a", Some(FIXED_NOW_MS + 100)),
+        ];
+        queue.apply_discovered(
+            &sessions,
+            &mut store,
+            &mut HashSet::new(),
+            FIXED_NOW_MS + 1_000,
+        );
+        let manager_of = |group| store.control_plane_for(group).map(|e| &*e.session_id);
+        assert_eq!(manager_of("A"), Some("s-a"));
+        assert_eq!(manager_of("B"), Some("s-b"));
     }
 
     fn titled(ticket: u64, title: &str) -> PendingAttachment {
