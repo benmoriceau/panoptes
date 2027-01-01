@@ -343,10 +343,10 @@ while [ "$#" -gt 0 ]; do
       name_from_flag=1
       shift 2
       ;;
-    --disallowed-tools=*|--disallowedTools=*|--add-dir=*|--model=*)
+    --disallowed-tools=*|--disallowedTools=*|--add-dir=*|--model=*|--effort=*)
       shift
       ;;
-    --disallowed-tools|--disallowedTools|--add-dir|--model)
+    --disallowed-tools|--disallowedTools|--add-dir|--model|--effort)
       shift 2
       ;;
     --)

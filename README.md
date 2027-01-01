@@ -158,25 +158,25 @@ panoptes send <session-id> "Add unit tests for the new endpoint"
 panoptes send <session-id> "Continue" --json
 
 # Start a new session for a launchable provider in a new terminal tab/window
-panoptes start <agent-id> --cwd /path/to/repo [--model <model>]
+panoptes start <agent-id> --cwd /path/to/repo [--model <model> [--effort <level>]]
 panoptes start <agent-id> --cwd /path/to/repo --prompt "Audit the API routes" --json
 
 # Resume a closed session with its agent's resume command, in a new terminal tab/window
 # (full ID or unique prefix; the provider must support resuming)
-panoptes resume <session-id> [--model <model>]
+panoptes resume <session-id> [--model <model> [--effort <level>]]
 panoptes resume <session-id> --json
 
 # Restart one session (stops the live process with SIGTERM and resumes with the latest CLI)
 # or restart all open sessions (optionally filtered by --agent or --group). A session that
 # cannot be reopened, or whose process cannot be identified for certain, is refused and left
 # running.
-panoptes restart <session-id> [--model <model>]
-panoptes restart --all [--agent <agent-id>] [--group <group>] [--model <model>] [--json]
+panoptes restart <session-id> [--model <model> [--effort <level>]]
+panoptes restart --all [--agent <agent-id>] [--group <group>] [--model <model> [--effort <level>]] [--json]
 
-# List available models for a provider, or switch models live (/model) or via --restart
+# List available models for a provider (id, name and effort levels, tab-separated), or switch models live (/model) or via --restart
 panoptes model --list <agent-id> [--json]
-panoptes model <session-id> --set <model> [--restart] [--json]
-panoptes model --all --set <model> [--agent <agent-id>] [--group <group>] [--restart] [--json]
+panoptes model <session-id> --set <model> [--effort <level>] [--restart] [--json]
+panoptes model --all --set <model> [--effort <level>] [--agent <agent-id>] [--group <group>] [--restart] [--json]
 
 # Persist, read, or clear a group control plane's live bullet-list status summary
 panoptes summary set <group> [--action "<ongoing action>"]... [--idle "<idle sessions>"] [--json]
@@ -196,6 +196,12 @@ panoptes factory ask <name> "<request>" [--json]
 # Attach a third-party stdio plugin (see "Plugins" below)
 panoptes --plugin ./target/release/examples/mock_custom_agent
 ```
+
+`--effort` sets the effort level of the model given with it, in the provider's own words; `model
+--list` shows the levels each model accepts. Claude Code cannot change it in a running session, so
+`model --set <model> --effort <level>` needs `--restart` there. For Antigravity, `--list` prints one
+row per model with its levels (`gemini-4-neon`); full slugs such as `gemini-4-neon-high` still work as
+a model.
 
 Resuming runs the agent CLI's own resume command in a new tab, pane or window of your terminal:
 `claude --resume=<id>` in the directory the session started in for Claude Code,

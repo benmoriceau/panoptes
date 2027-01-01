@@ -32,7 +32,7 @@ pub struct BulkRestartEntry {
 /// Exits non-zero if a single restart fails or if any session in `--all` fails.
 pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
-    let choice = ModelChoice::new(args.model.as_deref(), None);
+    let choice = ModelChoice::new(args.model.as_deref(), args.effort.as_deref());
     let state = poll_sessions(&mut runtime.engine).await;
     let svc = runtime.engine.conversation_service();
 

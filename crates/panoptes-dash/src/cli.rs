@@ -204,6 +204,10 @@ pub struct StartArgs {
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
 
+    /// Effort level for that model, as listed by `model --list` (e.g. low, high)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
+
     /// Output StartSessionResult as JSON
     #[arg(long)]
     pub json: bool,
@@ -217,6 +221,10 @@ pub struct ResumeArgs {
     /// Optional model identifier or alias to pass when reopening the session
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
+
+    /// Effort level for that model, as listed by `model --list` (e.g. low, high)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
 
     /// Output ResumeSessionResult as JSON
     #[arg(long)]
@@ -245,6 +253,10 @@ pub struct RestartArgs {
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
 
+    /// Effort level for that model, as listed by `model --list` (e.g. low, high)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
+
     /// Output result(s) as JSON
     #[arg(long)]
     pub json: bool,
@@ -253,7 +265,7 @@ pub struct RestartArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct ModelArgs {
     /// List available models for the given provider agent_id
-    #[arg(long, value_name = "AGENT_ID", conflicts_with_all = ["session_id", "all", "model", "restart"])]
+    #[arg(long, value_name = "AGENT_ID", conflicts_with_all = ["session_id", "all", "model", "effort", "restart"])]
     pub list: Option<String>,
 
     /// Session ID or unique prefix (omit when using --all or --list)
@@ -287,6 +299,10 @@ pub struct ModelArgs {
         required_unless_present = "list"
     )]
     pub model: Option<String>,
+
+    /// Effort level for that model, as listed by `model --list` (e.g. low, high)
+    #[arg(long, value_name = "LEVEL", requires = "model")]
+    pub effort: Option<String>,
 
     /// Output result(s) as JSON
     #[arg(long)]
@@ -636,16 +652,17 @@ mod tests {
             cwd: Some(PathBuf::from("/tmp/work")),
             prompt: Some("Audit".into()),
             model: None,
+            effort: None,
             json: true,
         })
     )]
     #[case::resume(
         &["resume", "abc123"],
-        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, json: false })
+        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, effort: None, json: false })
     )]
     #[case::resume_json(
         &["resume", "abc123", "--json"],
-        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, json: true })
+        Command::Resume(ResumeArgs { session_id: "abc123".into(), model: None, effort: None, json: true })
     )]
     #[case::restart_single(
         &["restart", "abc123", "--model", "opus"],
@@ -655,6 +672,7 @@ mod tests {
             agent: None,
             group: None,
             model: Some("opus".into()),
+            effort: None,
             json: false,
         })
     )]
@@ -666,6 +684,7 @@ mod tests {
             agent: Some("claude-code".into()),
             group: None,
             model: Some("opus".into()),
+            effort: None,
             json: true,
         })
     )]
@@ -679,6 +698,7 @@ mod tests {
             group: None,
             restart: false,
             model: None,
+            effort: None,
             json: true,
         })
     )]
@@ -692,6 +712,27 @@ mod tests {
             group: None,
             restart: true,
             model: Some("opus".into()),
+            effort: None,
+            json: false,
+        })
+    )]
+    #[case::start_with_effort(
+        &["start", "demo-agent", "--model", "opus", "--effort", "high"],
+        Command::Start(StartArgs {
+            agent_id: "demo-agent".into(),
+            cwd: None,
+            prompt: None,
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            json: false,
+        })
+    )]
+    #[case::resume_with_effort(
+        &["resume", "abc123", "--model=opus", "--effort=low"],
+        Command::Resume(ResumeArgs {
+            session_id: "abc123".into(),
+            model: Some("opus".into()),
+            effort: Some("low".into()),
             json: false,
         })
     )]

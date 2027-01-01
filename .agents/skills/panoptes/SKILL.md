@@ -95,7 +95,7 @@ Messages reach only sessions discovered by their own provider (whose manifest se
 
 ```bash
 # Closed session (status "close") of a provider with `supports_resume_session: true`
-"$BIN" resume <session-id-or-prefix> [--model <model>]
+"$BIN" resume <session-id-or-prefix> [--model <model> [--effort <level>]]
 "$BIN" resume <session-id-or-prefix> --json
 ```
 
@@ -105,18 +105,20 @@ The provider reopens the session with its agent CLI's own resume command in a ne
 
 ```bash
 # Restart a single session (stops live process via SIGTERM, then resumes with optional --model)
-"$BIN" restart <session-id-or-prefix> [--model <model>] [--json]
+"$BIN" restart <session-id-or-prefix> [--model <model> [--effort <level>]] [--json]
 
 # Restart all open sessions (optionally filtered by --agent or --group)
-"$BIN" restart --all [--agent <agent_id>] [--group <group>] [--model <model>] [--json]
+"$BIN" restart --all [--agent <agent_id>] [--group <group>] [--model <model> [--effort <level>]] [--json]
 
-# List available models for a provider
+# List available models for a provider (tab-separated: id, name, effort levels)
 "$BIN" model --list <agent_id> [--json]
 
 # Switch model live (/model <model> in terminal) or via restart (--restart)
-"$BIN" model <session-id-or-prefix> --set <model> [--restart] [--json]
-"$BIN" model --all --set <model> [--agent <agent_id>] [--group <group>] [--restart] [--json]
+"$BIN" model <session-id-or-prefix> --set <model> [--effort <level>] [--restart] [--json]
+"$BIN" model --all --set <model> [--effort <level>] [--agent <agent_id>] [--group <group>] [--restart] [--json]
 ```
+
+`--effort` requires a model (`--model` or `--set`) and takes one of the levels that `model --list` shows for it; they differ per model and provider. Claude Code sessions cannot change effort live: `model --set <model> --effort <level>` fails there unless `--restart` is given.
 
 Everything that can refuse a restart is checked before the live process is stopped, so a session that is waiting for input or cannot be reopened (e.g. it has no conversation on disk yet, its workspace no longer exists, it is a subagent or Antigravity IDE conversation, another process also runs it, or there is no supported terminal to launch in) is refused and left running. So is a session whose process cannot be shown to be its own (`ps` or `lsof` fails, or the PID now belongs to another program): no unidentified process is ever stopped.
 

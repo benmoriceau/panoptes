@@ -32,7 +32,7 @@ pub async fn run(mut runtime: Runtime, args: &ResumeArgs) -> Result<()> {
         .conversation_service()
         .resume_session(
             &endpoint,
-            &ModelChoice::new(args.model.as_deref(), None),
+            &ModelChoice::new(args.model.as_deref(), args.effort.as_deref()),
             None,
         )
         .await?;

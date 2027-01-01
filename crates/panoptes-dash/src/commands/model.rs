@@ -6,6 +6,7 @@ use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
 use panoptes_dash_core::adapter::ModelChoice;
+use panoptes_dash_core::error::SetModelError;
 use panoptes_dash_protocol::{ModelOption, SessionEndpoint, SessionSnapshot, SetModelResult};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -19,6 +20,9 @@ pub struct BulkModelEntry {
     pub session_id: String,
     /// Requested model.
     pub model: String,
+    /// Requested effort level, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Whether updating this session succeeded.
     pub ok: bool,
     /// Delivery or launch description on success.
@@ -47,7 +51,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
         .model
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("missing --set <MODEL>"))?;
-    let choice = ModelChoice::new(Some(model), None);
+    let choice = ModelChoice::new(Some(model), args.effort.as_deref());
     let state = poll_sessions(&mut runtime.engine).await;
 
     if !args.all {
@@ -64,12 +68,14 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
                 detail: res.launch,
             }
         } else {
-            svc.set_model(&endpoint, model, None).await?
+            svc.set_model(&endpoint, model, args.effort.as_deref())
+                .await
+                .map_err(|err| anyhow::anyhow!(live_failure(err)))?
         };
         return if args.json {
             write_stdout(|w| write_json(w, &result))
         } else {
-            write_stdout(|w| write_receipt(w, session, model, args.restart, &result))
+            write_stdout(|w| write_receipt(w, session, &label(&choice), args.restart, &result))
         };
     }
 
@@ -112,16 +118,17 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
                 .map(|r| (r.ok, r.launch))
                 .map_err(|e| e.to_string())
         } else {
-            svc.set_model(&endpoint, model, None)
+            svc.set_model(&endpoint, model, args.effort.as_deref())
                 .await
                 .map(|r| (r.ok, r.detail))
-                .map_err(|e| e.to_string())
+                .map_err(live_failure)
         };
         match outcome {
             Ok((ok, detail)) => entries.push(BulkModelEntry {
                 agent_id: session.agent_id.clone(),
                 session_id: session.session_id.clone(),
                 model: model.to_string(),
+                effort: choice.effort.clone(),
                 ok,
                 detail,
                 error: None,
@@ -132,6 +139,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
                     agent_id: session.agent_id.clone(),
                     session_id: session.session_id.clone(),
                     model: model.to_string(),
+                    effort: choice.effort.clone(),
                     ok: false,
                     detail: None,
                     error: Some(err),
@@ -151,7 +159,24 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
     Ok(())
 }
 
-/// Renders the available models for `agent_id`.
+/// `opus`, or `opus (high)` with an effort.
+fn label(choice: &ModelChoice) -> String {
+    let model = choice.model.as_deref().unwrap_or_default();
+    match &choice.effort {
+        Some(effort) => format!("{model} ({effort})"),
+        None => model.to_string(),
+    }
+}
+
+/// Why a live switch failed, naming the flag that helps when the effort needs a restart.
+fn live_failure(err: SetModelError) -> String {
+    match err {
+        SetModelError::EffortNeedsRestart => format!("{err}; add --restart"),
+        other => other.to_string(),
+    }
+}
+
+/// Renders the available models for `agent_id`: id, name and effort levels, tab-separated.
 pub fn write_model_list<W: Write>(
     w: &mut W,
     agent_id: &str,
@@ -161,10 +186,9 @@ pub fn write_model_list<W: Write>(
         return writeln!(w, "No models advertised by provider '{agent_id}'.");
     }
     for m in models {
-        match &m.display_name {
-            Some(name) => writeln!(w, "{}\t{name}", m.id)?,
-            None => writeln!(w, "{}", m.id)?,
-        }
+        let name = m.display_name.as_deref().unwrap_or_default();
+        let row = format!("{}\t{name}\t{}", m.id, m.effort_levels.join(","));
+        writeln!(w, "{}", row.trim_end_matches('\t'))?;
     }
     Ok(())
 }
@@ -206,7 +230,12 @@ pub fn write_bulk_receipt<W: Write>(w: &mut W, entries: &[BulkModelEntry]) -> io
             writeln!(
                 w,
                 "OK    {}/{} -> {}{via}",
-                entry.agent_id, entry.session_id, entry.model
+                entry.agent_id,
+                entry.session_id,
+                label(&ModelChoice::new(
+                    Some(&entry.model),
+                    entry.effort.as_deref()
+                ))
             )?;
         } else {
             let err = entry.error.as_deref().unwrap_or("unknown error");
@@ -214,4 +243,57 @@ pub fn write_bulk_receipt<W: Write>(w: &mut W, entries: &[BulkModelEntry]) -> io
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rendered(write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> String {
+        let mut buf = Vec::new();
+        write(&mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn levels_are_the_third_column() {
+        let model = |id: &str, name: Option<&str>, levels: &[&str]| ModelOption {
+            id: id.into(),
+            display_name: name.map(str::to_string),
+            effort_levels: levels.iter().map(ToString::to_string).collect(),
+        };
+        let models = [
+            model("opus", Some("Opus"), &["low", "high"]),
+            model("haiku", Some("Haiku"), &[]),
+            model("raw", None, &["max"]),
+            model("bare", None, &[]),
+        ];
+        assert_eq!(
+            rendered(|w| write_model_list(w, "a", &models)),
+            "opus\tOpus\tlow,high\nhaiku\tHaiku\nraw\t\tmax\nbare\n"
+        );
+    }
+
+    #[test]
+    fn bulk_receipts_name_the_effort() {
+        let entry = BulkModelEntry {
+            agent_id: "a".into(),
+            session_id: "s1".into(),
+            model: "opus".into(),
+            effort: Some("high".into()),
+            ok: true,
+            detail: None,
+            error: None,
+        };
+        assert_eq!(
+            rendered(|w| write_bulk_receipt(w, &[entry])),
+            "OK    a/s1 -> opus (high)\n"
+        );
+    }
+
+    #[test]
+    fn an_effort_that_needs_a_restart_names_the_flag() {
+        assert!(live_failure(SetModelError::EffortNeedsRestart).ends_with("add --restart"));
+        assert_eq!(live_failure(SetModelError::Closed), "session is closed");
+    }
 }
