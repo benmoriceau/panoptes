@@ -36,8 +36,12 @@ impl ModelPickerState {
     }
 
     /// Shows the loaded `models`, highlighting `current`: a listed id, or one followed by
-    /// `-<level>`, which also selects that level. Returns whether it is listed.
+    /// `-<level>`, which also selects that level. Returns whether it is listed. Once
+    /// models are shown, later lists are ignored: they would reset the chosen row.
     pub fn set_models(&mut self, models: Vec<ModelOption>, current: Option<&str>) -> bool {
+        if self.models.as_ref().is_some_and(|shown| !shown.is_empty()) {
+            return false;
+        }
         let found = current.and_then(|current| find_model(&models, current));
         self.models = Some(models);
         match found {
@@ -234,5 +238,17 @@ mod tests {
 
         picker.move_row(false);
         assert_eq!(picker.typed(), None);
+    }
+
+    #[test]
+    fn a_second_model_list_keeps_the_picked_row() {
+        let mut picker = ModelPickerState::new(Some("(none)"));
+        picker.set_models(models(), None);
+        picker.move_row(true);
+        picker.step_effort(false);
+        let picked = picker.choice();
+        assert!(picked.model.is_some() && picked.effort.is_some());
+        picker.set_models(models(), None);
+        assert_eq!(picker.choice(), picked);
     }
 }
