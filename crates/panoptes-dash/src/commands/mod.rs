@@ -1,9 +1,11 @@
 //! One module per subcommand. Each command owns its plain-text renderer, written against
 //! `impl Write` so tests can render into a buffer.
 
+mod caller;
 pub mod dashboard;
 pub mod factory;
 mod factory_attach;
+mod factory_whoami;
 pub mod list;
 pub mod model;
 pub mod restart;

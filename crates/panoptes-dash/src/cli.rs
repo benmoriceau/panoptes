@@ -462,6 +462,8 @@ pub enum FactoryAction {
     Start(FactoryStartArgs),
     /// Send a request to a running factory's Factory Manager
     Ask(FactoryAskArgs),
+    /// Show which session of a running factory runs this command, and its Manager and units
+    Whoami(FactoryWhoamiArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -574,6 +576,16 @@ pub struct FactoryStartArgs {
     pub name: String,
 
     /// Output launch receipts as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryWhoamiArgs {
+    /// Factory name
+    pub factory: String,
+
+    /// Output as JSON
     #[arg(long)]
     pub json: bool,
 }
@@ -889,6 +901,15 @@ mod tests {
                 name: "Acme".into(),
                 json: true,
             })
+        })
+    )]
+    #[case::factory_whoami(
+        &["factory", "whoami", "Acme 2", "--json"],
+        Command::Factory(FactoryArgs {
+            action: FactoryAction::Whoami(FactoryWhoamiArgs {
+                factory: "Acme 2".into(),
+                json: true,
+            }),
         })
     )]
     #[case::factory_ask(

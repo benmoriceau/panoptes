@@ -307,6 +307,7 @@ The engine's `start::launch()` already rejects control characters in `cwd` and s
    - `title`: make the session report all of it as its `title` or `peer_name`, and the launch folder as its `cwd`. Factories find the sessions they launch by both.
    - `allow_subagents: Some(false)`: block sub-agents if the agent can. If it cannot, leave `supports_subagent_block: false` and add a rule to the prompt.
    - `context_files`: give access to their folders, with `provider_support::add_dir_args` if the CLI takes `--add-dir`.
+5. **Name the session to its own commands**: if the agent sets an environment variable with the session id for the commands it runs, return its name from `AgentAdapter::session_id_var`. `panoptes factory whoami` needs it where `ps` does not work, as in a sandbox.
 
 ### 4A.6 Implementing `resume_session` Safely *(only if `supports_resume_session: true`)*
 

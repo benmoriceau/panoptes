@@ -192,6 +192,7 @@ panoptes factory show <name> [--json]
 panoptes factory delete <name> [--json]
 panoptes factory start <name> [--json]
 panoptes factory ask <name> "<request>" [--json]
+panoptes factory whoami <factory> [--json]
 
 # Attach a third-party stdio plugin (see "Plugins" below)
 panoptes --plugin ./target/release/examples/mock_custom_agent
@@ -227,9 +228,10 @@ again. If a launch fails, the command exits with status `1`, and the sessions la
 
 Before you start a factory, check two things:
 
-- The sessions run `panoptes` themselves, to report to each other and to publish the status summary. The
-  `panoptes` on their `PATH` must have `send --from` and `summary`. The 0.1.0 release has neither. A newer
-  build can show the same version number, so check that `panoptes send --help` lists `--from`.
+- The sessions run `panoptes` themselves, to find each other, to report and to publish the status summary.
+  The `panoptes` on their `PATH` must have `factory whoami`, or the Units cannot find their Manager. The
+  0.1.0 release does not have it. A newer build can show the same version number, so check that `panoptes
+  factory whoami --help` works.
 - Antigravity asks whether you trust a folder that is new to it, and the sessions wait for your answer. If
   that takes longer than the 30 seconds, they never join the factory. Trust the folder first, by running
   `agy` in it once, or start the factory from the dashboard, which looks for its sessions for 30 minutes
@@ -242,6 +244,12 @@ Close the dashboard before you run `factory start`, or restart it right after, b
 anything in it. An open dashboard does not see the sessions the command adds to the factory, and removes
 them from it the next time it saves. The same goes for what `factory create`, `add-unit`, `remove-unit`
 and `delete` change.
+
+`factory whoami` is for those sessions. It prints which session runs it, its part in the factory, and the
+sessions of the Manager and of each Unit, also while they are still starting. It finds the calling session
+by `PANOPTES_SESSION_ID`, then by its parent processes, then by the variable its agent sets
+(`CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`), and exits with status `1` if none names an open
+session. With `--json`, `manager` is `null` until the Manager is open.
 
 The Manager never has sub-agents, nor does a Unit without `--sub-unit`. Claude Code enforces this.
 Antigravity cannot, so there it is only a rule in the prompt; the editors, `factory create`, `add-unit`,
@@ -289,8 +297,8 @@ first read of a large session history can take a while. If a provider fails or n
 (with `--json`, see `errors`).
 
 `send` accepts `--from <session-id>` (or `PANOPTES_SESSION_ID`) to identify the sending
-session for cross-session peer messaging; when omitted, Panoptes checks ancestor PIDs
-automatically. Self-sends are refused. `send` exits with status `1` and prints `Error: …` on
+session for cross-session peer messaging; when omitted, Panoptes checks ancestor PIDs,
+then the variable the agent sets. Self-sends are refused. `send` exits with status `1` and prints `Error: …` on
 stderr (nothing on stdout, even with `--json`) when the session is unknown, ambiguous, closed
 or waiting for input, the message is empty, or the delivery fails, including a provider
 answering `"ok": false`.

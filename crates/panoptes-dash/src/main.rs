@@ -60,7 +60,9 @@ async fn run() -> anyhow::Result<ExitCode> {
     if let Some(Command::Factory(args)) = &command
         && !matches!(
             args.action,
-            cli::FactoryAction::Start(_) | cli::FactoryAction::Ask(_)
+            cli::FactoryAction::Start(_)
+                | cli::FactoryAction::Ask(_)
+                | cli::FactoryAction::Whoami(_)
         )
     {
         commands::print_warnings(&log_warnings);

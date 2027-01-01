@@ -118,6 +118,10 @@ impl AgentAdapter for AntigravityAdapter {
         }
     }
 
+    fn session_id_var(&self) -> Option<&'static str> {
+        Some("ANTIGRAVITY_CONVERSATION_ID")
+    }
+
     async fn poll_sessions(&self, ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>> {
         let state = Arc::clone(&self.state);
         let ctx = *ctx;

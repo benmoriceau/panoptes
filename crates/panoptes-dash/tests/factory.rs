@@ -665,3 +665,62 @@ fn cli_blueprint_commands_leave_a_running_factory_as_it_is() {
         assert_eq!(instances(), before, "{args:?}");
     }
 }
+
+#[test]
+fn cli_factory_whoami_tells_a_session_its_unit_and_its_manager() {
+    const MANAGER: &str = "facmgr00-0000-4000-8000-000000000005";
+    const UNIT: &str = "facunit0-0000-4000-8000-000000000006";
+    const OTHER: &str = "othermgr-0000-4000-8000-000000000007";
+    let mut rig = SimRig::new();
+    // Nobody is bound yet, and another factory's Manager runs in the same folder.
+    write_running_factory(&rig, "none", "none", Path::new("/docs/spec.md"));
+    let mut spawn = |id, name| {
+        rig.spawn_claude(SimClaudeOpts {
+            session_id: Some(id),
+            prompt: Some("Standing by"),
+            peer_name: Some(name),
+            ..Default::default()
+        })
+    };
+    let running = [
+        spawn(OTHER, "Acme 2: Factory Manager"),
+        spawn(UNIT, "Acme: API"),
+        spawn(MANAGER, "Acme: Factory Manager"),
+    ];
+    let whoami = |var: &str, id: &str, factory: &str| {
+        let mut cmd = rig.panoptes_cmd();
+        cmd.env(var, id)
+            .args(["factory", "whoami", factory, "--json"]);
+        cmd
+    };
+    for var in ["CLAUDE_CODE_SESSION_ID", "PANOPTES_SESSION_ID"] {
+        let out = json_stdout(&mut whoami(var, UNIT, "acme"));
+        assert_eq!(out["factory"], "Acme");
+        assert_eq!(out["session"]["session_id"], UNIT);
+        assert_eq!(
+            (&out["role"], &out["unit"]),
+            (&"unit".into(), &"API".into())
+        );
+        assert_eq!(out["manager"]["session_id"], MANAGER);
+        assert_eq!(out["units"][0]["session"]["session_id"], UNIT);
+    }
+    for (var, id, factory, error) in [
+        (
+            "CLAUDE_CODE_SESSION_ID",
+            "gone",
+            "Acme",
+            "cannot tell which session",
+        ),
+        ("PANOPTES_SESSION_ID", "gone", "Acme", "gone"),
+        (
+            "PANOPTES_SESSION_ID",
+            UNIT,
+            "Acme 3",
+            "Factory 'Acme 3' does not exist",
+        ),
+    ] {
+        let run = whoami(var, id, factory).assert().code(1).stdout("");
+        run.stderr(contains(error));
+    }
+    running.into_iter().for_each(|session| session.stop());
+}

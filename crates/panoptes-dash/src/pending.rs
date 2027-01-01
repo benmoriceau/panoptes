@@ -249,7 +249,10 @@ impl PendingAttachments {
                         || tab_groups.group_for(&s.agent_id, &s.session_id).is_none())
                     && match rule {
                         MatchRule::Title => {
-                            title_matches(s, pending.launch_name.as_deref())
+                            pending
+                                .launch_name
+                                .as_deref()
+                                .is_some_and(|name| is_named(s, name))
                                 && !pending.is_elsewhere(s.cwd.as_deref())
                         }
                         MatchRule::Newest => true,
@@ -422,15 +425,15 @@ fn compare_candidates(
         .then_with(|| a.session_id.cmp(&b.session_id))
 }
 
-fn title_matches(session: &SessionSnapshot, expected: Option<&str>) -> bool {
-    let Some(expected) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    session.title.eq_ignore_ascii_case(expected)
-        || session
-            .peer_name
-            .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case(expected))
+/// Whether `session` reports `name`, ignoring ASCII case, as its title or peer name.
+pub fn is_named(session: &SessionSnapshot, name: &str) -> bool {
+    let name = name.trim();
+    let reported = [Some(&session.title), session.peer_name.as_ref()];
+    !name.is_empty()
+        && reported
+            .into_iter()
+            .flatten()
+            .any(|known| known.eq_ignore_ascii_case(name))
 }
 
 fn cwd_matches(session_cwd: Option<&str>, requested_cwd: Option<&str>) -> bool {

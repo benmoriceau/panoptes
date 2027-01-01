@@ -200,6 +200,18 @@ impl DashboardEngine {
         self.polls.without_answer().map(str::to_string).collect()
     }
 
+    /// The `agent_id` of every provider whose agent names its session in an environment
+    /// variable, with that variable ([`AgentAdapter::session_id_var`]).
+    ///
+    /// [`AgentAdapter::session_id_var`]: crate::adapter::AgentAdapter::session_id_var
+    pub fn session_id_vars(&self) -> Vec<(String, &'static str)> {
+        self.registry
+            .adapters()
+            .iter()
+            .filter_map(|adapter| Some((adapter.manifest().agent_id, adapter.session_id_var()?)))
+            .collect()
+    }
+
     async fn apply_polled(&mut self, polled: Vec<PolledAgent>) {
         self.store.apply_polls(polled, now_ms());
         self.refresh_persisted_links().await;

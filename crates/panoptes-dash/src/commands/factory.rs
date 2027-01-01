@@ -6,7 +6,7 @@ use crate::cli::{
     FactoryDeleteArgs, FactoryListArgs, FactoryRemoveUnitArgs, FactoryShowArgs, FactoryStartArgs,
 };
 use crate::commands::factory_attach::{ATTACH_TIMEOUT, SavedState, attach_launched};
-use crate::commands::{poll_sessions, print_warnings, write_json, write_stdout};
+use crate::commands::{factory_whoami, poll_sessions, print_warnings, write_json, write_stdout};
 use crate::factories::{
     DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryInstance,
     FactoryStore, UnitSpec,
@@ -76,17 +76,18 @@ pub fn run_offline(args: &FactoryArgs) -> Result<()> {
         FactoryAction::AddUnit(add) => run_add_unit(&mut store, add),
         FactoryAction::RemoveUnit(rem) => run_remove_unit(&mut store, rem),
         FactoryAction::Delete(del) => run_delete(&mut store, del),
-        FactoryAction::Start(_) | FactoryAction::Ask(_) => {
-            unreachable!("start/ask require Runtime")
+        FactoryAction::Start(_) | FactoryAction::Ask(_) | FactoryAction::Whoami(_) => {
+            unreachable!("these require Runtime")
         }
     }
 }
 
-/// Runs live factory subcommands (`start` and `ask`) that require the engine runtime.
+/// Runs live factory subcommands (`start`, `ask` and `whoami`) that require the engine runtime.
 pub async fn run_online(runtime: Runtime, args: &FactoryArgs) -> Result<()> {
     match &args.action {
         FactoryAction::Start(start) => run_start(runtime, start).await,
         FactoryAction::Ask(ask) => run_ask(runtime, ask).await,
+        FactoryAction::Whoami(whoami) => factory_whoami::run(runtime, whoami).await,
         _ => unreachable!("offline subcommands handled before Runtime::start"),
     }
 }

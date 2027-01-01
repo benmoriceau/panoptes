@@ -125,7 +125,7 @@ Wire params for `agent.send_message`:
 }
 ```
 
-- `from` (`SessionEndpoint?`, omitted when `null`): set when sent via `panoptes send --from <id>`, `PANOPTES_SESSION_ID`, or ancestor-PID auto-detection. When set, `message` is wrapped in the canonical `[Panoptes Peer from <agent_id>/<session_id>]` envelope and the confirmed delivery is persisted to `<config_dir>/panoptes/links.json`.
+- `from` (`SessionEndpoint?`, omitted when `null`): set when sent via `panoptes send --from <id>`, `PANOPTES_SESSION_ID`, or auto-detection. When set, `message` is wrapped in the canonical `[Panoptes Peer from <agent_id>/<session_id>]` envelope and the confirmed delivery is persisted to `<config_dir>/panoptes/links.json`.
 
 Result:
 
@@ -264,3 +264,25 @@ Both lists are omitted when empty.
 
 - `role`: `"manager"` or `"unit"`.
 - `result.session_id` is omitted for a session that did not appear within 30 s. That session is not in the factory.
+
+`whoami` prints the session that runs it, and the factory's sessions:
+
+```json
+{
+  "factory": "Acme",
+  "session": { "agent_id": "claude-code", "session_id": "..." },
+  "role": "unit",
+  "unit": "Backend API",
+  "manager": { "agent_id": "claude-code", "session_id": "...", "status": "idle" },
+  "units": [
+    {
+      "title": "Backend API",
+      "session": { "agent_id": "claude-code", "session_id": "...", "status": "working" }
+    }
+  ]
+}
+```
+
+- `role`: `"manager"`, `"unit"`, or `null` if the session is not part of this factory. `unit` is `null` unless it is a Unit.
+- `manager` is `null` until the Manager's session is open.
+- `units[].session` is `null` until the Unit has a session. It can be closed (`"status": "close"`).
