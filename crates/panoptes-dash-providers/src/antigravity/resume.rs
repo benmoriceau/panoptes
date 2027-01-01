@@ -17,6 +17,7 @@ use super::discovery::{
     AppDir, is_lock_held, is_valid_session_id, query_lock_owners, transcript_path,
 };
 use super::snapshot::Surface;
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::error::ResumeSessionError;
 use panoptes_dash_core::terminal::CommandRunner;
 use panoptes_dash_protocol::SessionSnapshot;
@@ -117,9 +118,9 @@ fn verify_conversation(
 
 /// The `agy` arguments that resume conversation `session_id` (optionally with `model`), each as
 /// a single `--flag=value` argument so neither value can be read as a separate flag.
-pub(super) fn resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
+pub(super) fn resume_args(session_id: &str, choice: &ModelChoice) -> Vec<String> {
     let mut args = vec![format!("--conversation={session_id}")];
-    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+    if let Some(model) = &choice.model {
         args.push(format!("--model={model}"));
     }
     args
@@ -298,9 +299,12 @@ mod tests {
 
     #[test]
     fn resume_args_keep_the_id_attached_to_its_flag() {
-        assert_eq!(resume_args(ID, None), [format!("--conversation={ID}")]);
         assert_eq!(
-            resume_args(ID, Some("gemini-4-neon-high")),
+            resume_args(ID, &ModelChoice::default()),
+            [format!("--conversation={ID}")]
+        );
+        assert_eq!(
+            resume_args(ID, &ModelChoice::new(Some("gemini-4-neon-high"), None)),
             [
                 format!("--conversation={ID}"),
                 "--model=gemini-4-neon-high".into()

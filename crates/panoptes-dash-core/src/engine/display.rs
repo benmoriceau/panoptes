@@ -6,6 +6,7 @@
 //! ([`is_displayable`]) instead of altered: altering it could make it name something else.
 
 use crate::display_text::{clean_line_in_place, clean_text_in_place, has_control_chars};
+use crate::provider_support::process::validate_effort_level;
 use panoptes_dash_protocol::question::normalize_snapshot_question;
 use panoptes_dash_protocol::title::normalize_snapshot_title;
 use panoptes_dash_protocol::{
@@ -72,6 +73,9 @@ pub(super) fn clean_models(mut models: Vec<ModelOption>) -> Vec<ModelOption> {
     models.retain(|model| !has_control_chars(&model.id));
     for model in &mut models {
         clean_note(&mut model.display_name);
+        model
+            .effort_levels
+            .retain(|level| validate_effort_level(level).as_ref() == Ok(level));
     }
     models
 }
@@ -85,7 +89,7 @@ pub(super) fn clean_note(note: &mut Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::adapter::{AdapterRegistry, PollContext};
+    use crate::adapter::{AdapterRegistry, ModelChoice, PollContext};
     use crate::engine::DashboardEngine;
     use crate::error::{ResumeSessionError, SendError, StartSessionError};
     use crate::peer_links::PeerLinkStore;
@@ -187,9 +191,15 @@ mod tests {
             .await
             .unwrap()
             .launch;
-        let resumed = service.resume_session(&closed, None, None).await.unwrap();
-        let restarted = service.restart_session(&open, None, None).await.unwrap();
-        let model = service.set_model(&open, "opus").await.unwrap().detail;
+        let resumed = service
+            .resume_session(&closed, &ModelChoice::default(), None)
+            .await
+            .unwrap();
+        let restarted = service
+            .restart_session(&open, &ModelChoice::default(), None)
+            .await
+            .unwrap();
+        let model = service.set_model(&open, "opus", None).await.unwrap().detail;
         let title = service.set_title(&open, "Fix bug").await.unwrap().detail;
         for receipt in [
             sent,
@@ -233,7 +243,7 @@ mod tests {
         ] {
             *lock(&adapter.resume_failure) = Some(failure);
             let err = service
-                .resume_session(&endpoint("ag", "c1"), None, None)
+                .resume_session(&endpoint("ag", "c1"), &ModelChoice::default(), None)
                 .await;
             assert_eq!(err, Err(ResumeSessionError::Launch(CLEAN.into())));
         }
@@ -244,11 +254,16 @@ mod tests {
         let option = |id: &str, name: &str| ModelOption {
             id: id.into(),
             display_name: Some(name.into()),
+            effort_levels: vec!["low".into()],
         };
-        let adapter = Arc::new(FakeAdapter::new("ag").model_capable().with_models(vec![
-            option("opus", "\x1b[1mOpus\x1b[0m\x07"),
-            option("son\x1b[1mnet", "Sonnet"),
-        ]));
+        let mut opus = option("opus", "\x1b[1mOpus\x1b[0m\x07");
+        opus.effort_levels
+            .extend(["hi\x1bgh".into(), "--yolo".into(), " max ".into()]);
+        let adapter = Arc::new(
+            FakeAdapter::new("ag")
+                .model_capable()
+                .with_models(vec![opus, option("son\x1b[1mnet", "Sonnet")]),
+        );
         let models = engine_with(&adapter)
             .conversation_service()
             .list_models("ag")

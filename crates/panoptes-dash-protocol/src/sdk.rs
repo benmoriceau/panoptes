@@ -720,6 +720,7 @@ mod tests {
             Ok(vec![ModelOption {
                 id: "model-a".into(),
                 display_name: Some("Model A".into()),
+                effort_levels: Vec::new(),
             }])
         }
 
@@ -872,6 +873,7 @@ mod tests {
         let params = ResumeSessionParams {
             session_id: "abc".into(),
             model: None,
+            effort: None,
         };
         let err = DefaultHandler.resume_session(params).unwrap_err();
         assert_eq!(err.code(), error_codes::METHOD_NOT_FOUND);
@@ -883,6 +885,7 @@ mod tests {
             .restart_session(RestartSessionParams {
                 session_id: "abc".into(),
                 model: None,
+                effort: None,
             })
             .unwrap_err();
         assert_eq!(restart_err.code(), error_codes::METHOD_NOT_FOUND);
@@ -891,6 +894,7 @@ mod tests {
             .set_model(SetModelParams {
                 session_id: "abc".into(),
                 model: "m1".into(),
+                effort: None,
             })
             .unwrap_err();
         assert_eq!(model_err.code(), error_codes::METHOD_NOT_FOUND);

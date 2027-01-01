@@ -62,7 +62,8 @@ pub use process::PluginCommand;
 pub use rpc::{CallError, RpcError, TransportError};
 
 use crate::adapter::{
-    AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, LaunchOptions, PollContext,
+    AdapterError, AdapterRegistry, AdapterResult, AgentAdapter, LaunchOptions, ModelChoice,
+    PollContext,
 };
 use crate::display_text::{clean_line_in_place, has_control_chars};
 use crate::error::{
@@ -426,7 +427,7 @@ impl AgentAdapter for StdioPluginAdapter {
     async fn resume_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        choice: &ModelChoice,
         _options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         if !self.manifest.supports_resume_session {
@@ -436,7 +437,8 @@ impl AgentAdapter for StdioPluginAdapter {
             methods::RESUME_SESSION,
             &ResumeSessionParams {
                 session_id: session.session_id.clone(),
-                model: model.map(str::to_string),
+                model: choice.model.clone(),
+                effort: choice.effort.clone(),
             },
         )?;
         let reply = match self
@@ -458,7 +460,7 @@ impl AgentAdapter for StdioPluginAdapter {
     async fn restart_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        choice: &ModelChoice,
         _options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         if !self.manifest.supports_restart_session {
@@ -468,7 +470,8 @@ impl AgentAdapter for StdioPluginAdapter {
             methods::RESTART_SESSION,
             &RestartSessionParams {
                 session_id: session.session_id.clone(),
-                model: model.map(str::to_string),
+                model: choice.model.clone(),
+                effort: choice.effort.clone(),
             },
         )?;
         let reply = match self
@@ -505,6 +508,7 @@ impl AgentAdapter for StdioPluginAdapter {
         &self,
         session: &SessionSnapshot,
         model: &str,
+        effort: Option<&str>,
     ) -> AdapterResult<SetModelResult> {
         if !self.manifest.supports_model_selection {
             return Err(self.model_unsupported());
@@ -514,6 +518,7 @@ impl AgentAdapter for StdioPluginAdapter {
             &SetModelParams {
                 session_id: session.session_id.clone(),
                 model: model.to_string(),
+                effort: effort.map(str::to_string),
             },
         )?;
         let reply = match self

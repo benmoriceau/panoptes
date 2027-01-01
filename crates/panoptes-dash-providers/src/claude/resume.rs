@@ -16,7 +16,7 @@
 
 use super::AGENT_ID;
 use super::discovery::session_has_live_process;
-use panoptes_dash_core::adapter::{AdapterError, AdapterResult};
+use panoptes_dash_core::adapter::{AdapterError, AdapterResult, ModelChoice};
 use panoptes_dash_core::error::ResumeSessionError;
 use panoptes_dash_protocol::SessionSnapshot;
 use std::path::{Path, PathBuf};
@@ -96,9 +96,9 @@ fn verify_reopen_target(
 
 /// The `claude` arguments that resume session `session_id` (optionally with `model`), each as
 /// a single `--flag=value` argument so neither value can be read as a separate flag.
-pub(super) fn resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
+pub(super) fn resume_args(session_id: &str, choice: &ModelChoice) -> Vec<String> {
     let mut args = vec![format!("--resume={session_id}")];
-    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+    if let Some(model) = &choice.model {
         args.push(format!("--model={model}"));
     }
     args
@@ -351,9 +351,12 @@ mod tests {
 
     #[test]
     fn resume_args_keep_the_id_attached_to_its_flag() {
-        assert_eq!(resume_args(ID, None), [format!("--resume={ID}")]);
         assert_eq!(
-            resume_args(ID, Some("opus")),
+            resume_args(ID, &ModelChoice::default()),
+            [format!("--resume={ID}")]
+        );
+        assert_eq!(
+            resume_args(ID, &ModelChoice::new(Some("opus"), None)),
             [format!("--resume={ID}"), "--model=opus".into()]
         );
     }

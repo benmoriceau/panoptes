@@ -17,7 +17,9 @@ use super::snapshot::{ClosedSession, LiveSession, SessionSet, SubagentData};
 use super::stop::process_to_stop;
 use super::transcript::TranscriptMetadata;
 use crate::transcript_cache::{ConversationCache, TranscriptCache, is_gone};
-use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
+use panoptes_dash_core::adapter::{
+    AdapterError, AdapterResult, LaunchOptions, ModelChoice, PollContext,
+};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
@@ -409,12 +411,12 @@ impl ClaudeState {
     pub fn resume_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        choice: &ModelChoice,
         options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))?;
-        let cmd = reopen_command(session, &dir, model, options)?;
+        let cmd = reopen_command(session, &dir, choice, options)?;
         let launch = (self.env.launch)(&cmd).map_err(ResumeSessionError::from)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -433,13 +435,13 @@ impl ClaudeState {
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        choice: &ModelChoice,
         options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         if session.status.is_open()
             && let Some(pid) = self.process_to_stop(session)?
         {
-            self.check_restart(session, pid, model, options)
+            self.check_restart(session, pid, choice, options)
                 .map_err(into_restart_refusal)?;
             if let Some(pid) = self.process_to_stop(session)? {
                 (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
@@ -448,7 +450,7 @@ impl ClaudeState {
         let dir =
             verify_resume_target(&self.sessions_dir(), session, |id| self.find_transcript(id))
                 .map_err(into_restart_refusal)?;
-        let cmd = reopen_command(session, &dir, model, options).map_err(into_restart_refusal)?;
+        let cmd = reopen_command(session, &dir, choice, options).map_err(into_restart_refusal)?;
         let launch = (self.env.launch)(&cmd).map_err(RestartSessionError::from)?;
         Ok(RestartSessionResult {
             ok: true,
@@ -475,13 +477,13 @@ impl ClaudeState {
         &self,
         session: &SessionSnapshot,
         pid: u32,
-        model: Option<&str>,
+        choice: &ModelChoice,
         options: &LaunchOptions,
     ) -> AdapterResult<()> {
         let dir = verify_restart_target(&self.sessions_dir(), session, pid, |id| {
             self.find_transcript(id)
         })?;
-        let cmd = reopen_command(session, &dir, model, options)?;
+        let cmd = reopen_command(session, &dir, choice, options)?;
         (self.env.check_launch)(&cmd).map_err(ResumeSessionError::from)?;
         Ok(())
     }
@@ -501,7 +503,11 @@ impl ClaudeState {
         &self,
         session: &SessionSnapshot,
         model: &str,
+        effort: Option<&str>,
     ) -> Result<SetModelResult, SetModelError> {
+        if effort.is_some() {
+            return Err(SetModelError::EffortNeedsRestart);
+        }
         let clean = validate_model_name(model).map_err(SetModelError::InvalidModel)?;
         let process_start = |pid| process_start_ms(&*self.env.runner, pid, self.now_ms());
         let verify = || verify_send_target(&self.sessions_dir(), session, &process_start);
@@ -518,12 +524,12 @@ impl ClaudeState {
 fn reopen_command(
     session: &SessionSnapshot,
     dir: &str,
-    model: Option<&str>,
+    choice: &ModelChoice,
     options: &LaunchOptions,
 ) -> Result<LaunchCommand, ResumeSessionError> {
     Ok(LaunchCommand {
         program: "claude".to_string(),
-        args: resume_args(&session.session_id, model),
+        args: resume_args(&session.session_id, choice),
         cwd: resolve_launch_cwd(Some(dir), dirs::home_dir().as_deref(), None)?,
         anchor_pid: options.anchor_pid,
     })

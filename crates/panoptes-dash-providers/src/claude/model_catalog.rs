@@ -111,6 +111,7 @@ impl ModelCatalog {
             out.push(ModelOption {
                 id: alias.to_string(),
                 display_name: Some(resolved),
+                effort_levels: Vec::new(),
             });
         }
         let mut extra_aliases: Vec<_> = self.aliases.iter().collect();
@@ -120,6 +121,7 @@ impl ModelCatalog {
                 out.push(ModelOption {
                     id: alias.clone(),
                     display_name: Some(format!("alias → {target}")),
+                    effort_levels: Vec::new(),
                 });
             }
         }
@@ -130,6 +132,7 @@ impl ModelCatalog {
                 out.push(ModelOption {
                     id,
                     display_name: None,
+                    effort_levels: Vec::new(),
                 });
             }
         }

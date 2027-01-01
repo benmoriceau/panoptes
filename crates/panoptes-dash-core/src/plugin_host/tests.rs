@@ -854,7 +854,7 @@ async fn resume_session_calls_plugin_with_the_session_id_and_decodes_result() {
     let result = adapter
         .resume_session(
             &closed("s9"),
-            None,
+            &ModelChoice::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await
@@ -867,6 +867,49 @@ async fn resume_session_calls_plugin_with_the_session_id_and_decodes_result() {
     );
     let requests = received_requests(&installed.path);
     assert_eq!(requests[1]["params"], json!({ "session_id": "s9" }));
+}
+
+#[tokio::test]
+async fn model_and_effort_reach_the_plugin_on_resume_restart_and_set_model() {
+    let manifest = json!({
+        "agent_id": "chooser",
+        "display_name": "Chooser",
+        "protocol_version": PROTOCOL_VERSION,
+        "supports_resume_session": true,
+        "supports_restart_session": true,
+        "supports_model_selection": true
+    });
+    let ok = json!({ "result": { "ok": true } });
+    let plugin = FakePlugin::new(manifest)
+        .on(methods::RESUME_SESSION, ok.clone())
+        .on(methods::RESTART_SESSION, ok.clone())
+        .on(methods::SET_MODEL, ok);
+    let (adapter, installed) = spawn_plugin(plugin).await;
+    let session = closed("s9");
+    let choice = ModelChoice::new(Some("m1"), Some("deep"));
+    let options = crate::adapter::LaunchOptions::default();
+
+    adapter
+        .resume_session(&session, &choice, &options)
+        .await
+        .unwrap();
+    adapter
+        .restart_session(&session, &choice, &options)
+        .await
+        .unwrap();
+    adapter
+        .set_model(&session, "m1", Some("deep"))
+        .await
+        .unwrap();
+
+    let requests = received_requests(&installed.path);
+    for request in &requests[1..] {
+        assert_eq!(
+            request["params"],
+            json!({ "session_id": "s9", "model": "m1", "effort": "deep" })
+        );
+    }
+    assert_eq!(requests.len(), 4);
 }
 
 #[tokio::test]
@@ -883,7 +926,7 @@ async fn resume_session_never_calls_a_plugin_without_support() {
     let err = adapter
         .resume_session(
             &closed("s1"),
-            None,
+            &ModelChoice::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await
@@ -903,7 +946,7 @@ async fn resume_session_method_not_found_maps_to_unsupported() {
     let err = adapter
         .resume_session(
             &closed("s1"),
-            None,
+            &ModelChoice::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await
@@ -926,7 +969,7 @@ async fn resume_session_rpc_failure_maps_to_launch_error() {
     let err = adapter
         .resume_session(
             &closed("s1"),
-            None,
+            &ModelChoice::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await
@@ -947,7 +990,7 @@ async fn resume_session_malformed_result_maps_to_launch_error() {
     let err = adapter
         .resume_session(
             &closed("s1"),
-            None,
+            &ModelChoice::default(),
             &crate::adapter::LaunchOptions::default(),
         )
         .await

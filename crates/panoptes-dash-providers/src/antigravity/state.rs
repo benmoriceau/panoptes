@@ -14,7 +14,9 @@ use super::resume::{resume_args, verify_restart_target, verify_resume_target};
 use super::send::{verify_owner, verify_send_target};
 use super::snapshot::{CandidateInputs, RankedSnapshot, build_snapshot, deduplicate_snapshots};
 use super::summary_db::{DbStamp, DbSummaryRow, parse_timestamp_ms, read_summary_db};
-use panoptes_dash_core::adapter::{AdapterError, AdapterResult, LaunchOptions, PollContext};
+use panoptes_dash_core::adapter::{
+    AdapterError, AdapterResult, LaunchOptions, ModelChoice, PollContext,
+};
 use panoptes_dash_core::clock::{Clock, SystemClock};
 use panoptes_dash_core::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, StartSessionError,
@@ -536,14 +538,14 @@ impl AntigravityState {
     pub fn resume_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        choice: &ModelChoice,
         options: &LaunchOptions,
     ) -> Result<ResumeSessionResult, ResumeSessionError> {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             ResumeSessionError::Launch(format!("cannot inspect Antigravity dir: {err}"))
         })?;
         verify_resume_target(&app_dirs, session)?;
-        let cmd = reopen_command(session, model, options)?;
+        let cmd = reopen_command(session, choice, options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(ResumeSessionResult {
             ok: true,
@@ -563,7 +565,7 @@ impl AntigravityState {
     pub fn restart_session(
         &self,
         session: &SessionSnapshot,
-        model: Option<&str>,
+        choice: &ModelChoice,
         options: &LaunchOptions,
     ) -> Result<RestartSessionResult, RestartSessionError> {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
@@ -575,7 +577,7 @@ impl AntigravityState {
             && let Some(pid) = verified.pid
         {
             verify_restart_target(&app_dirs, runner, session, pid)?;
-            (self.env.check_launch)(&reopen_command(session, model, options)?)?;
+            (self.env.check_launch)(&reopen_command(session, choice, options)?)?;
             if let Some((pid, _)) = unless_exited(verify_owner(&app_dirs, runner, session))? {
                 (self.env.terminate)(pid).map_err(RestartSessionError::StopFailed)?;
             }
@@ -586,7 +588,7 @@ impl AntigravityState {
             ..session.clone()
         };
         verify_resume_target(&app_dirs, &closed)?;
-        let cmd = reopen_command(session, model, options)?;
+        let cmd = reopen_command(session, choice, options)?;
         let launch = (self.env.launch)(&cmd)?;
         Ok(RestartSessionResult {
             ok: true,
@@ -612,7 +614,11 @@ impl AntigravityState {
         &self,
         session: &SessionSnapshot,
         model: &str,
+        effort: Option<&str>,
     ) -> Result<SetModelResult, SetModelError> {
+        if effort.is_some() {
+            return Err(SetModelError::EffortNeedsRestart);
+        }
         let clean = validate_model_name(model).map_err(SetModelError::InvalidModel)?;
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             SetModelError::Failed(format!("cannot inspect Antigravity dir: {err}"))
@@ -646,13 +652,13 @@ fn unless_exited<T>(verified: Result<T, SendError>) -> Result<Option<T>, Restart
 /// exist (the home directory when it has none).
 fn reopen_command(
     session: &SessionSnapshot,
-    model: Option<&str>,
+    choice: &ModelChoice,
     options: &LaunchOptions,
 ) -> Result<LaunchCommand, ResumeSessionError> {
     let home = dirs::home_dir();
     Ok(LaunchCommand {
         program: "agy".to_string(),
-        args: resume_args(&session.session_id, model),
+        args: resume_args(&session.session_id, choice),
         cwd: resolve_launch_cwd(session.cwd.as_deref(), home.as_deref(), home.as_deref())?,
         anchor_pid: options.anchor_pid,
     })
@@ -740,6 +746,7 @@ pub(super) fn parse_agy_models_output(stdout: &str) -> Vec<ModelOption> {
         out.push(ModelOption {
             id,
             display_name: (!display_name.is_empty()).then(|| display_name.to_string()),
+            effort_levels: Vec::new(),
         });
     }
     out

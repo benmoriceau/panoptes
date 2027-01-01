@@ -9,6 +9,7 @@ use crate::group_summaries::{GroupSummaryStore, delete_group_file};
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_core::engine::ConversationService;
 use panoptes_dash_core::terminal::focus_session;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
@@ -165,7 +166,7 @@ impl EffectRunner {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .resume_session(&target, None, co_locate_with.as_ref())
+                        .resume_session(&target, &ModelChoice::default(), co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::SessionResumed { label, result }
@@ -180,7 +181,11 @@ impl EffectRunner {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .restart_session(&target, model.as_deref(), co_locate_with.as_ref())
+                        .restart_session(
+                            &target,
+                            &ModelChoice::new(model.as_deref(), None),
+                            co_locate_with.as_ref(),
+                        )
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::SessionRestarted { label, result }
@@ -205,7 +210,7 @@ impl EffectRunner {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .set_model(&target, &model)
+                        .set_model(&target, &model, None)
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::ModelSet {

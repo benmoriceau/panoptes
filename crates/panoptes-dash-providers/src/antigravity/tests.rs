@@ -11,7 +11,9 @@ use super::test_support::{
 };
 use super::transcript::{TranscriptMetadata, TranscriptStep};
 use super::*;
-use panoptes_dash_core::adapter::{AdapterRegistry, AgentAdapter, LaunchOptions, PollContext};
+use panoptes_dash_core::adapter::{
+    AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice, PollContext,
+};
 use panoptes_dash_core::engine::DashboardEngine;
 use panoptes_dash_core::error::{
     AdapterError, RestartSessionError, ResumeSessionError, SendError, StartSessionError,
@@ -1467,7 +1469,7 @@ async fn closed_cli_conversation_is_resumed_with_agy_in_its_workspace() {
     };
     let res = engine
         .conversation_service()
-        .resume_session(&endpoint, None, None)
+        .resume_session(&endpoint, &ModelChoice::default(), None)
         .await
         .unwrap();
 
@@ -1494,7 +1496,7 @@ async fn conversation_reopened_since_the_last_poll_is_not_resumed_twice() {
     let err = adapter
         .resume_session(
             &session,
-            None,
+            &ModelChoice::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1519,7 +1521,7 @@ async fn conversation_whose_workspace_was_deleted_is_not_resumed_elsewhere() {
     let err = adapter
         .resume_session(
             &session,
-            None,
+            &ModelChoice::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1557,7 +1559,7 @@ async fn closed_ide_conversation_is_not_resumed_with_agy() {
     let err = adapter
         .resume_session(
             &session,
-            None,
+            &ModelChoice::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -1617,7 +1619,7 @@ async fn restart_refusal(
     session: &SessionSnapshot,
 ) -> RestartSessionError {
     match adapter
-        .restart_session(session, None, &LaunchOptions::default())
+        .restart_session(session, &ModelChoice::default(), &LaunchOptions::default())
         .await
     {
         Err(AdapterError::RestartSession(err)) => err,
@@ -1640,7 +1642,7 @@ async fn restart_stops_agy_once_and_reopens_the_conversation_in_its_workspace() 
         .adapter
         .restart_session(
             &live.session,
-            Some("gemini-4-neon-high"),
+            &ModelChoice::new(Some("gemini-4-neon-high"), None),
             &LaunchOptions {
                 anchor_pid: Some(8765),
             },
@@ -1741,7 +1743,11 @@ async fn restart_stops_nothing_when_the_conversation_exits_during_the_checks() {
     live.launcher.on_check(move || drop(lock));
 
     live.adapter
-        .restart_session(&live.session, None, &LaunchOptions::default())
+        .restart_session(
+            &live.session,
+            &ModelChoice::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -1759,7 +1765,11 @@ async fn restart_of_a_conversation_that_exited_since_the_last_poll_stops_nothing
     drop(live.lock);
 
     live.adapter
-        .restart_session(&live.session, None, &LaunchOptions::default())
+        .restart_session(
+            &live.session,
+            &ModelChoice::default(),
+            &LaunchOptions::default(),
+        )
         .await
         .unwrap();
 
@@ -2044,7 +2054,7 @@ async fn live_cli_subagent_is_active_reads_transcript_and_refuses_send_and_resum
     let resume_err = adapter
         .resume_session(
             child,
-            None,
+            &ModelChoice::default(),
             &panoptes_dash_core::adapter::LaunchOptions::default(),
         )
         .await
@@ -2555,7 +2565,7 @@ async fn a_session_that_ends_while_its_message_waits_for_its_turn_is_refused() {
 
     let lock = home.hold_lock("antigravity-cli", id);
     delivery.on_wait(move || drop(lock));
-    let switched = adapter.set_model(&session, "gemini-3-pro").await;
+    let switched = adapter.set_model(&session, "gemini-3-pro", None).await;
     assert!(
         matches!(switched, Err(AdapterError::SetModel(SetModelError::Closed))),
         "{switched:?}"

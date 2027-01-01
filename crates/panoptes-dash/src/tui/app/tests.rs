@@ -1728,6 +1728,7 @@ fn restart_modal_supports_single_and_bulk_scope_with_optional_model() {
             result: Ok(vec![panoptes_dash_protocol::ModelOption {
                 id: "opus".into(),
                 display_name: Some("Opus".into()),
+                effort_levels: Vec::new(),
             }]),
         },
     );

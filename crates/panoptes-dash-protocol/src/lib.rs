@@ -691,6 +691,9 @@ pub struct StartSessionParams {
     /// Optional model identifier or alias to launch the session with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Optional effort level for that model, as its [`ModelOption::effort_levels`] spells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Optional display name / title to pass when starting the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -732,6 +735,9 @@ pub struct ResumeSessionParams {
     /// Optional model identifier or alias to pass when reopening the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Optional effort level for that model, as its [`ModelOption::effort_levels`] spells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// Result returned by `agent.resume_session`, and printed by `panoptes resume --json`.
@@ -753,6 +759,9 @@ pub struct RestartSessionParams {
     /// Optional model identifier or alias to pass when reopening the restarted session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Optional effort level for that model, as its [`ModelOption::effort_levels`] spells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// Result returned by `agent.restart_session`, and printed by `panoptes restart --json`.
@@ -774,6 +783,10 @@ pub struct ModelOption {
     /// Optional human-readable label (e.g. `"Gemini Neon (High)"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Effort levels the model accepts, in the provider's own words, lowest to highest (empty
+    /// when its effort cannot be chosen).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effort_levels: Vec<String>,
 }
 
 /// Result returned by `agent.list_models`.
@@ -790,6 +803,9 @@ pub struct SetModelParams {
     pub session_id: String,
     /// Model identifier or alias to select.
     pub model: String,
+    /// Optional effort level for that model, as its [`ModelOption::effort_levels`] spells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// Result returned by `agent.set_model`, and printed by `panoptes model --json`.
@@ -1525,6 +1541,7 @@ mod tests {
             cwd: Some("/tmp/repo".into()),
             prompt: Some("Audit tests".into()),
             model: Some("opus".into()),
+            effort: Some("high".into()),
             title: Some("Backend API".into()),
             allow_subagents: Some(false),
             context_files: vec!["/docs/spec.md".into()],
@@ -1558,6 +1575,7 @@ mod tests {
         let params = ResumeSessionParams {
             session_id: "sess-3".into(),
             model: None,
+            effort: None,
         };
         assert_eq!(
             serde_json::to_value(&params).unwrap(),
@@ -1567,6 +1585,7 @@ mod tests {
         let with_model = ResumeSessionParams {
             session_id: "sess-3".into(),
             model: Some("sonnet".into()),
+            effort: Some("low".into()),
         };
         assert_eq!(round_trip(&with_model), with_model);
         assert!(serde_json::from_str::<ResumeSessionParams>("{}").is_err());
@@ -1577,6 +1596,7 @@ mod tests {
         let restart = RestartSessionParams {
             session_id: "sess-3".into(),
             model: Some("opus".into()),
+            effort: Some("max".into()),
         };
         assert_eq!(round_trip(&restart), restart);
         let restart_res = RestartSessionResult {
@@ -1589,10 +1609,12 @@ mod tests {
                 ModelOption {
                     id: "opus".into(),
                     display_name: Some("Opus".into()),
+                    effort_levels: vec!["low".into(), "high".into()],
                 },
                 ModelOption {
                     id: "sonnet".into(),
                     display_name: None,
+                    effort_levels: Vec::new(),
                 },
             ],
         };
@@ -1600,6 +1622,7 @@ mod tests {
         let set = SetModelParams {
             session_id: "sess-3".into(),
             model: "opus".into(),
+            effort: Some("low".into()),
         };
         assert_eq!(round_trip(&set), set);
         let set_res = SetModelResult {
@@ -1607,6 +1630,20 @@ mod tests {
             detail: Some("tmux %3".into()),
         };
         assert_eq!(round_trip(&set_res), set_res);
+    }
+
+    #[test]
+    fn effort_fields_are_optional_and_omitted_when_empty() {
+        fn unchanged<T: serde::de::DeserializeOwned + Serialize>(json: serde_json::Value) {
+            let parsed: T = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), json);
+        }
+        let reopen = json!({ "session_id": "s", "model": "opus" });
+        unchanged::<StartSessionParams>(json!({ "model": "opus" }));
+        unchanged::<ResumeSessionParams>(reopen.clone());
+        unchanged::<RestartSessionParams>(reopen.clone());
+        unchanged::<SetModelParams>(reopen);
+        unchanged::<ModelOption>(json!({ "id": "opus" }));
     }
 
     #[test]

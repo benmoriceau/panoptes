@@ -6,10 +6,9 @@
 //! [`terminal::sanitize_message`] before reaching the provider.
 
 use super::display;
-use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions};
+use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice};
 use crate::display_text::has_control_chars;
 use crate::error::{SendError, StartSessionError, error_chain};
-use crate::provider_support::process::validate_model_name;
 use crate::terminal;
 use panoptes_dash_protocol::{StartSessionParams, StartSessionResult};
 use std::sync::Arc;
@@ -65,10 +64,11 @@ fn validate_params(params: &StartSessionParams) -> Result<StartSessionParams, St
         }
     };
 
-    let model = match params.model.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(raw) => Some(validate_model_name(raw).map_err(StartSessionError::InvalidModel)?),
-    };
+    let ModelChoice { model, effort } =
+        ModelChoice::new(params.model.as_deref(), params.effort.as_deref()).validated(
+            StartSessionError::InvalidModel,
+            StartSessionError::InvalidEffort,
+        )?;
 
     let title = match params.title.as_deref().map(str::trim) {
         None | Some("") => None,
@@ -102,6 +102,7 @@ fn validate_params(params: &StartSessionParams) -> Result<StartSessionParams, St
         cwd,
         prompt,
         model,
+        effort,
         title,
         allow_subagents: params.allow_subagents,
         context_files,
@@ -157,6 +158,7 @@ mod tests {
                     cwd: Some("  /tmp/repo  ".into()),
                     prompt: Some("Fix\x1b[31m tests\n\n".into()),
                     model: Some("  opus  ".into()),
+                    effort: Some(" high ".into()),
                     title: Some("  Backend API  ".into()),
                     allow_subagents: Some(false),
                     context_files: vec![
@@ -179,6 +181,7 @@ mod tests {
                 cwd: Some("/tmp/repo".into()),
                 prompt: Some("Fix[31m tests".into()),
                 model: Some("opus".into()),
+                effort: Some("high".into()),
                 title: Some("Backend API".into()),
                 allow_subagents: Some(false),
                 context_files: vec!["/docs/a.md".into(), "/docs/b.md".into()],
@@ -199,6 +202,7 @@ mod tests {
                     cwd: Some("   ".into()),
                     prompt: Some("  \n\t ".into()),
                     model: Some("   ".into()),
+                    effort: Some("  ".into()),
                     title: Some("   ".into()),
                     allow_subagents: None,
                     context_files: vec!["   ".into()],
@@ -209,6 +213,27 @@ mod tests {
             .unwrap();
 
         assert_eq!(adapter.started(), vec![StartSessionParams::default()]);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_effort_is_refused() {
+        let adapter = Arc::new(FakeAdapter::new("ag").start_capable());
+        let params = StartSessionParams {
+            effort: Some("--yolo".into()),
+            ..StartSessionParams::default()
+        };
+
+        let err = engine_with(Arc::clone(&adapter))
+            .conversation_service()
+            .start_session("ag", &params, None)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, StartSessionError::InvalidEffort(_)),
+            "{err:?}"
+        );
+        assert!(adapter.started().is_empty());
     }
 
     #[tokio::test]

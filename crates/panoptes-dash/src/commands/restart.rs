@@ -5,6 +5,7 @@ use crate::cli::RestartArgs;
 use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{RestartSessionResult, SessionEndpoint, SessionSnapshot};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -31,6 +32,7 @@ pub struct BulkRestartEntry {
 /// Exits non-zero if a single restart fails or if any session in `--all` fails.
 pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
     print_warnings(&runtime.warnings);
+    let choice = ModelChoice::new(args.model.as_deref(), None);
     let state = poll_sessions(&mut runtime.engine).await;
     let svc = runtime.engine.conversation_service();
 
@@ -41,9 +43,7 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
-        let result = svc
-            .restart_session(&endpoint, args.model.as_deref(), None)
-            .await?;
+        let result = svc.restart_session(&endpoint, &choice, None).await?;
         return if args.json {
             write_stdout(|w| write_json(w, &result))
         } else {
@@ -80,10 +80,7 @@ pub async fn run(mut runtime: Runtime, args: &RestartArgs) -> Result<()> {
             agent_id: session.agent_id.clone(),
             session_id: session.session_id.clone(),
         };
-        match svc
-            .restart_session(&endpoint, args.model.as_deref(), None)
-            .await
-        {
+        match svc.restart_session(&endpoint, &choice, None).await {
             Ok(res) => entries.push(BulkRestartEntry {
                 agent_id: session.agent_id.clone(),
                 session_id: session.session_id.clone(),

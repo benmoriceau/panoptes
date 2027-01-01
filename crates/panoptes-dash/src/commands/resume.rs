@@ -4,6 +4,7 @@ use crate::bootstrap::Runtime;
 use crate::cli::ResumeArgs;
 use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
 use anyhow::Result;
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{ResumeSessionResult, SessionEndpoint, SessionSnapshot};
 use std::io::{self, Write};
 
@@ -29,7 +30,11 @@ pub async fn run(mut runtime: Runtime, args: &ResumeArgs) -> Result<()> {
     let result = runtime
         .engine
         .conversation_service()
-        .resume_session(&endpoint, args.model.as_deref(), None)
+        .resume_session(
+            &endpoint,
+            &ModelChoice::new(args.model.as_deref(), None),
+            None,
+        )
         .await?;
 
     if args.json {

@@ -1,10 +1,13 @@
-//! Process-liveness, termination, and model-name validation helpers shared across built-in
-//! providers.
+//! Process-liveness, termination, and model-name and effort-level validation helpers shared
+//! across built-in providers.
 
 use std::time::{Duration, Instant};
 
 /// Maximum length of a model identifier or alias.
 pub const MAX_MODEL_NAME_LEN: usize = 128;
+
+/// Maximum length of an effort level.
+pub const MAX_EFFORT_LEVEL_LEN: usize = 32;
 
 /// Checks whether process `pid` exists, using `kill(pid, 0)` (no signal is sent).
 #[cfg(unix)]
@@ -93,10 +96,52 @@ pub fn validate_model_name(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Validates the form of an effort level and trims it. Which levels exist is up to the
+/// provider and the model.
+///
+/// Accepts 1 to [`MAX_EFFORT_LEVEL_LEN`] ASCII letters, digits, `.`, `_` and `-`, not starting
+/// with `-` (which could be parsed as a CLI flag).
+pub fn validate_effort_level(raw: &str) -> Result<String, String> {
+    let level = raw.trim();
+    if level.is_empty() {
+        return Err("effort level cannot be empty".into());
+    }
+    if level.len() > MAX_EFFORT_LEVEL_LEN {
+        return Err(format!(
+            "effort level is too long (max {MAX_EFFORT_LEVEL_LEN} characters)"
+        ));
+    }
+    if level.starts_with('-') {
+        return Err("effort level must not start with '-'".into());
+    }
+    if !level
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err("effort level may only contain letters, digits, '.', '_' and '-'".into());
+    }
+    Ok(level.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    #[rstest]
+    #[case::plain("high", Some("high"))]
+    #[case::padded("  xhigh ", Some("xhigh"))]
+    #[case::other_vocabulary("Level_2.5-b", Some("Level_2.5-b"))]
+    #[case::longest(&"a".repeat(MAX_EFFORT_LEVEL_LEN), Some(&*"a".repeat(MAX_EFFORT_LEVEL_LEN)))]
+    #[case::too_long(&"a".repeat(MAX_EFFORT_LEVEL_LEN + 1), None)]
+    #[case::blank("  ", None)]
+    #[case::flag("--yolo", None)]
+    #[case::inner_space("very high", None)]
+    #[case::control("hi\x1bgh", None)]
+    #[case::not_ascii("élevé", None)]
+    fn effort_levels_are_checked_for_form(#[case] raw: &str, #[case] expected: Option<&str>) {
+        assert_eq!(validate_effort_level(raw).ok().as_deref(), expected);
+    }
 
     const DEAD_PID: u32 = 999_999_999;
 

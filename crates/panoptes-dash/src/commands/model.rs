@@ -5,6 +5,7 @@ use crate::cli::ModelArgs;
 use crate::commands::{poll_sessions, print_warnings, resolve_session, write_json, write_stdout};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Result, bail};
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{ModelOption, SessionEndpoint, SessionSnapshot, SetModelResult};
 use serde::Serialize;
 use std::io::{self, Write};
@@ -46,6 +47,7 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
         .model
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("missing --set <MODEL>"))?;
+    let choice = ModelChoice::new(Some(model), None);
     let state = poll_sessions(&mut runtime.engine).await;
 
     if !args.all {
@@ -56,13 +58,13 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
             session_id: session.session_id.clone(),
         };
         let result = if args.restart {
-            let res = svc.restart_session(&endpoint, Some(model), None).await?;
+            let res = svc.restart_session(&endpoint, &choice, None).await?;
             SetModelResult {
                 ok: res.ok,
                 detail: res.launch,
             }
         } else {
-            svc.set_model(&endpoint, model).await?
+            svc.set_model(&endpoint, model, None).await?
         };
         return if args.json {
             write_stdout(|w| write_json(w, &result))
@@ -105,12 +107,12 @@ pub async fn run(mut runtime: Runtime, args: &ModelArgs) -> Result<()> {
             session_id: session.session_id.clone(),
         };
         let outcome = if args.restart {
-            svc.restart_session(&endpoint, Some(model), None)
+            svc.restart_session(&endpoint, &choice, None)
                 .await
                 .map(|r| (r.ok, r.launch))
                 .map_err(|e| e.to_string())
         } else {
-            svc.set_model(&endpoint, model)
+            svc.set_model(&endpoint, model, None)
                 .await
                 .map(|r| (r.ok, r.detail))
                 .map_err(|e| e.to_string())

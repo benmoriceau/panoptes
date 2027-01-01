@@ -4,6 +4,7 @@ use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
     StartSessionError,
 };
+use crate::provider_support::process::{validate_effort_level, validate_model_name};
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
 use panoptes_dash_protocol::{
@@ -35,6 +36,46 @@ pub struct LaunchOptions {
     /// Verified PID of a live session (e.g. a group's Control Plane) whose terminal window or
     /// tmux session the new shell should co-locate with, if any.
     pub anchor_pid: Option<u32>,
+}
+
+/// A model and an effort level for it, either of which may be left to the provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelChoice {
+    /// Model identifier or alias.
+    pub model: Option<String>,
+    /// Effort level, as the model's
+    /// [`effort_levels`](panoptes_dash_protocol::ModelOption::effort_levels) spells it.
+    pub effort: Option<String>,
+}
+
+impl ModelChoice {
+    /// A choice of `model` and `effort`.
+    pub fn new(model: Option<&str>, effort: Option<&str>) -> Self {
+        Self {
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+        }
+    }
+
+    /// This choice trimmed and validated, blanks counting as no choice. Failures are built
+    /// with `bad_model` and `bad_effort`.
+    pub fn validated<E>(
+        &self,
+        bad_model: impl FnOnce(String) -> E,
+        bad_effort: impl FnOnce(String) -> E,
+    ) -> Result<Self, E> {
+        let given = |raw: &Option<String>| raw.clone().filter(|raw| !raw.trim().is_empty());
+        Ok(Self {
+            model: given(&self.model)
+                .map(|raw| validate_model_name(&raw))
+                .transpose()
+                .map_err(bad_model)?,
+            effort: given(&self.effort)
+                .map(|raw| validate_effort_level(&raw))
+                .transpose()
+                .map_err(bad_effort)?,
+        })
+    }
 }
 
 /// Core abstraction implemented by every built-in coding agent adapter
@@ -129,7 +170,7 @@ pub trait AgentAdapter: Send + Sync {
     async fn resume_session(
         &self,
         _session: &SessionSnapshot,
-        _model: Option<&str>,
+        _choice: &ModelChoice,
         _options: &LaunchOptions,
     ) -> AdapterResult<ResumeSessionResult> {
         Err(ResumeSessionError::Unsupported {
@@ -139,7 +180,7 @@ pub trait AgentAdapter: Send + Sync {
     }
 
     /// Restarts a session: terminates any live process after re-verifying it on disk, waits for
-    /// exit, and reopens it with the agent's resume command (optionally with `model`).
+    /// exit, and reopens it with the agent's resume command (optionally with the model and effort of `choice`).
     ///
     /// Implementations check everything that can refuse the restart *before* terminating the
     /// process, so that a refused session is left running, and re-check that the session is
@@ -151,7 +192,7 @@ pub trait AgentAdapter: Send + Sync {
     async fn restart_session(
         &self,
         _session: &SessionSnapshot,
-        _model: Option<&str>,
+        _choice: &ModelChoice,
         _options: &LaunchOptions,
     ) -> AdapterResult<RestartSessionResult> {
         Err(RestartSessionError::Unsupported {
@@ -167,8 +208,9 @@ pub trait AgentAdapter: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Changes the model of a live session (for example, by typing `/model <model>` into its
-    /// terminal after re-verifying the target).
+    /// Changes the model, and the effort level if given, of a live session (for example, by
+    /// typing `/model <model>` into its terminal after re-verifying the target). A provider
+    /// that cannot change the effort live fails with [`SetModelError::EffortNeedsRestart`].
     ///
     /// Called only by the engine's model-selection path, when this adapter's manifest declares
     /// `supports_model_selection`, with the session exactly as this adapter's own poll last
@@ -177,6 +219,7 @@ pub trait AgentAdapter: Send + Sync {
         &self,
         _session: &SessionSnapshot,
         _model: &str,
+        _effort: Option<&str>,
     ) -> AdapterResult<SetModelResult> {
         Err(SetModelError::Unsupported {
             agent_id: self.manifest().agent_id,
@@ -279,6 +322,20 @@ mod tests {
     }
 
     #[test]
+    fn model_choices_are_trimmed_and_checked() {
+        let check = |model, effort| {
+            ModelChoice::new(model, effort).validated(|_| "bad model", |_| "bad effort")
+        };
+        assert_eq!(
+            check(Some(" opus "), Some(" high ")),
+            Ok(ModelChoice::new(Some("opus"), Some("high")))
+        );
+        assert_eq!(check(Some("  "), Some("")), Ok(ModelChoice::default()));
+        assert_eq!(check(Some("-x"), Some("high")), Err("bad model"));
+        assert_eq!(check(None, Some("--yolo")), Err("bad effort"));
+    }
+
+    #[test]
     fn poll_context_default_has_24h() {
         assert_eq!(PollContext::default().recent_hours, 24);
     }
@@ -347,7 +404,7 @@ mod tests {
             .status(panoptes_dash_protocol::SessionStatus::Close)
             .build();
         let err = minimal()
-            .resume_session(&closed, None, &LaunchOptions::default())
+            .resume_session(&closed, &ModelChoice::default(), &LaunchOptions::default())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -360,7 +417,7 @@ mod tests {
     async fn default_restart_and_model_methods_are_unsupported_or_empty() {
         let sess = crate::test_support::session("mini", "sess-99").build();
         let err = minimal()
-            .restart_session(&sess, None, &LaunchOptions::default())
+            .restart_session(&sess, &ModelChoice::default(), &LaunchOptions::default())
             .await
             .unwrap_err();
         assert!(matches!(
@@ -368,7 +425,7 @@ mod tests {
             AdapterError::RestartSession(RestartSessionError::Unsupported { agent_id }) if agent_id == "mini"
         ));
         assert!(minimal().list_models().await.unwrap().is_empty());
-        let err = minimal().set_model(&sess, "opus").await.unwrap_err();
+        let err = minimal().set_model(&sess, "opus", None).await.unwrap_err();
         assert!(matches!(
             err,
             AdapterError::SetModel(SetModelError::Unsupported { agent_id }) if agent_id == "mini"
