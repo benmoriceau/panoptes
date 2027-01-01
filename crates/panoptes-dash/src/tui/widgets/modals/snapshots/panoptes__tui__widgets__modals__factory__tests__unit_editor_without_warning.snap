@@ -1,0 +1,28 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/factory.rs
+expression: unit
+---
+ ╔ ❖ Edit Factory Unit ═══════════════════════════════════════════════════════╗
+ ║▶ Title:      Backend API                                                   ║
+ ║                                                                            ║
+ ║  Role:       Works                                                         ║
+ ║  Runs on:    (blueprint: Agent Alpha · big)                                ║
+ ║                                                                            ║
+ ║  Attach doc: (optional file path; Enter to attach)                         ║
+ ║             (no documents attached)                                        ║
+ ║                                                                            ║
+ ║  [ ] Work in sub-unit (enable sub-agents in session)                       ║
+ ║                                                                            ║
+ ║   [ Save Unit ]                                                            ║
+ ║                                                                            ║
+ ║Shown as the unit's dashboard tile title                                    ║
+ ║[Ctrl+S] Save Unit    [Tab] Field    [Esc] Cancel                           ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ╚════════════════════════════════════════════════════════════════════════════╝

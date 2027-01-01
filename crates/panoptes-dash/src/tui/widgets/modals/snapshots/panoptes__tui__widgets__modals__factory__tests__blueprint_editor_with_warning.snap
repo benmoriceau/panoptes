@@ -1,0 +1,28 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/factory.rs
+expression: blueprint
+---
+ ╔ ❖ Edit Factory Blueprint ══════════════════════════════════════════════════╗
+ ║▶ Name:     Acme                                                            ║
+ ║  Folder:   /tmp/acme                                                       ║
+ ║  Runs on:  Agent Alpha · big                                               ║
+ ║  Manager: Fixed dispatch-only Control Plane (Agent Alpha)                  ║
+ ║    ! Agent Alpha can't block sub-agents: "off" is only a rule in the prompt║
+ ║      (Factory Manager, Backend API, Frontend UI)                           ║
+ ║                                                                            ║
+ ║  Units (2):                                                                ║
+ ║    • Backend API                                                           ║
+ ║    • Frontend UI · Agent Alpha · (its default)                             ║
+ ║    + Add unit                                                              ║
+ ║                                                                            ║
+ ║   [ Save Blueprint ]     [ Save & Start Factory ]                          ║
+ ║                                                                            ║
+ ║Name for the factory blueprint and tab group                                ║
+ ║[Ctrl+S] Save    [Ctrl+R] Start    [Tab] Field    [Ctrl+A] Add Unit         ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ║                                                                            ║
+ ╚════════════════════════════════════════════════════════════════════════════╝

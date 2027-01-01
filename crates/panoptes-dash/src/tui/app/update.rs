@@ -1240,10 +1240,17 @@ impl App {
                 NOTICE_MS,
             );
         } else {
-            self.inform(
-                format!("Starting factory '{group_name}' ({launched_count} session(s))…"),
-                NOTICE_LONG_MS,
-            );
+            let starting =
+                format!("Starting factory '{group_name}' ({launched_count} session(s))…");
+            let warnings = blueprint.subagent_warnings(&self.state.providers);
+            if warnings.is_empty() {
+                self.inform(starting, NOTICE_LONG_MS);
+            } else {
+                self.warn(
+                    format!("{starting} {}", warnings.join("; ")),
+                    NOTICE_LONG_MS,
+                );
+            }
         }
         effects
     }

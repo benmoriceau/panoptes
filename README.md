@@ -206,6 +206,10 @@ a model.
 A factory's Manager and Units run on the agent, model and effort of its blueprint. A Unit with an agent
 of its own takes nothing from the blueprint: what it leaves out is that agent's default.
 
+The Manager never has sub-agents, nor does a Unit without `--sub-unit`. Claude Code enforces this.
+Antigravity cannot, so there it is only a rule in the prompt; the editors, `factory create`, `add-unit`,
+`show` and every start say so.
+
 Resuming runs the agent CLI's own resume command in a new tab, pane or window of your terminal:
 `claude --resume=<id>` in the directory the session started in for Claude Code,
 `agy --conversation=<id>` for the Antigravity CLI, and `agent.resume_session` for plugins.

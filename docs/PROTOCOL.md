@@ -40,6 +40,7 @@ Identifies an agent provider (returned by `agent.handshake`, and listed in `Dash
 | `supports_restart_session` | `bool` | Optional (`false`) | Provider implements `agent.restart_session`. Dashboard only restarts sessions of providers with this flag (`R`, `panoptes restart`). |
 | `supports_model_selection` | `bool` | Optional (`false`) | Provider implements `agent.set_model`, and optionally `agent.list_models`. |
 | `supports_set_title` | `bool` | Optional (`false`) | Provider implements `agent.set_title` to update a session's concise functional title (max 5 words). |
+| `supports_subagent_block` | `bool` | Optional (`false`) | The agent itself enforces `allow_subagents: false` of `agent.start_session`. Without it, users are warned that sub-agents are off only by a rule in the prompt. |
 
 ### 2.2 `SessionStatus`
 

@@ -1985,6 +1985,7 @@ fn factory_ready_app() -> App {
             supports_restart_session: true,
             supports_model_selection: true,
             supports_set_title: false,
+            supports_subagent_block: true,
         });
     let mut app = App::new(
         crate::tui::state::AppInfo {
@@ -2220,6 +2221,48 @@ fn factory_editors_choose_what_the_manager_and_each_unit_run_on() {
     );
     let instance = app.factories.instance("Acme").unwrap();
     assert_eq!(instance.model.as_deref(), Some("opus"));
+}
+
+#[test]
+fn the_subagent_warning_follows_the_checkbox_and_the_agent_and_shows_at_start() {
+    const WARNING: &str = "can't block sub-agents";
+    let mut app = factory_ready_app();
+    let mut bp = crate::factories::FactoryBlueprint::new("Acme", None);
+    bp.units.push(crate::factories::UnitSpec {
+        title: "API".into(),
+        role: "Builds".into(),
+        agent_id: Some(AGENT_ID.into()),
+        ..Default::default()
+    });
+    app.factories.save_blueprint(&bp, None).unwrap();
+    press(&mut app, key(KeyCode::Char('F')));
+    press(&mut app, key(KeyCode::Char('e')));
+    for _ in 0..3 {
+        press(&mut app, key(KeyCode::Tab));
+    }
+    press(&mut app, key(KeyCode::Enter));
+
+    let shown =
+        |app: &mut App| crate::tui::test_support::render_screen(app, 100, 30).contains(WARNING);
+    assert!(shown(&mut app));
+    press(&mut app, key(KeyCode::BackTab)); // Save
+    press(&mut app, key(KeyCode::BackTab)); // WorkInSubUnit
+    press(&mut app, key(KeyCode::Char(' ')));
+    assert!(!shown(&mut app));
+    press(&mut app, key(KeyCode::Char(' ')));
+    assert!(shown(&mut app));
+
+    // "Same as blueprint" is the entry before the first agent, and Claude Code blocks them.
+    act(&mut app, Action::OpenFactoryModelPicker);
+    press(&mut app, key(KeyCode::BackTab));
+    press(&mut app, key(KeyCode::Left));
+    press(&mut app, key(KeyCode::Enter));
+    assert!(!shown(&mut app));
+
+    act(&mut app, Action::StartFactory("Acme".into()));
+    assert!(notice_is_error(&app));
+    assert!(notice_text(&app).contains("Starting factory"));
+    assert!(notice_text(&app).contains("in the prompt (API)"));
 }
 
 #[test]

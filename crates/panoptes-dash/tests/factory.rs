@@ -6,6 +6,7 @@ mod common;
 
 use common::json_stdout;
 use common::sim_claude::{SimClaudeOpts, SimRig};
+use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use std::fs;
 use std::path::PathBuf;
@@ -178,6 +179,39 @@ fn cli_factory_start_passes_each_sessions_model_and_effort() {
         let given = args.iter().find(|arg| arg.starts_with("--effort="));
         assert_eq!(given.map(String::as_str), effort);
     }
+}
+
+#[test]
+fn cli_factory_warns_when_an_agent_cannot_block_subagents() {
+    const WARNING: &str = "warning: Antigravity can't block sub-agents";
+    let rig = SimRig::new();
+    let run = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
+    let agy = ["--agent", "antigravity", "--json"];
+
+    let created = run(&[&["create", "Agy"], &agy[..]].concat())
+        .success()
+        .stderr(contains(WARNING).and(contains("(Factory Manager)")));
+    serde_json::from_slice::<serde_json::Value>(&created.get_output().stdout).unwrap();
+    let unit = ["add-unit", "Claude", "--role", "r", "--title"];
+    run(&["create", "Claude"]).success().stderr("");
+    run(&[&unit[..], &["Own"]].concat()).success().stderr("");
+    run(&[&unit[..], &["Agy"], &agy[..]].concat())
+        .success()
+        .stderr(contains(WARNING).and(contains("(Agy)")));
+    run(&[&unit[..], &["Free", "--sub-unit"], &agy[..]].concat())
+        .success()
+        .stderr("");
+    run(&[&unit[..], &["Plugin", "--agent", "other"]].concat())
+        .success()
+        .stderr(contains("is checked at start (Plugin)"));
+    run(&["show", "Claude"]).success().stdout(
+        contains("sub-units: disabled\n")
+            .and(contains("sub-units: disabled (prompt rule only)"))
+            .and(contains("sub-units: disabled (checked at start)")),
+    );
+    run(&["remove-unit", "Claude", "Plugin"]).success();
+    // Whether the simulated machine can launch this agent does not matter here.
+    run(&["start", "Claude", "--json"]).stderr(contains(WARNING).and(contains("(Agy)")));
 }
 
 #[test]

@@ -474,6 +474,7 @@ impl AgentAdapter for FakeAdapter {
             supports_restart_session: self.supports_restart_session,
             supports_model_selection: self.supports_model_selection,
             supports_set_title: self.supports_set_title,
+            supports_subagent_block: false,
         }
     }
 

@@ -114,6 +114,7 @@ impl AgentAdapter for AntigravityAdapter {
             supports_restart_session: true,
             supports_model_selection: true,
             supports_set_title: false,
+            supports_subagent_block: false,
         }
     }
 

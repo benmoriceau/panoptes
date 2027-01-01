@@ -1,8 +1,8 @@
 //! Factory blueprints modal: list saved blueprints, edit a blueprint, and add/edit units.
 
 use crate::factories::FactoryStore;
-use crate::factory_choice::agent_name;
-use crate::text::truncate_end;
+use crate::factory_choice::{agent_name, subagent_note};
+use crate::text::{truncate_end, wrap_text_lines};
 use crate::tui::keymap::{FACTORY_BLUEPRINT, FACTORY_LIST, FACTORY_UNIT, Placement, hints};
 use crate::tui::layout::centered::centered_fixed;
 use crate::tui::state::{
@@ -23,6 +23,8 @@ use ratatui::widgets::{Paragraph, Widget};
 const LIST_SIZE: (u16, u16) = (74, 18);
 const BLUEPRINT_SIZE: (u16, u16) = (78, 24);
 const UNIT_SIZE: (u16, u16) = (78, 24);
+/// Most lines taken by the sub-agent warnings of a blueprint.
+const MAX_WARNING_LINES: usize = 4;
 const MIN_AREA: (u16, u16) = (20, 9);
 
 /// Renders the active view of [`FactoryModalState`].
@@ -140,6 +142,12 @@ impl FactoryModal<'_> {
                     t.muted(),
                 ),
             ]),
+        ];
+        let warnings =
+            self.warning_lines(&bp.to_blueprint().subagent_warnings(self.providers), width);
+        let warning_rows = warnings.len();
+        lines.extend(warnings);
+        lines.extend([
             Line::from(""),
             Line::from(Span::styled(
                 format!(
@@ -157,9 +165,9 @@ impl FactoryModal<'_> {
                     t.dim()
                 },
             )),
-        ];
+        ]);
 
-        let unit_rows = height.saturating_sub(13).max(2);
+        let unit_rows = height.saturating_sub(11 + warning_rows).max(2);
         let start = bp.selected_unit.saturating_sub(unit_rows.saturating_sub(1));
         for row_idx in start..bp.unit_row_count().min(start + unit_rows) {
             let selected = bp.focus == BlueprintField::Units && row_idx == bp.selected_unit;
@@ -343,6 +351,13 @@ impl FactoryModal<'_> {
             ),
         ]));
 
+        let agent_id = unit.agent_id.as_ref().unwrap_or(&bp.agent_id);
+        if !unit.work_in_sub_unit
+            && let Some(note) = subagent_note(agent_id, self.providers)
+        {
+            lines.extend(self.warning_lines(&[note], width));
+        }
+
         let save_focused = unit.focus == UnitField::Save;
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
@@ -388,6 +403,21 @@ impl FactoryModal<'_> {
         let entries = hints(FACTORY_UNIT, Placement::Footer, |_| false);
         lines.push(Line::from(KeyHints::bracketed(&entries, t).spans(width)));
         (title.to_string(), lines)
+    }
+
+    /// `warnings`, wrapped and indented under the line they belong to.
+    fn warning_lines(&self, warnings: &[String], width: usize) -> Vec<Line<'static>> {
+        let style = self.theme.fg(self.theme.warning);
+        warnings
+            .iter()
+            .flat_map(|warning| wrap_text_lines(warning, width.saturating_sub(6)))
+            .take(MAX_WARNING_LINES)
+            .enumerate()
+            .map(|(row, text)| {
+                let mark = if row == 0 { "    ! " } else { "      " };
+                Line::from(Span::styled(format!("{mark}{text}"), style))
+            })
+            .collect()
     }
 
     fn runs_on_line(&self, focused: bool, label: &str, value: &str, width: usize) -> Line<'static> {
@@ -551,5 +581,53 @@ mod tests {
         assert!(unit_view.contains("Edit Factory Unit"));
         assert!(unit_view.contains("Work in sub-unit"));
         assert!(unit_view.contains("/docs/api.md"));
+    }
+
+    /// Draws both editors of a blueprint whose agent may or may not block sub-agents.
+    fn editors(blocks: bool) -> [String; 2] {
+        let theme = Theme::default();
+        let mut agent = crate::tui::test_support::sample_dashboard()
+            .providers
+            .remove(0);
+        agent.supports_subagent_block = blocks;
+        let mut bp = FactoryBlueprint::new("Acme", Some("/tmp/acme".into()));
+        bp.agent_id = agent.agent_id.clone();
+        bp.model = Some("big".into());
+        for title in ["Backend API", "Frontend UI"] {
+            bp.units.push(UnitSpec {
+                title: title.into(),
+                role: "Works".into(),
+                ..UnitSpec::default()
+            });
+        }
+        bp.units[1].agent_id = Some(agent.agent_id.clone());
+        let editor = BlueprintEditorState::from_blueprint(&bp, false);
+        let unit = FactoryModalView::UnitEditor {
+            blueprint: Box::new(editor.clone()),
+            unit: Box::new(UnitEditorState::from_unit(0, &bp.units[0])),
+        };
+        [FactoryModalView::BlueprintEditor(Box::new(editor)), unit].map(|view| {
+            let modal = FactoryModal {
+                state: &FactoryModalState { view },
+                store: &FactoryStore::new_in_memory(),
+                providers: std::slice::from_ref(&agent),
+                theme: &theme,
+            };
+            buffer_text(&render_widget(modal, 80, 24))
+        })
+    }
+
+    #[test]
+    fn editors_warn_when_the_agent_cannot_block_subagents() {
+        let [blueprint, unit] = editors(false);
+        insta::assert_snapshot!("blueprint_editor_with_warning", blueprint);
+        insta::assert_snapshot!("unit_editor_with_warning", unit);
+    }
+
+    #[test]
+    fn editors_do_not_warn_when_the_agent_blocks_subagents() {
+        let [blueprint, unit] = editors(true);
+        insta::assert_snapshot!("blueprint_editor_without_warning", blueprint);
+        insta::assert_snapshot!("unit_editor_without_warning", unit);
     }
 }

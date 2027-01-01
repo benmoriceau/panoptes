@@ -170,7 +170,7 @@ Everything that can refuse a restart is checked before the live process is stopp
 "$BIN" factory ask "<name>" "<request>" [--json]
 ```
 
-The Manager and Units run on the blueprint's agent (default `claude-code`), model and effort. `add-unit --agent` or `--model` gives one Unit its own choice, which takes nothing from the blueprint. `start` launches nothing if a needed agent is unavailable.
+The Manager and Units run on the blueprint's agent (default `claude-code`), model and effort. `add-unit --agent` or `--model` gives one Unit its own choice, which takes nothing from the blueprint. `start` launches nothing if a needed agent is unavailable. `create`, `add-unit` and `start` print `warning: …` on stderr when an agent cannot block sub-agents itself (Antigravity); `show` marks it `disabled (prompt rule only)`.
 ```
 
 `title set` validates the 5-word functional title limit, calls `agent.set_title` when the provider declares `supports_set_title`, and persists the title atomically under `<config_dir>/panoptes/titles.json` so `list` and the dashboard update live across all coding agents.

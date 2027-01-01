@@ -12,8 +12,13 @@ use crate::factories::{
 };
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Context, Result, bail};
-use panoptes_dash_protocol::{SendMessageResult, SessionEndpoint, StartSessionResult};
+use panoptes_dash_core::adapter::AdapterRegistry;
+use panoptes_dash_protocol::{
+    ProviderManifest, SendMessageResult, SessionEndpoint, StartSessionResult,
+};
+use panoptes_dash_providers::register_builtin_providers;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 /// Launch receipt for one session started by `panoptes factory start`.
@@ -45,6 +50,13 @@ pub struct FactoryShowOutput {
     pub blueprint: FactoryBlueprint,
     /// Active instance state, when the factory has been started.
     pub instance: Option<FactoryInstance>,
+}
+
+/// The built-in agents, known without starting any provider or plugin.
+fn builtin_providers() -> Vec<ProviderManifest> {
+    let mut registry = AdapterRegistry::new();
+    register_builtin_providers(&mut registry, &BTreeMap::new());
+    registry.manifests()
 }
 
 /// Runs blueprint-only factory subcommands without starting providers or plugins.
@@ -100,7 +112,7 @@ fn run_show(store: &FactoryStore, args: &FactoryShowArgs) -> Result<()> {
     if args.json {
         write_stdout(|w| write_json(w, &out))
     } else {
-        write_stdout(|w| write_factory_detail(w, &out))
+        write_stdout(|w| write_factory_detail(w, &out, &builtin_providers()))
     }
 }
 
@@ -114,6 +126,7 @@ fn run_create(store: &mut FactoryStore, args: &FactoryCreateArgs) -> Result<()> 
     bp.effort.clone_from(&args.effort);
     let saved = store.save_blueprint(&bp, None)?;
     store.save()?;
+    print_warnings(&saved.subagent_warnings(&builtin_providers()));
     if args.json {
         write_stdout(|w| write_json(w, &saved))
     } else {
@@ -142,6 +155,11 @@ fn run_add_unit(store: &mut FactoryStore, args: &FactoryAddUnitArgs) -> Result<(
         store.upsert_instance(inst);
     }
     store.save()?;
+    let added = FactoryBlueprint {
+        units: updated.units.last().cloned().into_iter().collect(),
+        ..updated.clone()
+    };
+    print_warnings(&added.subagent_warnings(&builtin_providers()));
     if args.json {
         write_stdout(|w| write_json(w, &updated))
     } else {
@@ -219,6 +237,7 @@ async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<()> 
     if let Some(agent_id) = blueprint.missing_agent(&state.providers) {
         bail!("provider '{agent_id}' is not available or cannot start sessions");
     }
+    print_warnings(&blueprint.subagent_warnings(&state.providers));
     let group_name = match groups.canonical_group_name(&blueprint.name) {
         Some(existing) => existing.to_string(),
         None => groups.create_group(&blueprint.name)?,
@@ -387,15 +406,21 @@ pub fn write_factory_list<W: Write>(w: &mut W, store: &FactoryStore) -> io::Resu
     Ok(())
 }
 
-/// Renders one factory blueprint and its optional active instance.
-pub fn write_factory_detail<W: Write>(w: &mut W, out: &FactoryShowOutput) -> io::Result<()> {
+/// Renders one factory blueprint and its optional active instance. `providers` tell which agents
+/// enforce that sub-agents are off.
+pub fn write_factory_detail<W: Write>(
+    w: &mut W,
+    out: &FactoryShowOutput,
+    providers: &[ProviderManifest],
+) -> io::Result<()> {
     let bp = &out.blueprint;
     writeln!(w, "Factory: {}", bp.name)?;
     writeln!(w, "Provider: {}", bp.agent_id)?;
     writeln!(
         w,
-        "Manager: fixed dispatch-only Control Plane, on {}",
-        bp.manager_choice().label(&[])
+        "Manager: fixed dispatch-only Control Plane, on {}, sub-units: disabled{}",
+        bp.manager_choice().label(&[]),
+        block_note(&bp.agent_id, providers)
     )?;
     if let Some(cwd) = &bp.cwd {
         writeln!(w, "Folder: {cwd}")?;
@@ -418,9 +443,10 @@ pub fn write_factory_detail<W: Write>(w: &mut W, out: &FactoryShowOutput) -> io:
             w,
             "      sub-units: {}",
             if unit.work_in_sub_unit {
-                "enabled"
+                "enabled".to_string()
             } else {
-                "disabled"
+                let agent_id = bp.choice_for(unit).agent_id;
+                format!("disabled{}", block_note(&agent_id, providers))
             }
         )?;
         if !unit.attached_documents.is_empty() {
@@ -428,6 +454,15 @@ pub fn write_factory_detail<W: Write>(w: &mut W, out: &FactoryShowOutput) -> io:
         }
     }
     Ok(())
+}
+
+/// What follows "disabled" when `agent_id` does not enforce it itself.
+fn block_note(agent_id: &str, providers: &[ProviderManifest]) -> &'static str {
+    match providers.iter().find(|p| p.agent_id == agent_id) {
+        Some(provider) if provider.supports_subagent_block => "",
+        Some(_) => " (prompt rule only)",
+        None => " (checked at start)",
+    }
 }
 
 /// Renders receipts for sessions started by `panoptes factory start`.

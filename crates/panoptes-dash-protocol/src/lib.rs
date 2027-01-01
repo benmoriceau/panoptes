@@ -35,6 +35,7 @@
 //!             supports_restart_session: false,
 //!             supports_model_selection: false,
 //!             supports_set_title: false,
+//!             supports_subagent_block: false,
 //!         }
 //!     }
 //!
@@ -271,6 +272,7 @@ impl std::fmt::Display for SessionStatus {
 /// assert!(!manifest.supports_restart_session);
 /// assert!(!manifest.supports_model_selection);
 /// assert!(!manifest.supports_set_title);
+/// assert!(!manifest.supports_subagent_block);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderManifest {
@@ -310,6 +312,10 @@ pub struct ProviderManifest {
     /// The plugin implements `agent.set_title`. Defaults to `false`.
     #[serde(default)]
     pub supports_set_title: bool,
+    /// The agent itself enforces `allow_subagents: false` of [`StartSessionParams`]. Defaults to
+    /// `false`: the user is then told that the rule is only in the prompt.
+    #[serde(default)]
+    pub supports_subagent_block: bool,
 }
 
 fn default_true() -> bool {

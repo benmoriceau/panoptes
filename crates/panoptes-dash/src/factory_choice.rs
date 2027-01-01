@@ -1,6 +1,7 @@
 //! Which agent, model and effort level each session of a factory runs on.
 
 use crate::factories::{FactoryBlueprint, FactoryError, FactoryInstance, UnitSpec};
+use crate::factory_prompts::FACTORY_MANAGER_TITLE;
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::ProviderManifest;
 
@@ -31,6 +32,21 @@ pub fn agent_name<'a>(agent_id: &'a str, providers: &'a [ProviderManifest]) -> &
         .iter()
         .find(|provider| provider.agent_id == agent_id)
         .map_or(agent_id, |provider| provider.display_name.as_str())
+}
+
+/// What to tell the user about a session on `agent_id` whose sub-agents are off; `None` if the
+/// agent enforces that itself.
+pub fn subagent_note(agent_id: &str, providers: &[ProviderManifest]) -> Option<String> {
+    match providers.iter().find(|p| p.agent_id == agent_id) {
+        Some(provider) if provider.supports_subagent_block => None,
+        Some(provider) => Some(format!(
+            "{} can't block sub-agents: \"off\" is only a rule in the prompt",
+            provider.display_name
+        )),
+        None => Some(format!(
+            "whether {agent_id} can block sub-agents is checked at start"
+        )),
+    }
 }
 
 /// Validates a model and effort. An effort needs a model, since levels differ between models.
@@ -81,6 +97,31 @@ impl FactoryBlueprint {
     /// What `unit` runs on: its own choice, or all of the factory's.
     pub fn choice_for(&self, unit: &UnitSpec) -> AgentChoice {
         unit.own_choice().unwrap_or_else(|| self.manager_choice())
+    }
+
+    /// One [`subagent_note`] per agent concerned, naming the sessions: the Manager, which never
+    /// has sub-agents, and every unit without them.
+    pub fn subagent_warnings(&self, providers: &[ProviderManifest]) -> Vec<String> {
+        let manager = (FACTORY_MANAGER_TITLE, self.manager_choice());
+        let units = self
+            .units
+            .iter()
+            .filter(|unit| !unit.work_in_sub_unit)
+            .map(|unit| (unit.title.as_str(), self.choice_for(unit)));
+        let mut warnings: Vec<(String, Vec<&str>)> = Vec::new();
+        for (title, choice) in std::iter::once(manager).chain(units) {
+            let Some(note) = subagent_note(&choice.agent_id, providers) else {
+                continue;
+            };
+            match warnings.iter_mut().find(|(known, _)| *known == note) {
+                Some((_, titles)) => titles.push(title),
+                None => warnings.push((note, vec![title])),
+            }
+        }
+        warnings
+            .into_iter()
+            .map(|(note, titles)| format!("{note} ({})", titles.join(", ")))
+            .collect()
     }
 
     /// The first agent this factory needs that is not among `providers` or cannot start
@@ -227,6 +268,50 @@ mod tests {
         assert_eq!(missing(&[alpha.clone(), beta]), None);
         assert_eq!(missing(&[alpha, silent_beta]).as_deref(), Some("beta"));
         assert_eq!(missing(&[]).as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn warnings_name_the_sessions_whose_agent_cannot_block_subagents() {
+        let mut blocking = crate::tui::test_support::sample_dashboard()
+            .providers
+            .remove(0);
+        blocking.agent_id = "alpha".into();
+        blocking.supports_subagent_block = true;
+        let prompt_only = ProviderManifest {
+            agent_id: "beta".into(),
+            display_name: "Beta".into(),
+            supports_subagent_block: false,
+            ..blocking.clone()
+        };
+        let providers = [blocking, prompt_only];
+        let mut bp = blueprint();
+        for (title, agent, sub_agents) in [
+            ("A", None, false),
+            ("B", Some("beta"), false),
+            ("C", Some("beta"), true),
+            ("D", Some("gone"), false),
+        ] {
+            bp.units.push(UnitSpec {
+                title: title.into(),
+                work_in_sub_unit: sub_agents,
+                ..unit(agent, None, None)
+            });
+        }
+        assert_eq!(
+            bp.subagent_warnings(&providers),
+            [
+                "Beta can't block sub-agents: \"off\" is only a rule in the prompt (B)",
+                "whether gone can block sub-agents is checked at start (D)",
+            ]
+        );
+        bp.agent_id = "beta".into();
+        bp.units.truncate(1);
+        assert_eq!(
+            bp.subagent_warnings(&providers),
+            [
+                "Beta can't block sub-agents: \"off\" is only a rule in the prompt (Factory Manager, A)"
+            ]
+        );
     }
 
     #[test]

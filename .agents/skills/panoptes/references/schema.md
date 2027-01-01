@@ -108,7 +108,7 @@ Note: `errors` is omitted when empty. An entry that starts with a provider's `ag
 
 ## `ProviderManifest` (`list --json` → `.providers[]`)
 
-Fields: `agent_id`, `display_name`, `protocol_version`, `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session` (`false` when absent: only providers with it set can resume their closed sessions).
+Fields: `agent_id`, `display_name`, `protocol_version`, `supports_poll`, `supports_push`, `supports_send_message`, `supports_start_session`, `supports_resume_session` (`false` when absent: only providers with it set can resume their closed sessions), `supports_subagent_block` (`false` when absent: the agent cannot enforce that sub-agents are off).
 
 ## `SendMessageParams` & `SendMessageResult` (`send --json`)
 
