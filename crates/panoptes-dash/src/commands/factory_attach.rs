@@ -1,5 +1,6 @@
 //! Finds the sessions that `panoptes factory start` launched and saves which Unit each one is.
 
+use crate::changes::SharedStore;
 use crate::factories::FactoryStore;
 use crate::pending::PendingAttachments;
 use crate::session_titles::SessionTitleStore;
@@ -57,13 +58,18 @@ pub async fn attach_launched(
     while !pending.is_empty() && Instant::now() < deadline {
         let sessions = engine.tick_once().await.sessions;
         if let Some(mut saved) = load() {
-            let found =
-                pending.apply_discovered(&sessions, &mut saved.groups, &mut taken, now_ms());
+            let found = pending.apply_discovered(
+                &sessions,
+                &mut saved.groups,
+                &saved.factories,
+                &mut taken,
+                now_ms(),
+            );
             let recorded = found.record(&mut saved.factories, &mut saved.titles);
             if found.assigned_any {
                 saved.groups.save()?;
             }
-            if recorded.units {
+            if recorded.factories {
                 saved.factories.save()?;
             }
             if recorded.titles {
@@ -102,6 +108,7 @@ mod tests {
             known: HashSet::new(),
             created_ms: now_ms(),
             is_control_plane: false,
+            launch_name: Some("Acme: API".into()),
             expected_title: Some("API".into()),
             factory_unit: None,
         });

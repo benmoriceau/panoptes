@@ -1,6 +1,7 @@
 //! CLI entrypoint for `panoptes`: parse the command line, install logging and dispatch.
 
 mod bootstrap;
+mod changes;
 mod cli;
 mod commands;
 mod control_plane;
@@ -60,7 +61,10 @@ async fn run() -> anyhow::Result<ExitCode> {
     if let Some(Command::Factory(args)) = &command
         && !matches!(
             args.action,
-            cli::FactoryAction::Start(_) | cli::FactoryAction::Ask(_)
+            cli::FactoryAction::Start(_)
+                | cli::FactoryAction::StartMissing(_)
+                | cli::FactoryAction::Ask(_)
+                | cli::FactoryAction::Whoami(_)
         )
     {
         commands::print_warnings(&log_warnings);

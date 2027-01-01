@@ -2,7 +2,6 @@
 
 use super::App;
 use crate::control_plane::{control_plane_prompt, worker_registration_prompt};
-use crate::factories::{DefaultFactoryBackend, FactoryBackend, FactoryBlueprint};
 use crate::pending::PendingAttachment;
 use crate::tui::action::{Action, Effect};
 use crate::tui::layout::navigation::{SpatialDir, move_spatial};
@@ -10,8 +9,8 @@ use crate::tui::layout::scene::{build_scene, grid_columns};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
     ActiveTab, AssignTabGroupState, AssignTarget, BulkScope, ComposerState, ConfirmDeleteState,
-    ConfirmDeleteTabGroupState, DetailState, FactoryModalState, FactoryModalView, Modal,
-    ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, NewSessionState, NewTabGroupState,
+    ConfirmDeleteTabGroupState, DetailState, FactoryModalState, Modal, ModelApplyMode,
+    NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, NewSessionState, NewTabGroupState,
     RestartSessionState, SelectModelState, StatusFilter, endpoint_of, find_session, neighbour_tab,
     numbered_tab, resumes_on_switch,
 };
@@ -111,9 +110,19 @@ impl App {
             Action::SaveFactoryBlueprint { start_after } => {
                 return self.save_factory_blueprint(start_after);
             }
+            Action::AddFactoryUnit { factory, unit } => {
+                return self.add_factory_unit(&factory, &unit);
+            }
             Action::OpenFactoryModelPicker => return self.open_factory_model_picker(),
             Action::LoadFactoryModels => return self.load_factory_models(),
-            Action::StartFactory(name) => return self.start_factory(&name),
+            Action::StartBlueprint(name) => return self.start_blueprint(&name),
+            Action::CreateFactory {
+                blueprint,
+                name,
+                folder,
+            } => return self.create_factory(&blueprint, &name, &folder),
+            Action::StartMissing(name) => return self.start_missing(&name),
+            Action::ExplainFactoryRow { delete } => self.explain_factory_row(delete),
             Action::DeleteFactoryBlueprint(name) => return self.delete_factory_blueprint(&name),
             Action::BlurFactoryInput => self.factory_input.focused = false,
             Action::SubmitFactoryMessage => return self.submit_factory_message(),
@@ -197,17 +206,14 @@ impl App {
         ));
     }
 
-    /// Opens the "start new session" dialog, or on a Factory tab opens the unit editor to add
-    /// a new Unit to that factory's blueprint.
+    /// Opens the "start new session" dialog, or on a Factory tab the unit editor, to add a unit
+    /// to that factory only.
     fn open_new_session(&mut self) {
-        if let Some(factory_name) = self.active_factory_name()
-            && let Some(bp) = self.factories.blueprint(factory_name).cloned().or_else(|| {
-                self.factories
-                    .instance(factory_name)
-                    .map(FactoryBlueprint::from_instance)
-            })
+        if let Some(definition) = self
+            .active_factory_name()
+            .and_then(|factory| self.factories.definition(factory))
         {
-            self.modal = Modal::Factory(FactoryModalState::add_unit_to(&bp));
+            self.modal = Modal::Factory(FactoryModalState::add_unit_to(&definition));
             return;
         }
         let providers = self.launchable_providers();
@@ -225,7 +231,7 @@ impl App {
         };
         let control_plane = target_group
             .as_deref()
-            .and_then(|group| self.tab_groups.control_plane_for(group).cloned());
+            .and_then(|group| self.manager_of(group).cloned());
         self.modal = Modal::NewSession(NewSessionState::new(
             providers,
             default_cwd.as_deref(),
@@ -254,7 +260,7 @@ impl App {
         let live_control_plane = dialog
             .target_group
             .as_deref()
-            .and_then(|group| self.tab_groups.control_plane_for(group).cloned());
+            .and_then(|group| self.factories.manager_of(&self.tab_groups, group).cloned());
         let raw_user_prompt = dialog.prompt.text();
         let combined_prompt = match (&dialog.target_group, &live_control_plane) {
             (Some(group), Some(cp)) => {
@@ -302,6 +308,7 @@ impl App {
             known,
             created_ms: self.now_ms,
             is_control_plane: false,
+            launch_name: None,
             expected_title: None,
             factory_unit: None,
         });
@@ -331,9 +338,7 @@ impl App {
             .tab_groups
             .group_for(&detail.target.agent_id, &detail.target.session_id)
             && self.factories.is_factory(group)
-            && !self
-                .tab_groups
-                .is_control_plane(&detail.target.agent_id, &detail.target.session_id)
+            && !self.factories.is_manager(&self.tab_groups, &detail.target)
         {
             self.warn(
                 "In a factory, send instructions to the Factory Manager instead",
@@ -513,7 +518,13 @@ impl App {
 
         let mut assigned_label = None;
         let mut assign_error = None;
+        let mut kept_manager = false;
         if let Some(target) = assign {
+            let session = SessionEndpoint {
+                agent_id: target.agent_id.clone(),
+                session_id: target.session_id.clone(),
+            };
+            kept_manager = self.factories.keep_manager(&self.tab_groups, &session);
             match self.tab_groups.assign_session(
                 &target.agent_id,
                 &target.session_id,
@@ -525,6 +536,9 @@ impl App {
         }
 
         let mut effects = vec![self.save_tab_groups()];
+        if kept_manager {
+            effects.push(self.save_factories());
+        }
 
         if let Some((provider, cwd)) = control_plane_launch {
             let display_name = provider.display_name;
@@ -547,6 +561,7 @@ impl App {
                 known,
                 created_ms: self.now_ms,
                 is_control_plane: true,
+                launch_name: None,
                 expected_title: None,
                 factory_unit: None,
             });
@@ -602,6 +617,11 @@ impl App {
         let target = picker.target.clone();
         self.modal = Modal::None;
         let label = &target.peer_label;
+        let session = SessionEndpoint {
+            agent_id: target.agent_id.clone(),
+            session_id: target.session_id.clone(),
+        };
+        let kept_manager = self.factories.keep_manager(&self.tab_groups, &session);
         let result = self
             .tab_groups
             .assign_session(&target.agent_id, &target.session_id, group);
@@ -620,7 +640,11 @@ impl App {
             }
         }
         self.sync_selection();
-        vec![self.save_tab_groups()]
+        let mut effects = vec![self.save_tab_groups()];
+        if kept_manager {
+            effects.push(self.save_factories());
+        }
+        effects
     }
 
     /// Deletes a tab group from the picker, which stays open.
@@ -743,14 +767,21 @@ impl App {
             .any(|p| p.agent_id == agent_id && p.supports_restart_session)
     }
 
+    /// The Control Plane of the tab `group`; see [`FactoryStore::manager_of`].
+    ///
+    /// [`FactoryStore::manager_of`]: crate::factories::FactoryStore::manager_of
+    pub(super) fn manager_of(&self, group: &str) -> Option<&SessionEndpoint> {
+        self.factories.manager_of(&self.tab_groups, group)
+    }
+
     /// Returns the active, open Control Plane endpoint for `group` (if any), excluding
     /// `exclude` so a Control Plane session never co-locates with itself.
-    fn open_control_plane_for_group(
+    pub(super) fn open_control_plane_for_group(
         &self,
         group: &str,
         exclude: Option<&SessionEndpoint>,
     ) -> Option<SessionEndpoint> {
-        let cp = self.tab_groups.control_plane_for(group)?;
+        let cp = self.manager_of(group)?;
         if exclude == Some(cp) {
             return None;
         }
@@ -1024,330 +1055,6 @@ impl App {
                     }
                 }
             })
-            .collect()
-    }
-
-    /// Opens the Factory blueprints modal, highlighting the active factory when on one.
-    fn open_factories(&mut self) {
-        let selected_idx = self
-            .active_factory_name()
-            .and_then(|name| {
-                self.factories
-                    .blueprints()
-                    .iter()
-                    .position(|bp| bp.name.eq_ignore_ascii_case(name))
-            })
-            .unwrap_or(0);
-        self.modal = Modal::Factory(FactoryModalState::list(selected_idx));
-    }
-
-    /// Saves the blueprint currently open in [`Modal::Factory`] and optionally starts it.
-    fn save_factory_blueprint(&mut self, start_after: bool) -> Vec<Effect> {
-        let (candidate, original_name, edits) = match &self.modal {
-            Modal::Factory(factory_modal) => match &factory_modal.view {
-                FactoryModalView::BlueprintEditor(bp)
-                | FactoryModalView::UnitEditor { blueprint: bp, .. } => (
-                    bp.to_blueprint(),
-                    bp.original_name.clone(),
-                    bp.edits.clone(),
-                ),
-                FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => {
-                    return Vec::new();
-                }
-            },
-            _ => return Vec::new(),
-        };
-
-        let saved = match self
-            .factories
-            .save_blueprint(&candidate, original_name.as_deref())
-        {
-            Ok(saved) => saved,
-            Err(err) => {
-                if let Modal::Factory(factory_modal) = &mut self.modal {
-                    match &mut factory_modal.view {
-                        FactoryModalView::BlueprintEditor(bp) => bp.error = Some(err.to_string()),
-                        FactoryModalView::UnitEditor { unit, .. } => {
-                            unit.error = Some(err.to_string());
-                        }
-                        FactoryModalView::List { .. } | FactoryModalView::ModelPicker(_) => {}
-                    }
-                }
-                return Vec::new();
-            }
-        };
-
-        // Keep any existing instance's unit list synced when saving updates to an active factory.
-        let mut effects = Vec::new();
-        if let Some(mut instance) = self.factories.instance(&saved.name).cloned() {
-            instance.adopt(&saved, &edits);
-            self.factories.upsert_instance(instance);
-        }
-        effects.push(self.save_factories());
-
-        // The editor stays open if the start is refused, and may save again.
-        if let Modal::Factory(factory_modal) = &mut self.modal
-            && let FactoryModalView::BlueprintEditor(bp)
-            | FactoryModalView::UnitEditor { blueprint: bp, .. } = &mut factory_modal.view
-        {
-            bp.original_name = Some(saved.name.clone());
-            bp.edits.clear();
-        }
-
-        if start_after {
-            let mut start_effects = self.start_factory(&saved.name);
-            effects.append(&mut start_effects);
-        } else {
-            let idx = self
-                .factories
-                .blueprints()
-                .iter()
-                .position(|bp| bp.name.eq_ignore_ascii_case(&saved.name))
-                .unwrap_or(0);
-            self.modal = Modal::Factory(FactoryModalState::list(idx));
-            self.inform(
-                format!("Saved factory blueprint '{}'", saved.name),
-                NOTICE_MS,
-            );
-        }
-        effects
-    }
-
-    /// Deletes a saved factory blueprint (leaving any active instance untouched).
-    fn delete_factory_blueprint(&mut self, name: &str) -> Vec<Effect> {
-        match self.factories.delete_blueprint(name) {
-            Ok(deleted) => {
-                if let Modal::Factory(factory_modal) = &mut self.modal
-                    && let FactoryModalView::List { selected_idx } = &mut factory_modal.view
-                {
-                    let len = self.factories.blueprints().len();
-                    *selected_idx = if len == 0 {
-                        0
-                    } else {
-                        (*selected_idx).min(len - 1)
-                    };
-                }
-                self.inform(
-                    format!("Deleted factory blueprint '{}'", deleted.name),
-                    NOTICE_MS,
-                );
-                vec![self.save_factories()]
-            }
-            Err(err) => {
-                self.warn(format!("Delete factory failed: {err}"), NOTICE_MS);
-                Vec::new()
-            }
-        }
-    }
-
-    /// Starts the factory described by `blueprint_name`: creates its tab group if needed,
-    /// launches a restricted Factory Manager if none is open, and launches every defined Unit
-    /// that does not already have an open session.
-    fn start_factory(&mut self, blueprint_name: &str) -> Vec<Effect> {
-        let Some(blueprint) = self.factories.blueprint(blueprint_name).cloned() else {
-            self.warn(
-                format!("Factory blueprint '{blueprint_name}' does not exist"),
-                NOTICE_MS,
-            );
-            return Vec::new();
-        };
-        if blueprint.units.is_empty() {
-            let msg = format!(
-                "Factory '{}' has no units; add at least one unit before starting",
-                blueprint.name
-            );
-            if let Modal::Factory(factory_modal) = &mut self.modal
-                && let FactoryModalView::BlueprintEditor(bp) = &mut factory_modal.view
-            {
-                bp.error = Some(msg.clone());
-            }
-            self.warn(msg, NOTICE_LONG_MS);
-            return Vec::new();
-        }
-
-        // Refuse colliding with an existing non-factory tab group.
-        if let Some(existing_group) = self.tab_groups.canonical_group_name(&blueprint.name)
-            && !self.factories.is_factory(existing_group)
-        {
-            self.warn(
-                format!("Tab group '{existing_group}' already exists and is not a factory"),
-                NOTICE_LONG_MS,
-            );
-            return Vec::new();
-        }
-
-        // Ensure the required provider(s) are registered and capable of starting sessions.
-        if let Some(agent_id) = blueprint.missing_agent(&self.state.providers) {
-            self.warn(
-                format!("Provider '{agent_id}' is not available, or cannot start sessions and receive messages"),
-                NOTICE_LONG_MS,
-            );
-            return Vec::new();
-        }
-
-        let group_name = match self.tab_groups.canonical_group_name(&blueprint.name) {
-            Some(existing) => existing.to_string(),
-            None => match self.tab_groups.create_group(&blueprint.name) {
-                Ok(created) => created,
-                Err(err) => {
-                    self.warn(format!("Cannot create factory tab: {err}"), NOTICE_LONG_MS);
-                    return Vec::new();
-                }
-            },
-        };
-
-        self.factories.start_instance(&blueprint, &group_name);
-
-        let mut effects = vec![self.save_tab_groups(), self.save_factories()];
-        let backend = DefaultFactoryBackend;
-        let open_manager = self.open_control_plane_for_group(&group_name, None);
-        let mut launched_count = 0usize;
-
-        if open_manager.is_none() {
-            let mgr_spec = backend.manager_launch(&blueprint);
-            let display_name = self.provider_display_name(&mgr_spec.agent_id);
-            let ticket = self.take_launch_ticket();
-            let known = self.known_session_ids(&mgr_spec.agent_id);
-            self.pending_attachments.push(PendingAttachment {
-                ticket,
-                agent_id: mgr_spec.agent_id.clone(),
-                group: Some(group_name.clone()),
-                cwd: mgr_spec
-                    .params
-                    .cwd
-                    .clone()
-                    .or_else(|| self.info.default_cwd.clone()),
-                resolved_cwd: None,
-                factory_model: mgr_spec.model_choice(),
-                known,
-                created_ms: self.now_ms,
-                is_control_plane: true,
-                expected_title: Some(mgr_spec.expected_title),
-                factory_unit: None,
-            });
-            effects.push(Effect::StartSession {
-                ticket,
-                agent_id: mgr_spec.agent_id,
-                display_name,
-                params: mgr_spec.params,
-                co_locate_with: None,
-            });
-            launched_count += 1;
-        }
-
-        for unit in &blueprint.units {
-            if self
-                .factories
-                .open_unit_session(&group_name, &unit.title, &self.state.sessions)
-                .is_some()
-            {
-                continue;
-            }
-            let unit_spec = backend.unit_launch(&blueprint, unit, open_manager.as_ref());
-            let display_name = self.provider_display_name(&unit_spec.agent_id);
-            let ticket = self.take_launch_ticket();
-            let known = self.known_session_ids(&unit_spec.agent_id);
-            self.pending_attachments.push(PendingAttachment {
-                ticket,
-                agent_id: unit_spec.agent_id.clone(),
-                group: Some(group_name.clone()),
-                cwd: unit_spec
-                    .params
-                    .cwd
-                    .clone()
-                    .or_else(|| self.info.default_cwd.clone()),
-                resolved_cwd: None,
-                factory_model: unit_spec.model_choice(),
-                known,
-                created_ms: self.now_ms,
-                is_control_plane: false,
-                expected_title: Some(unit_spec.expected_title),
-                factory_unit: Some(unit.title.clone()),
-            });
-            effects.push(Effect::StartSession {
-                ticket,
-                agent_id: unit_spec.agent_id,
-                display_name,
-                params: unit_spec.params,
-                co_locate_with: open_manager.clone(),
-            });
-            launched_count += 1;
-        }
-
-        self.modal = Modal::None;
-        self.set_active_tab(ActiveTab::TabGroup(group_name.clone()));
-        if launched_count == 0 {
-            self.inform(
-                format!("Factory '{group_name}' is already running"),
-                NOTICE_MS,
-            );
-        } else {
-            let starting =
-                format!("Starting factory '{group_name}' ({launched_count} session(s))…");
-            let warnings = blueprint.subagent_warnings(&self.state.providers);
-            if warnings.is_empty() {
-                self.inform(starting, NOTICE_LONG_MS);
-            } else {
-                self.warn(
-                    format!("{starting} {}", warnings.join("; ")),
-                    NOTICE_LONG_MS,
-                );
-            }
-        }
-        effects
-    }
-
-    /// Sends the message typed in the Factory Manager input bar directly to the active factory's
-    /// manager session.
-    fn submit_factory_message(&mut self) -> Vec<Effect> {
-        let Some(factory_name) = self.active_factory_name().map(str::to_string) else {
-            return Vec::new();
-        };
-        let Some(manager_ep) = self.tab_groups.control_plane_for(&factory_name).cloned() else {
-            self.factory_input.error =
-                Some("Factory Manager is not running yet — start the factory first".into());
-            return Vec::new();
-        };
-        let raw = self.factory_input.editor.text().to_string();
-        let checked = sanitize_message(&raw).and_then(|message| {
-            let session = find_session(&self.state, &manager_ep).ok_or(SendError::NotFound)?;
-            ensure_sendable(session)?;
-            Ok((message, short_peer_label(session)))
-        });
-        let (message, label) = match checked {
-            Ok(ok) => ok,
-            Err(err) => {
-                self.factory_input.error = Some(err.to_string());
-                return Vec::new();
-            }
-        };
-        self.factory_input.unsent = Some(raw);
-        self.factory_input.editor = crate::tui::state::TextArea::multi_line(
-            panoptes_dash_core::terminal::MAX_MESSAGE_CHARS,
-        );
-        self.factory_input.error = None;
-        self.inform("Sending instruction to Factory Manager…", NOTICE_MS);
-        vec![Effect::SendMessage {
-            target: manager_ep,
-            label,
-            message: message.into_string(),
-        }]
-    }
-
-    fn provider_display_name(&self, agent_id: &str) -> String {
-        self.state
-            .providers
-            .iter()
-            .find(|p| p.agent_id == agent_id)
-            .map_or_else(|| agent_id.to_string(), |p| p.display_name.clone())
-    }
-
-    fn known_session_ids(&self, agent_id: &str) -> std::collections::HashSet<String> {
-        self.state
-            .sessions
-            .iter()
-            .filter(|s| s.agent_id == agent_id)
-            .map(|s| s.session_id.clone())
             .collect()
     }
 }

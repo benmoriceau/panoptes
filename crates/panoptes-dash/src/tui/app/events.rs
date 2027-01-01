@@ -2,6 +2,8 @@
 //! the results of effects.
 
 use super::App;
+use crate::factories::FactoryStore;
+use crate::tab_groups::TabGroupStore;
 use crate::tui::action::Effect;
 use crate::tui::state::{
     ComposerState, FactoryModalView, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS,
@@ -22,30 +24,26 @@ impl App {
     /// launches, keeps the selection on its session, and reloads the open conversation (one
     /// reload at a time).
     pub(super) fn on_state(&mut self, mut state: DashboardState) -> Vec<Effect> {
-        self.session_titles.apply_to_sessions(&mut state.sessions);
-        self.factories
-            .apply_to_sessions(&mut state.sessions, &self.tab_groups);
-        self.state = state;
-        self.ensure_valid_active_tab();
+        // Before panoptes' own titles are applied, as they hide the names of the launches.
         let discovered = self.pending_attachments.apply_discovered(
-            &self.state.sessions,
+            &state.sessions,
             &mut self.tab_groups,
+            &self.factories,
             &mut self.app_created_sessions,
             self.now_ms,
         );
         let mut effects = Vec::new();
         let recorded = discovered.record(&mut self.factories, &mut self.session_titles);
-        if recorded.units || recorded.titles {
-            self.session_titles
-                .apply_to_sessions(&mut self.state.sessions);
-            self.factories
-                .apply_to_sessions(&mut self.state.sessions, &self.tab_groups);
-        }
+        self.session_titles.apply_to_sessions(&mut state.sessions);
+        self.factories
+            .apply_to_sessions(&mut state.sessions, &self.tab_groups);
+        self.state = state;
+        self.ensure_valid_active_tab();
         self.sync_selection();
         if discovered.assigned_any {
             effects.push(self.save_tab_groups());
         }
-        if recorded.units {
+        if recorded.factories {
             effects.push(self.save_factories());
         }
         if recorded.titles {
@@ -56,6 +54,12 @@ impl App {
         }
         if let Some(path) = self.session_titles.persist_path() {
             effects.push(Effect::ReloadSessionTitles(path.to_path_buf()));
+        }
+        if let Some(path) = self.tab_groups.persist_path() {
+            effects.push(Effect::ReloadTabGroups(path.to_path_buf()));
+        }
+        if let Some(path) = self.factories.persist_path() {
+            effects.push(Effect::ReloadFactories(path.to_path_buf()));
         }
         let Some(detail) = self.modal.detail_mut() else {
             return effects;
@@ -249,7 +253,7 @@ impl App {
                 self.inform(format!("Sent message to {label}{via}"), NOTICE_LONG_MS);
                 if self
                     .active_factory_name()
-                    .and_then(|name| self.tab_groups.control_plane_for(name))
+                    .and_then(|name| self.manager_of(name))
                     .is_some_and(|cp| cp == target)
                 {
                     self.factory_input.unsent = None;
@@ -272,7 +276,7 @@ impl App {
                     detail.composer = Some(ComposerState::with_draft(&draft, Some(err.clone())));
                 } else if self
                     .active_factory_name()
-                    .and_then(|name| self.tab_groups.control_plane_for(name))
+                    .and_then(|name| self.manager_of(name))
                     .is_some_and(|cp| cp == target)
                     && let Some(draft) = self.factory_input.unsent.take()
                 {
@@ -284,16 +288,39 @@ impl App {
         }
     }
 
-    pub(super) fn on_tab_groups_saved(&mut self, result: Result<(), String>) {
-        if let Err(err) = result {
-            self.warn(format!("Could not save tab groups: {err}"), NOTICE_LONG_MS);
+    pub(super) fn on_tab_groups_saved(&mut self, result: Result<TabGroupStore, String>) {
+        match result {
+            Ok(saved) => self.take_over_saved(Some(&saved), None),
+            Err(err) => self.warn(format!("Could not save tab groups: {err}"), NOTICE_LONG_MS),
         }
     }
 
-    pub(super) fn on_factories_saved(&mut self, result: Result<(), String>) {
-        if let Err(err) = result {
-            self.warn(format!("Could not save factories: {err}"), NOTICE_LONG_MS);
+    pub(super) fn on_factories_saved(&mut self, result: Result<FactoryStore, String>) {
+        match result {
+            Ok(saved) => self.take_over_saved(None, Some(&saved)),
+            Err(err) => self.warn(format!("Could not save factories: {err}"), NOTICE_LONG_MS),
         }
+    }
+
+    /// Takes over what other processes have saved. The same row stays highlighted in the factory
+    /// list.
+    pub(super) fn take_over_saved(
+        &mut self,
+        tab_groups: Option<&TabGroupStore>,
+        factories: Option<&FactoryStore>,
+    ) {
+        let highlighted = self.highlighted_factory_row();
+        if let Some(saved) = tab_groups {
+            self.tab_groups.take_over(saved);
+        }
+        if let Some(saved) = factories {
+            self.factories.take_over(saved);
+        }
+        self.factories
+            .apply_to_sessions(&mut self.state.sessions, &self.tab_groups);
+        self.ensure_valid_active_tab();
+        self.sync_selection();
+        self.highlight_factory_row(highlighted);
     }
 
     pub(super) fn on_session_started(
@@ -324,7 +351,7 @@ impl App {
                     self.app_created_sessions.insert(endpoint.clone());
                     let pending = self.pending_attachments.take_by_ticket(ticket);
                     let mut effects = Vec::new();
-                    let mut bound_unit = false;
+                    let mut factory_changed = false;
                     let mut titled = false;
                     let assigned = if let Some(p) = pending {
                         if let Some(expected) = p.expected_title.as_deref()
@@ -336,13 +363,16 @@ impl App {
                         }
                         if let Some(group) = p.group.as_deref() {
                             if let Some(unit_title) = p.factory_unit.as_deref() {
-                                bound_unit = self.factories.bind_unit_session(
+                                factory_changed = self.factories.bind_unit_session(
                                     group,
                                     unit_title,
                                     endpoint.clone(),
                                 );
                             }
-                            bound_unit |=
+                            if p.is_control_plane {
+                                factory_changed |= self.factories.bind_manager(group, &endpoint);
+                            }
+                            factory_changed |=
                                 self.factories
                                     .record_model(group, &endpoint, &p.factory_model);
                             self.tab_groups.contains_group(group)
@@ -362,7 +392,7 @@ impl App {
                     } else {
                         false
                     };
-                    if bound_unit || titled {
+                    if factory_changed || titled {
                         self.session_titles
                             .apply_to_sessions(&mut self.state.sessions);
                         self.factories
@@ -372,7 +402,7 @@ impl App {
                     if assigned {
                         effects.push(self.save_tab_groups());
                     }
-                    if bound_unit {
+                    if factory_changed {
                         effects.push(self.save_factories());
                     }
                     if titled {

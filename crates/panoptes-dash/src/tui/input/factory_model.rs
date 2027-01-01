@@ -5,19 +5,19 @@ use crate::tui::keymap::{EditCommand, ModelActionCommand, SELECT_MODEL, resolve,
 use crate::tui::state::{FactoryModalView, FactoryModelField, FactoryModelState};
 use crossterm::event::KeyEvent;
 
-/// What a key press did.
+/// What a key press did in a dialog opened from a view of the factory dialog.
 #[derive(Debug)]
-pub enum FactoryModelOutcome {
+pub enum FactoryDialogOutcome {
     /// The dialog stays open; the action, if any, is for the app.
     Stay(Option<Action>),
-    /// The dialog gives way to this editor.
+    /// The dialog gives way to this view.
     Leave(FactoryModalView),
 }
 
 impl FactoryModelState {
     /// Handles a key press.
-    pub fn handle_key(&mut self, key: KeyEvent) -> FactoryModelOutcome {
-        use FactoryModelOutcome::{Leave, Stay};
+    pub fn handle_key(&mut self, key: KeyEvent) -> FactoryDialogOutcome {
+        use FactoryDialogOutcome::{Leave, Stay};
         match resolve(SELECT_MODEL, &key) {
             Some(ModelActionCommand::Cancel) => return Leave((*self.back).clone()),
             Some(ModelActionCommand::Submit) => match self.confirmed() {

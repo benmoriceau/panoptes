@@ -1,9 +1,9 @@
 //! State for the Factory Manager input bar and the Factory blueprint/unit modal.
 
-use super::{FactoryModelState, TextArea};
+use super::{FactoryModelState, NewFactoryState, TextArea};
 use crate::factories::{
     DEFAULT_FACTORY_AGENT_ID, FactoryBlueprint, MAX_DOC_PATH_CHARS, MAX_UNIT_ROLE_CHARS,
-    MAX_UNIT_TITLE_CHARS, UnitEdit, UnitSpec,
+    MAX_UNIT_TITLE_CHARS, UnitSpec,
 };
 use crate::factory_choice::AgentChoice;
 use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
@@ -92,17 +92,19 @@ pub struct FactoryModalState {
 }
 
 impl FactoryModalState {
-    /// Opens the blueprint list view, highlighting `selected_idx`.
+    /// Opens the list view, highlighting `selected_idx`.
     pub fn list(selected_idx: usize) -> Self {
         Self {
             view: FactoryModalView::List { selected_idx },
         }
     }
 
-    /// Opens the unit editor directly for an existing blueprint (used when pressing `+` on a
-    /// Factory tab).
-    pub fn add_unit_to(blueprint: &FactoryBlueprint) -> Self {
-        let bp_state = BlueprintEditorState::from_blueprint(blueprint, true);
+    /// Opens the unit editor to add a unit to the running factory with this `definition`.
+    pub fn add_unit_to(definition: &FactoryBlueprint) -> Self {
+        let bp_state = BlueprintEditorState {
+            factory: Some(definition.name.clone()),
+            ..BlueprintEditorState::from_blueprint(definition)
+        };
         let unit_state = UnitEditorState::new();
         Self {
             view: FactoryModalView::UnitEditor {
@@ -116,9 +118,9 @@ impl FactoryModalState {
 /// Views inside [`FactoryModalState`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FactoryModalView {
-    /// Saved factory blueprints (start, edit, create, delete).
+    /// Saved factory blueprints and their factories (start, edit, create, delete).
     List {
-        /// Highlighted index in `FactoryStore::blueprints()`.
+        /// Highlighted index in [`factory_rows`](super::factory_rows).
         selected_idx: usize,
     },
     /// Create or edit a factory blueprint.
@@ -132,6 +134,8 @@ pub enum FactoryModalView {
     },
     /// Choose what the factory or unit being edited runs on.
     ModelPicker(Box<FactoryModelState>),
+    /// Name another factory from a blueprint and choose its folder.
+    NewFactory(Box<NewFactoryState>),
 }
 
 /// Focused section inside [`BlueprintEditorState`].
@@ -175,8 +179,6 @@ pub struct BlueprintEditorState {
     pub model: ModelChoice,
     /// Units defined in this blueprint.
     pub units: Vec<UnitSpec>,
-    /// Renamed and removed units, for a running factory to follow.
-    pub edits: Vec<UnitEdit>,
     /// Highlighted row in the units list (`0..units.len()` = existing units, `units.len()` = add).
     pub selected_unit: usize,
     /// Highlighted button in the Actions row.
@@ -185,8 +187,8 @@ pub struct BlueprintEditorState {
     pub focus: BlueprintField,
     /// Validation error from the last action.
     pub error: Option<String>,
-    /// `true` when the unit editor was opened directly from a Factory tab's `+` action.
-    pub opened_directly: bool,
+    /// The running factory to add a unit to, when this is its definition and no blueprint.
+    pub factory: Option<String>,
 }
 
 impl BlueprintEditorState {
@@ -203,17 +205,16 @@ impl BlueprintEditorState {
             agent_id: DEFAULT_FACTORY_AGENT_ID.to_string(),
             model: ModelChoice::default(),
             units: Vec::new(),
-            edits: Vec::new(),
             selected_unit: 0,
             action_btn: BlueprintActionButton::SaveAndStart,
             focus: BlueprintField::Name,
             error: None,
-            opened_directly: false,
+            factory: None,
         }
     }
 
     /// Loads an existing blueprint into the editor.
-    pub fn from_blueprint(bp: &FactoryBlueprint, opened_directly: bool) -> Self {
+    pub fn from_blueprint(bp: &FactoryBlueprint) -> Self {
         let mut name = TextArea::single_line(MAX_TAB_GROUP_NAME_CHARS);
         name.insert_str(&bp.name);
         let mut cwd = TextArea::single_line(MAX_DOC_PATH_CHARS);
@@ -227,12 +228,11 @@ impl BlueprintEditorState {
             agent_id: bp.agent_id.clone(),
             model: bp.manager_choice().model,
             units: bp.units.clone(),
-            edits: Vec::new(),
             selected_unit: 0,
             action_btn: BlueprintActionButton::SaveAndStart,
             focus: BlueprintField::Name,
             error: None,
-            opened_directly,
+            factory: None,
         }
     }
 
@@ -246,6 +246,15 @@ impl BlueprintEditorState {
             model: self.model.model.clone(),
             effort: self.model.effort.clone(),
             units: self.units.clone(),
+        }
+    }
+
+    /// What the units shown belong to, in the user's words.
+    pub fn owner(&self) -> &'static str {
+        if self.factory.is_some() {
+            "factory"
+        } else {
+            "blueprint"
         }
     }
 
@@ -303,22 +312,14 @@ impl BlueprintEditorState {
 
     /// Replaces the unit at `index`, which exists.
     pub fn replace_unit(&mut self, index: usize, unit: UnitSpec) {
-        let before = std::mem::replace(&mut self.units[index], unit);
-        let now = &self.units[index].title;
-        if before.title != *now {
-            self.edits.push(UnitEdit::Renamed {
-                from: before.title,
-                to: now.clone(),
-            });
-        }
+        self.units[index] = unit;
         self.selected_unit = index;
     }
 
     /// Removes the highlighted unit, if one is.
     pub fn remove_selected_unit(&mut self) {
         if self.selected_unit < self.units.len() {
-            let removed = self.units.remove(self.selected_unit);
-            self.edits.push(UnitEdit::Removed(removed.title));
+            self.units.remove(self.selected_unit);
             self.error = None;
         }
     }

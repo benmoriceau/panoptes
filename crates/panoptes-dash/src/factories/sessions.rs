@@ -1,6 +1,7 @@
 //! Which sessions a running factory has: the unit each one works as, and what it was launched on.
 
-use super::{FactoryBlueprint, FactoryInstance, FactoryStore};
+use super::FactoryStore;
+use crate::tab_groups::TabGroupStore;
 use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,8 @@ pub struct UnitSessionBinding {
     pub agent_id: String,
     /// Session identifier within `agent_id`.
     pub session_id: String,
-    /// The unit was removed since. Kept so that the session's restrictions are, too.
+    /// Set by earlier versions when the unit was removed. Read so that the session stays
+    /// restricted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
     /// A newer session works as the unit. Kept so that this one's restrictions are, too.
@@ -37,24 +39,18 @@ pub struct LaunchedModel {
 }
 
 impl LaunchedModel {
+    /// The session this is about.
+    pub fn session(&self) -> SessionEndpoint {
+        SessionEndpoint {
+            agent_id: self.agent_id.clone(),
+            session_id: self.session_id.clone(),
+        }
+    }
+
     /// Whether this is about `session`.
     pub fn is_of(&self, session: &SessionEndpoint) -> bool {
         self.agent_id == session.agent_id && self.session_id == session.session_id
     }
-}
-
-/// A change to the units of a blueprint that its running factory must follow.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UnitEdit {
-    /// The unit has another title.
-    Renamed {
-        /// Title before.
-        from: String,
-        /// Title now.
-        to: String,
-    },
-    /// The unit with this title is gone, even if another one has taken the title.
-    Removed(String),
 }
 
 impl UnitSessionBinding {
@@ -73,13 +69,6 @@ impl UnitSessionBinding {
 }
 
 impl FactoryStore {
-    fn instance_mut(&mut self, group: &str) -> Option<&mut FactoryInstance> {
-        self.instances
-            .iter_mut()
-            .find(|(name, _)| name.eq_ignore_ascii_case(group))
-            .map(|(_, instance)| instance)
-    }
-
     /// Records what the factory `group` launched `session` on. Returns whether there was
     /// anything to record.
     pub fn record_model(
@@ -124,15 +113,56 @@ impl FactoryStore {
         forgotten
     }
 
-    /// Marks the factory of `blueprint` as running in the tab group `group`. Sessions it
-    /// already has stay bound.
-    pub fn start_instance(&mut self, blueprint: &FactoryBlueprint, group: &str) {
-        let mut instance = FactoryInstance::started(blueprint, group);
-        if let Some(before) = self.instance(group) {
-            instance.unit_sessions.clone_from(&before.unit_sessions);
-            instance.launched_models.clone_from(&before.launched_models);
+    /// The control plane of the tab `group`. A factory's Manager stays that when the user moves it
+    /// to another tab, until a newer one is launched.
+    pub fn manager_of<'a>(
+        &'a self,
+        tab_groups: &'a TabGroupStore,
+        group: &str,
+    ) -> Option<&'a SessionEndpoint> {
+        let recorded = || self.instance(group)?.manager_sessions.last();
+        tab_groups.control_plane_for(group).or_else(recorded)
+    }
+
+    /// Whether `session` is the control plane of a tab, its own or that of its factory.
+    pub fn is_manager(&self, tab_groups: &TabGroupStore, session: &SessionEndpoint) -> bool {
+        tab_groups.is_control_plane(&session.agent_id, &session.session_id)
+            || self
+                .running(tab_groups)
+                .any(|factory| self.manager_of(tab_groups, &factory.group) == Some(session))
+    }
+
+    /// Records `session` as a Manager of the factory whose tab it is in, if only the tab tells so:
+    /// that is how earlier versions left it, and moving it would lose that. Returns whether
+    /// there was anything to record.
+    pub fn keep_manager(&mut self, tab_groups: &TabGroupStore, session: &SessionEndpoint) -> bool {
+        let (agent_id, session_id) = (&session.agent_id, &session.session_id);
+        if !tab_groups.was_control_plane(agent_id, session_id) {
+            return false;
         }
-        self.upsert_instance(instance);
+        let group = tab_groups.group_for(agent_id, session_id);
+        let Some(instance) = group.and_then(|group| self.instance_mut(group)) else {
+            return false;
+        };
+        let known = &mut instance.manager_sessions;
+        if known.contains(session) {
+            return false;
+        }
+        // The newest is last, and a replaced one is older than any that is recorded.
+        let current = tab_groups.is_control_plane(agent_id, session_id);
+        known.insert(if current { known.len() } else { 0 }, session.clone());
+        true
+    }
+
+    /// Records `session` as launched to be the Manager of the factory `group`. Returns whether
+    /// there is such a factory.
+    pub fn bind_manager(&mut self, group: &str, session: &SessionEndpoint) -> bool {
+        let Some(instance) = self.instance_mut(group) else {
+            return false;
+        };
+        instance.manager_sessions.retain(|known| known != session);
+        instance.manager_sessions.push(session.clone());
+        true
     }
 
     /// Binds a launched session endpoint to `unit_title` inside the factory instance `group`,

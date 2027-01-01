@@ -1,9 +1,12 @@
 //! One module per subcommand. Each command owns its plain-text renderer, written against
 //! `impl Write` so tests can render into a buffer.
 
+mod caller;
 pub mod dashboard;
 pub mod factory;
 mod factory_attach;
+mod factory_start;
+mod factory_whoami;
 pub mod list;
 pub mod model;
 pub mod restart;
@@ -18,6 +21,7 @@ mod resolve;
 
 pub use resolve::resolve_session;
 
+use crate::changes::SharedStore;
 use crate::factories::FactoryStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Context, Result, bail};

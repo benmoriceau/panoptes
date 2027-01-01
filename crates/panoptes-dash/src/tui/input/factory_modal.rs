@@ -1,7 +1,7 @@
 //! Keys and paste handling for [`FactoryModalState`].
 
-use super::factory_model::FactoryModelOutcome;
-use crate::factories::FactoryStore;
+use super::factory_model::FactoryDialogOutcome;
+use crate::factories::{FactoryStore, UnitSpec};
 use crate::tui::action::Action;
 use crate::tui::keymap::{
     BlueprintEditorCommand, EditCommand, FACTORY_BLUEPRINT, FACTORY_LIST, FACTORY_UNIT,
@@ -9,9 +9,16 @@ use crate::tui::keymap::{
 };
 use crate::tui::state::{
     BlueprintActionButton, BlueprintEditorState, BlueprintField, FactoryModalState,
-    FactoryModalView, UnitEditorState, UnitField,
+    FactoryModalView, FactoryRow, UnitEditorState, UnitField,
 };
 use crossterm::event::KeyEvent;
+
+/// What a key press in the dialog leads to.
+enum Transition {
+    None,
+    Action(Action),
+    ToView(FactoryModalView),
+}
 
 impl FactoryModalState {
     /// Handles a key press inside the factory modal, returning an [`Action`] when the app must
@@ -19,60 +26,52 @@ impl FactoryModalState {
     pub fn handle_key(
         &mut self,
         key: KeyEvent,
-        store: &FactoryStore,
+        rows: &[FactoryRow<'_>],
         default_cwd: Option<&str>,
     ) -> Option<Action> {
-        enum Transition {
-            None,
-            Action(Action),
-            ToView(FactoryModalView),
-        }
-
         let transition = match &mut self.view {
             FactoryModalView::List { selected_idx } => {
-                let blueprints = store.blueprints();
+                let row = rows.get(*selected_idx);
                 match resolve(FACTORY_LIST, &key) {
                     Some(FactoryListCommand::Close) => Transition::Action(Action::CloseModal),
                     Some(FactoryListCommand::SelectNext) => {
-                        if !blueprints.is_empty() {
-                            *selected_idx = (*selected_idx + 1).min(blueprints.len() - 1);
-                        }
+                        *selected_idx = (*selected_idx + 1).min(rows.len().saturating_sub(1));
                         Transition::None
                     }
                     Some(FactoryListCommand::SelectPrev) => {
                         *selected_idx = selected_idx.saturating_sub(1);
                         Transition::None
                     }
-                    Some(FactoryListCommand::NewBlueprint) => {
-                        Transition::ToView(FactoryModalView::BlueprintEditor(Box::new(
-                            BlueprintEditorState::new(default_cwd),
-                        )))
-                    }
-                    Some(FactoryListCommand::EditBlueprint) => {
-                        if let Some(bp) = blueprints.get(*selected_idx) {
+                    Some(FactoryListCommand::NewBlueprint) => new_blueprint(default_cwd),
+                    Some(FactoryListCommand::EditBlueprint) => match row {
+                        Some(FactoryRow::Blueprint(bp)) => {
                             Transition::ToView(FactoryModalView::BlueprintEditor(Box::new(
-                                BlueprintEditorState::from_blueprint(bp, false),
-                            )))
-                        } else {
-                            Transition::None
-                        }
-                    }
-                    Some(FactoryListCommand::Start) => {
-                        if let Some(bp) = blueprints.get(*selected_idx) {
-                            Transition::Action(Action::StartFactory(bp.name.clone()))
-                        } else {
-                            Transition::ToView(FactoryModalView::BlueprintEditor(Box::new(
-                                BlueprintEditorState::new(default_cwd),
+                                BlueprintEditorState::from_blueprint(bp),
                             )))
                         }
-                    }
-                    Some(FactoryListCommand::DeleteBlueprint) => {
-                        if let Some(bp) = blueprints.get(*selected_idx) {
+                        Some(FactoryRow::Factory(..)) => {
+                            Transition::Action(Action::ExplainFactoryRow { delete: false })
+                        }
+                        None => Transition::None,
+                    },
+                    Some(FactoryListCommand::Start) => match row {
+                        Some(FactoryRow::Blueprint(bp)) => {
+                            Transition::Action(Action::StartBlueprint(bp.name.clone()))
+                        }
+                        Some(FactoryRow::Factory(factory, _)) => {
+                            Transition::Action(Action::StartMissing(factory.group.clone()))
+                        }
+                        None => new_blueprint(default_cwd),
+                    },
+                    Some(FactoryListCommand::DeleteBlueprint) => match row {
+                        Some(FactoryRow::Blueprint(bp)) => {
                             Transition::Action(Action::DeleteFactoryBlueprint(bp.name.clone()))
-                        } else {
-                            Transition::None
                         }
-                    }
+                        Some(FactoryRow::Factory(..)) => {
+                            Transition::Action(Action::ExplainFactoryRow { delete: true })
+                        }
+                        None => Transition::None,
+                    },
                     None => Transition::None,
                 }
             }
@@ -215,7 +214,7 @@ impl FactoryModalState {
             },
             FactoryModalView::UnitEditor { blueprint, unit } => match resolve(FACTORY_UNIT, &key) {
                 Some(UnitEditorCommand::Cancel) => {
-                    if blueprint.opened_directly {
+                    if blueprint.factory.is_some() {
                         Transition::Action(Action::CloseModal)
                     } else {
                         Transition::ToView(FactoryModalView::BlueprintEditor(blueprint.clone()))
@@ -242,19 +241,7 @@ impl FactoryModalState {
                     }
                     Transition::None
                 }
-                Some(UnitEditorCommand::Save) => match save_unit_into(blueprint, unit) {
-                    Ok(direct) => {
-                        if direct {
-                            Transition::Action(Action::SaveFactoryBlueprint { start_after: false })
-                        } else {
-                            Transition::ToView(FactoryModalView::BlueprintEditor(blueprint.clone()))
-                        }
-                    }
-                    Err(msg) => {
-                        unit.error = Some(msg);
-                        Transition::None
-                    }
-                },
+                Some(UnitEditorCommand::Save) => save_unit(blueprint, unit),
                 Some(UnitEditorCommand::Activate) => match unit.focus {
                     UnitField::DocumentInput => {
                         if unit.doc_input.text().trim().is_empty() {
@@ -278,23 +265,7 @@ impl FactoryModalState {
                         unit.next_field();
                         Transition::None
                     }
-                    UnitField::Save => match save_unit_into(blueprint, unit) {
-                        Ok(direct) => {
-                            if direct {
-                                Transition::Action(Action::SaveFactoryBlueprint {
-                                    start_after: false,
-                                })
-                            } else {
-                                Transition::ToView(FactoryModalView::BlueprintEditor(
-                                    blueprint.clone(),
-                                ))
-                            }
-                        }
-                        Err(msg) => {
-                            unit.error = Some(msg);
-                            Transition::None
-                        }
-                    },
+                    UnitField::Save => save_unit(blueprint, unit),
                 },
                 Some(UnitEditorCommand::Edit(cmd)) => match unit.focus {
                     UnitField::Title => {
@@ -394,9 +365,14 @@ impl FactoryModalState {
                 }
             },
             FactoryModalView::ModelPicker(picker) => match picker.handle_key(key) {
-                FactoryModelOutcome::Stay(Some(action)) => Transition::Action(action),
-                FactoryModelOutcome::Stay(None) => Transition::None,
-                FactoryModelOutcome::Leave(view) => Transition::ToView(view),
+                FactoryDialogOutcome::Stay(Some(action)) => Transition::Action(action),
+                FactoryDialogOutcome::Stay(None) => Transition::None,
+                FactoryDialogOutcome::Leave(view) => Transition::ToView(view),
+            },
+            FactoryModalView::NewFactory(dialog) => match dialog.handle_key(key) {
+                FactoryDialogOutcome::Stay(Some(action)) => Transition::Action(action),
+                FactoryDialogOutcome::Stay(None) => Transition::None,
+                FactoryDialogOutcome::Leave(view) => Transition::ToView(view),
             },
         };
 
@@ -415,6 +391,7 @@ impl FactoryModalState {
         match &mut self.view {
             FactoryModalView::List { .. } => {}
             FactoryModalView::ModelPicker(picker) => picker.paste(text),
+            FactoryModalView::NewFactory(dialog) => dialog.paste(text),
             FactoryModalView::BlueprintEditor(bp) => match bp.focus {
                 BlueprintField::Name => {
                     if bp.name.insert_str(text) > 0 {
@@ -477,10 +454,46 @@ impl FactoryModalState {
     }
 }
 
-fn save_unit_into(
-    blueprint: &mut BlueprintEditorState,
+fn new_blueprint(default_cwd: Option<&str>) -> Transition {
+    Transition::ToView(FactoryModalView::BlueprintEditor(Box::new(
+        BlueprintEditorState::new(default_cwd),
+    )))
+}
+
+/// Takes the unit over into its blueprint, or asks the app to add it to the running factory.
+fn save_unit(blueprint: &mut BlueprintEditorState, unit: &mut UnitEditorState) -> Transition {
+    let checked = match checked_unit(blueprint, unit) {
+        Ok(checked) => checked,
+        Err(msg) => {
+            unit.error = Some(msg);
+            return Transition::None;
+        }
+    };
+    if let Some(factory) = &blueprint.factory {
+        return Transition::Action(Action::AddFactoryUnit {
+            factory: factory.clone(),
+            unit: checked,
+        });
+    }
+    if let Some(idx) = unit.editing_index
+        && idx < blueprint.units.len()
+    {
+        blueprint.replace_unit(idx, checked);
+    } else {
+        blueprint.units.push(checked);
+        blueprint.selected_unit = blueprint.units.len().saturating_sub(1);
+    }
+    blueprint.error = None;
+    Transition::ToView(FactoryModalView::BlueprintEditor(Box::new(
+        blueprint.clone(),
+    )))
+}
+
+/// Attaches the document still being typed, then validates the unit and its title's uniqueness.
+fn checked_unit(
+    blueprint: &BlueprintEditorState,
     unit: &mut UnitEditorState,
-) -> Result<bool, String> {
+) -> Result<UnitSpec, String> {
     if !unit.doc_input.text().trim().is_empty() && !unit.attach_current_doc() {
         return Err(unit
             .error
@@ -500,14 +513,5 @@ fn save_unit_into(
     if let Some(existing) = dup {
         return Err(format!("Unit '{existing}' already exists in this factory"));
     }
-    if let Some(idx) = unit.editing_index
-        && idx < blueprint.units.len()
-    {
-        blueprint.replace_unit(idx, validated);
-    } else {
-        blueprint.units.push(validated);
-        blueprint.selected_unit = blueprint.units.len().saturating_sub(1);
-    }
-    blueprint.error = None;
-    Ok(blueprint.opened_directly)
+    Ok(validated)
 }

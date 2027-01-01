@@ -5,10 +5,12 @@
 
 mod detail;
 mod factory;
+mod factory_list;
 mod factory_model;
 mod filter;
 mod modal;
 mod model_picker;
+mod new_factory;
 mod notice;
 mod selection;
 mod tabs;
@@ -19,6 +21,7 @@ pub use factory::{
     BlueprintActionButton, BlueprintEditorState, BlueprintField, FactoryInputState,
     FactoryModalState, FactoryModalView, UnitEditorState, UnitField,
 };
+pub use factory_list::{FactoryRow, factory_rows, open_sessions};
 pub use factory_model::{FactoryModelField, FactoryModelState};
 pub use filter::{SortMode, StatusFilter};
 pub use modal::{
@@ -27,6 +30,7 @@ pub use modal::{
     RestartField, RestartSessionState, SelectModelField, SelectModelState,
 };
 pub use model_picker::ModelPickerState;
+pub use new_factory::{NewFactoryField, NewFactoryState};
 pub use notice::{NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, Notice};
 pub use selection::Selection;
 pub use tabs::{ActiveTab, TabSummary, neighbour_tab, numbered_tab, tab_index, tab_summaries};

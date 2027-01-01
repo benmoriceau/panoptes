@@ -3,6 +3,7 @@
 use super::cluster_frame::ClusterFrame;
 use super::new_session_tile::NewSessionTile;
 use super::session_tile::{SessionTile, tab_group_badge};
+use crate::factories::FactoryStore;
 use crate::tab_groups::TabGroupStore;
 use crate::tui::layout::scene::{DashboardScene, SceneBand, SceneCell};
 use crate::tui::peers::{direct_peers, peer_labels};
@@ -28,6 +29,8 @@ pub struct TileGrid<'a> {
     pub links: &'a [SessionLink],
     /// Tab groups, for tile badges.
     pub groups: &'a TabGroupStore,
+    /// Factories (for the mark of their Manager).
+    pub factories: &'a FactoryStore,
     /// Selected visible index.
     pub selected: usize,
     /// First canvas row shown.
@@ -122,7 +125,7 @@ impl TileGrid<'_> {
                 .contains(&(session.agent_id.as_str(), session.session_id.as_str())),
             node_num,
             peers,
-            tab_group_badge: tab_group_badge(self.groups, self.theme, session),
+            tab_group_badge: tab_group_badge(self.groups, self.factories, self.theme, session),
             spinner_frame: self.spinner_frame,
             now_ms: self.now_ms,
         }
@@ -159,7 +162,7 @@ mod tests {
     fn grid<'a>(
         scene: &'a DashboardScene,
         state: &'a panoptes_dash_protocol::DashboardState,
-        groups: &'a TabGroupStore,
+        (groups, factories): &'a (TabGroupStore, FactoryStore),
         theme: &'a Theme,
         scroll_y: u16,
     ) -> TileGrid<'a> {
@@ -170,6 +173,7 @@ mod tests {
             providers: &state.providers,
             links: &state.links,
             groups,
+            factories,
             selected: 3,
             scroll_y,
             spinner_frame: 0,
@@ -181,7 +185,13 @@ mod tests {
     #[test]
     fn renders_two_columns_of_tiles() {
         let state = sample_dashboard();
-        let (theme, groups) = (Theme::default(), TabGroupStore::new_in_memory());
+        let (theme, groups) = (
+            Theme::default(),
+            (
+                TabGroupStore::new_in_memory(),
+                FactoryStore::new_in_memory(),
+            ),
+        );
         let scene = build_scene(&state, &state.sessions, 2, 100, 3, false);
         let buf = render_widget(grid(&scene, &state, &groups, &theme, 0), 100, 18);
         insta::assert_snapshot!(buffer_text(&buf));
@@ -190,7 +200,13 @@ mod tests {
     #[test]
     fn scroll_offset_shows_lower_rows() {
         let state = sample_dashboard();
-        let (theme, groups) = (Theme::default(), TabGroupStore::new_in_memory());
+        let (theme, groups) = (
+            Theme::default(),
+            (
+                TabGroupStore::new_in_memory(),
+                FactoryStore::new_in_memory(),
+            ),
+        );
         let scene = build_scene(&state, &state.sessions, 1, 60, 3, false);
         let buf = render_widget(grid(&scene, &state, &groups, &theme, 27), 60, 9);
         let text = buffer_text(&buf);
@@ -201,7 +217,13 @@ mod tests {
     #[test]
     fn empty_scene_draws_nothing() {
         let state = sample_dashboard();
-        let (theme, groups) = (Theme::default(), TabGroupStore::new_in_memory());
+        let (theme, groups) = (
+            Theme::default(),
+            (
+                TabGroupStore::new_in_memory(),
+                FactoryStore::new_in_memory(),
+            ),
+        );
         let scene = DashboardScene::default();
         let buf = render_widget(grid(&scene, &state, &groups, &theme, 0), 20, 3);
         assert_eq!(buffer_text(&buf), "\n\n\n");
@@ -227,7 +249,13 @@ mod tests {
             last_activity_ms: FIXED_NOW_MS,
         });
         let visible = vec![source.clone()];
-        let (theme, groups) = (Theme::default(), TabGroupStore::new_in_memory());
+        let (theme, groups) = (
+            Theme::default(),
+            (
+                TabGroupStore::new_in_memory(),
+                FactoryStore::new_in_memory(),
+            ),
+        );
         let scene = build_scene(&state, &visible, 1, 70, 0, false);
         let widget = TileGrid {
             scene: &scene,
@@ -235,7 +263,8 @@ mod tests {
             all_sessions: &state.sessions,
             providers: &state.providers,
             links: &state.links,
-            groups: &groups,
+            groups: &groups.0,
+            factories: &FactoryStore::new_in_memory(),
             selected: 0,
             scroll_y: 0,
             spinner_frame: 0,

@@ -176,7 +176,7 @@ fn cli_factory_start_passes_each_sessions_model_and_effort() {
         ("Same", "--model=sonnet", Some("--effort=medium")),
         ("Own", "--model=opus", None),
     ] {
-        let name = format!("--name={title}");
+        let name = format!("--name=Web: {title}");
         let args = args_list.iter().find(|args| args.contains(&name)).unwrap();
         assert!(args.iter().any(|arg| arg == model), "{args:?}");
         let given = args.iter().find(|arg| arg.starts_with("--effort="));
@@ -309,7 +309,7 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
 
     let mgr_args = args_list
         .iter()
-        .find(|args| args.iter().any(|a| a == "--name=Factory Manager"))
+        .find(|args| args.iter().any(|a| a == "--name=Web: Factory Manager"))
         .expect("manager launch args");
     assert!(
         mgr_args
@@ -324,7 +324,7 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
 
     let direct_args = args_list
         .iter()
-        .find(|args| args.iter().any(|a| a == "--name=Direct Unit"))
+        .find(|args| args.iter().any(|a| a == "--name=Web: Direct Unit"))
         .expect("direct unit launch args");
     assert!(
         direct_args
@@ -339,7 +339,7 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
 
     let sub_args = args_list
         .iter()
-        .find(|args| args.iter().any(|a| a == "--name=SubAgent Unit"))
+        .find(|args| args.iter().any(|a| a == "--name=Web: SubAgent Unit"))
         .expect("sub-unit launch args");
     assert!(
         !sub_args
@@ -400,6 +400,60 @@ fn cli_factory_ask_delivers_message_to_factory_manager() {
     ]));
     assert_eq!(res["ok"], true);
     mgr.stop();
+}
+
+#[test]
+fn cli_factory_commands_reach_a_manager_that_was_moved_to_another_tab() {
+    const MANAGER: &str = "facmgr00-0000-4000-8000-000000000008";
+    const UNIT: &str = "facunit0-0000-4000-8000-000000000009";
+    let mut rig = SimRig::new();
+    let mut spawn = |id| {
+        rig.spawn_claude(SimClaudeOpts {
+            session_id: Some(id),
+            prompt: Some("Standing by"),
+            ..Default::default()
+        })
+    };
+    let running = [spawn(MANAGER), spawn(UNIT)];
+    write_running_factory(&rig, MANAGER, UNIT, Path::new("/docs/spec.md"));
+    // As the dashboard leaves the files when the user moves the Manager.
+    let change = |file: &str, change: &dyn Fn(&mut serde_json::Value)| {
+        let path = config_dir(&rig).join(file);
+        let mut saved = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut saved);
+        fs::write(path, saved.to_string()).unwrap();
+    };
+    change("groups.json", &|saved| {
+        saved["groups"] = serde_json::json!(["Acme", "Plain"]);
+        saved["assignments"][0]["group"] = "Plain".into();
+        saved["control_planes"] = serde_json::json!([]);
+    });
+    change("factories.json", &|saved| {
+        saved["instances"][0]["manager_sessions"] =
+            serde_json::json!([{ "agent_id": "claude-code", "session_id": MANAGER }]);
+    });
+    wait_for_status(&rig, MANAGER, "idle");
+    wait_for_status(&rig, UNIT, "idle");
+    let launches = || fs::read_to_string(rig.terminal().state_dir().join("spawned.pids"));
+    let before = launches().unwrap_or_default();
+
+    let started =
+        json_stdout(
+            rig.panoptes_cmd()
+                .args(["factory", "start-missing", "Acme", "--json"]),
+        );
+    assert_eq!(started["launched"], serde_json::json!([]));
+    assert_eq!(launches().unwrap_or_default(), before);
+    let asked = ["factory", "ask", "Acme", "Go on", "--json"];
+    assert_eq!(json_stdout(rig.panoptes_cmd().args(asked))["ok"], true);
+    wait_for_reply(&rig, MANAGER, "echo: Go on");
+    let set = ["summary", "set", "Acme", "Building", "--json"];
+    let summary = json_stdout(rig.panoptes_cmd().args(set));
+    assert_eq!(summary["control_plane"]["session_id"], MANAGER);
+    let get = ["summary", "get", "Acme", "--json"];
+    let summary = json_stdout(rig.panoptes_cmd().args(get));
+    assert_eq!(summary["has_control_plane"], true);
+    running.into_iter().for_each(|session| session.stop());
 }
 
 /// Waits until `session_id` is listed with `status`.
@@ -530,7 +584,7 @@ fn cli_restart_and_resume_keep_what_the_factory_set() {
 }
 
 #[test]
-fn cli_factory_start_binds_its_sessions_so_a_second_start_launches_nothing() {
+fn cli_factory_start_binds_its_sessions_so_start_missing_launches_nothing() {
     let rig = SimRig::new();
     let cwd = rig.project_dir().display().to_string();
     let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
@@ -552,6 +606,8 @@ fn cli_factory_start_binds_its_sessions_so_a_second_start_launches_nothing() {
         saved("groups.json")["control_planes"][0]["session_id"],
         id(0)
     );
+    let managers = &saved("factories.json")["instances"][0]["manager_sessions"];
+    assert_eq!(managers[0]["session_id"], id(0));
     let unit = &saved("factories.json")["instances"][0]["unit_sessions"][0];
     assert_eq!(unit["session_id"], id(1));
     assert_eq!(unit["unit_title"], "API");
@@ -567,11 +623,213 @@ fn cli_factory_start_binds_its_sessions_so_a_second_start_launches_nothing() {
         );
     }
 
-    let second = json_stdout(
-        rig.panoptes_cmd()
-            .args(["factory", "start", "Acme", "--json"]),
+    let second =
+        json_stdout(
+            rig.panoptes_cmd()
+                .args(["factory", "start-missing", "acme", "--json"]),
+        );
+    assert_eq!(
+        second,
+        serde_json::json!({ "factory": "Acme", "blueprint": "Acme", "launched": [] })
     );
-    assert_eq!(second["launched"], serde_json::json!([]));
+}
+
+#[test]
+fn cli_of_two_starts_at_once_only_one_gets_the_name() {
+    let rig = SimRig::new();
+    let cwd = rig.project_dir().display().to_string();
+    let run = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
+    run(&["create", "Web", "--cwd", &cwd]).success();
+    run(&["add-unit", "Web", "--title", "API", "--role", "r"]).success();
+    let start = || {
+        rig.panoptes_std_cmd()
+            .args(["factory", "start", "Web", "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let starts = [start(), start()].map(|start| start.wait_with_output().unwrap());
+    let (done, refused): (Vec<_>, Vec<_>) = starts.iter().partition(|out| out.status.success());
+    assert_eq!((done.len(), refused.len()), (1, 1), "{starts:?}");
+    let error = String::from_utf8_lossy(&refused[0].stderr);
+    assert!(error.contains("--name <factory>"), "{error}");
+    let receipt: serde_json::Value = serde_json::from_slice(&done[0].stdout).unwrap();
+    assert_eq!(receipt["launched"].as_array().unwrap().len(), 2);
+    let pids = fs::read_to_string(rig.terminal().state_dir().join("spawned.pids")).unwrap();
+    assert_eq!(pids.lines().collect::<HashSet<_>>().len(), 2);
+}
+
+#[test]
+fn cli_two_factories_from_one_blueprint_have_their_own_sessions() {
+    let rig = SimRig::new();
+    let cwd = rig.project_dir().display().to_string();
+    let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
+    let json = |args: &[&str]| json_stdout(rig.panoptes_cmd().arg("factory").args(args));
+    // An earlier tab "Acme" has left its summary.
+    write_running_factory(&rig, "mgr", "unit", Path::new("/docs/spec.md"));
+    let set = ["summary", "set", "Acme", "Old work"];
+    rig.panoptes_cmd().args(set).assert().success();
+    for file in ["groups.json", "factories.json"] {
+        fs::remove_file(config_dir(&rig).join(file)).unwrap();
+    }
+    let summaries = || {
+        let dir = config_dir(&rig).join("summaries");
+        fs::read_dir(dir).unwrap().count()
+    };
+    assert_eq!(summaries(), 1);
+    factory(&["create", "Acme", "--cwd", &cwd]).success();
+    factory(&["add-unit", "Acme", "--title", "API", "--role", "Builds"]).success();
+    factory(&["start-missing", "Acme"])
+        .failure()
+        .stderr(contains("is a blueprint without a factory"));
+
+    let first = json(&["start", "Acme", "--json"]);
+    assert_eq!(summaries(), 0);
+    // Neither a blueprint that has a factory nor a name that is taken launches anything.
+    factory(&["start", "acme"])
+        .failure()
+        .stderr(contains("has a factory already (Acme)"))
+        .stderr(contains("--name <factory>"))
+        .stderr(contains("start-missing"));
+    factory(&["start", "Acme", "--name", "ACME"])
+        .failure()
+        .stderr(contains("already exists"))
+        .stderr(contains("--name <factory>"));
+    let other = rig.fixture().home().join("other");
+    fs::create_dir(&other).unwrap();
+    let other = other.display().to_string();
+    let second = json(&[
+        "start", "Acme", "--name", "Acme 2", "--cwd", &other, "--json",
+    ]);
+
+    assert_eq!(second["factory"], "Acme 2");
+    assert_eq!(second["blueprint"], "Acme");
+    let id = |receipt: &serde_json::Value, index: usize| {
+        let id = &receipt["launched"][index]["result"]["session_id"];
+        id.as_str().unwrap().to_string()
+    };
+    let ids: HashSet<_> = [id(&first, 0), id(&first, 1), id(&second, 0), id(&second, 1)].into();
+    assert_eq!(ids.len(), 4);
+
+    // Both the simulated terminal and the agent in it record the pid.
+    let mut pids = wait_for_spawned_count(&rig, 4, Duration::from_secs(15));
+    pids.sort_unstable();
+    pids.dedup();
+    assert_eq!(pids.len(), 4);
+    let args = wait_for_args_logs(&rig, &pids, Duration::from_secs(15));
+    for name in [
+        "Acme: Factory Manager",
+        "Acme: API",
+        "Acme 2: Factory Manager",
+        "Acme 2: API",
+    ] {
+        let named = format!("--name={name}");
+        let launches = args.iter().filter(|args| args.contains(&named)).count();
+        assert_eq!(launches, 1, "{name}");
+    }
+
+    let saved = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(config_dir(&rig).join(file)).unwrap()).unwrap()
+    };
+    let groups = saved("groups.json");
+    assert_eq!(groups["groups"], serde_json::json!(["Acme", "Acme 2"]));
+    let managers = groups["control_planes"].as_array().unwrap();
+    for (factory, receipt) in [("Acme", &first), ("Acme 2", &second)] {
+        let manager = managers.iter().find(|m| m["group"] == factory).unwrap();
+        assert_eq!(manager["session_id"], id(receipt, 0));
+    }
+
+    assert_eq!(
+        json(&["list", "--json"])[0]["factories"],
+        serde_json::json!(["Acme", "Acme 2"])
+    );
+    let shown = json(&["show", "Acme", "--json"]);
+    assert_eq!(shown["factories"][1]["group"], "Acme 2");
+    assert_eq!(shown["factories"][1]["cwd"], other);
+    assert!(shown.get("instance").is_none());
+    factory(&["list"])
+        .success()
+        .stdout("❖ Acme (1 unit)\n    Acme [running]\n    Acme 2 [running]\n");
+    factory(&["show", "Acme"])
+        .success()
+        .stdout(contains("Factories: Acme, Acme 2"));
+}
+
+/// Runs the factory "Panoptes 2" from the blueprint "Panoptes", without any session.
+fn write_factory_named_unlike_its_blueprint(rig: &SimRig) {
+    let unit = |role: &str| serde_json::json!({ "title": "API", "role": role });
+    let dir = config_dir(rig);
+    fs::create_dir_all(&dir).unwrap();
+    let groups = serde_json::json!({ "version": 1, "groups": ["Panoptes 2"], "assignments": [] });
+    fs::write(dir.join("groups.json"), groups.to_string()).unwrap();
+    let factories = serde_json::json!({
+        "version": 1,
+        "blueprints": [{
+            "name": "Panoptes", "agent_id": "claude-code", "units": [unit("Old role")]
+        }],
+        "instances": [{
+            "group": "Panoptes 2",
+            "blueprint_name": "Panoptes",
+            "cwd": rig.project_dir(),
+            "agent_id": "claude-code",
+            "units": [unit("Old role")],
+            "started": true
+        }]
+    });
+    fs::write(dir.join("factories.json"), factories.to_string()).unwrap();
+}
+
+#[test]
+fn cli_start_missing_uses_the_definition_the_factory_started_with() {
+    let rig = SimRig::new();
+    write_factory_named_unlike_its_blueprint(&rig);
+    let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
+    let kept = "Its factories keep the version they started with: Panoptes 2";
+    factory(&["add-unit", "Panoptes", "--title", "QA", "--role", "Tests"])
+        .success()
+        .stderr(contains(kept));
+    factory(&["remove-unit", "Panoptes", "API"])
+        .success()
+        .stderr(contains(kept));
+    factory(&["start-missing", "Panoptes 2"])
+        .success()
+        .stdout(contains(
+            "Started factory 'Panoptes 2' from blueprint 'Panoptes' (2 session(s))",
+        ))
+        .stdout(contains("API"));
+    let pids = wait_for_spawned_count(&rig, 2, Duration::from_secs(15));
+    let args = wait_for_args_logs(&rig, &pids, Duration::from_secs(15));
+    assert!(args.iter().flatten().any(|arg| arg.contains("Old role")));
+    assert!(!args.iter().flatten().any(|arg| arg.contains("QA")));
+}
+
+#[test]
+fn cli_factory_commands_tell_a_blueprint_from_its_factories() {
+    let rig = SimRig::new();
+    write_factory_named_unlike_its_blueprint(&rig);
+    let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
+    let listed = "'Panoptes' is a blueprint, not a factory; its factories: Panoptes 2";
+    factory(&["ask", "panoptes", "Hi"])
+        .failure()
+        .stderr(contains(listed));
+    factory(&["start-missing", "Panoptes"])
+        .failure()
+        .stderr(contains(listed));
+    factory(&["ask", "Nobody", "Hi"])
+        .failure()
+        .stderr(contains("Factory 'Nobody' does not exist"));
+    factory(&["start", "Nobody"])
+        .failure()
+        .stderr(contains("Factory blueprint 'Nobody' does not exist"));
+    factory(&["delete", "Panoptes"]).success();
+    factory(&["start", "Panoptes 2"])
+        .failure()
+        .stderr(contains("start-missing"));
+    factory(&["list"])
+        .success()
+        .stdout(contains("Panoptes 2 [running, blueprint deleted]"));
+    assert!(!rig.terminal().state_dir().join("spawned.pids").exists());
 }
 
 #[test]
@@ -593,10 +851,10 @@ fn cli_resume_keeps_the_block_of_sessions_that_a_later_start_replaced() {
     let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
     factory(&["create", "Acme", "--cwd", &cwd]).success();
     factory(&["add-unit", "Acme", "--title", "API", "--role", "Builds"]).success();
-    let start = || -> Vec<String> {
+    let start = |command: &str| -> Vec<String> {
         let started = json_stdout(
             rig.panoptes_cmd()
-                .args(["factory", "start", "Acme", "--json"]),
+                .args(["factory", command, "Acme", "--json"]),
         );
         let launched = started["launched"].as_array().unwrap();
         let id = |launch: &serde_json::Value| {
@@ -604,7 +862,7 @@ fn cli_resume_keeps_the_block_of_sessions_that_a_later_start_replaced() {
         };
         launched.iter().map(|launch| id(launch).unwrap()).collect()
     };
-    let replaced = start();
+    let replaced = start("start");
     assert_eq!(replaced.len(), 2);
     for session_id in &replaced {
         wait_for_status(&rig, session_id, "idle");
@@ -621,7 +879,7 @@ fn cli_resume_keeps_the_block_of_sessions_that_a_later_start_replaced() {
     for session_id in &replaced {
         wait_for_status(&rig, session_id, "close");
     }
-    assert_eq!(start().len(), 2);
+    assert_eq!(start("start-missing").len(), 2);
 
     let mut known: HashSet<u32> = wait_for_spawned_count(&rig, 4, Duration::from_secs(15))
         .into_iter()
@@ -640,4 +898,87 @@ fn cli_resume_keeps_the_block_of_sessions_that_a_later_start_replaced() {
         ];
         assert_eq!(args, [wanted]);
     }
+}
+
+#[test]
+fn cli_blueprint_commands_leave_a_running_factory_as_it_is() {
+    let rig = SimRig::new();
+    write_running_factory(&rig, "mgr", "unit", Path::new("/docs/spec.md"));
+    let instances = || -> serde_json::Value {
+        let text = fs::read(config_dir(&rig).join("factories.json")).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&text).unwrap()["instances"].clone()
+    };
+    let before = instances();
+    for args in [
+        &["create", "Acme"][..],
+        &["add-unit", "Acme", "--title", "QA", "--role", "Tests"],
+        &["remove-unit", "Acme", "QA"],
+        &["delete", "Acme"],
+    ] {
+        rig.panoptes_cmd()
+            .arg("factory")
+            .args(args)
+            .assert()
+            .success();
+        assert_eq!(instances(), before, "{args:?}");
+    }
+}
+
+#[test]
+fn cli_factory_whoami_tells_a_session_its_unit_and_its_manager() {
+    const MANAGER: &str = "facmgr00-0000-4000-8000-000000000005";
+    const UNIT: &str = "facunit0-0000-4000-8000-000000000006";
+    const OTHER: &str = "othermgr-0000-4000-8000-000000000007";
+    let mut rig = SimRig::new();
+    // Nobody is bound yet, and another factory's Manager runs in the same folder.
+    write_running_factory(&rig, "none", "none", Path::new("/docs/spec.md"));
+    let mut spawn = |id, name| {
+        rig.spawn_claude(SimClaudeOpts {
+            session_id: Some(id),
+            prompt: Some("Standing by"),
+            peer_name: Some(name),
+            ..Default::default()
+        })
+    };
+    let running = [
+        spawn(OTHER, "Acme 2: Factory Manager"),
+        spawn(UNIT, "Acme: API"),
+        spawn(MANAGER, "Acme: Factory Manager"),
+    ];
+    let whoami = |var: &str, id: &str, factory: &str| {
+        let mut cmd = rig.panoptes_cmd();
+        cmd.env(var, id)
+            .args(["factory", "whoami", factory, "--json"]);
+        cmd
+    };
+    for var in ["CLAUDE_CODE_SESSION_ID", "PANOPTES_SESSION_ID"] {
+        let out = json_stdout(&mut whoami(var, UNIT, "acme"));
+        assert_eq!(out["factory"], "Acme");
+        assert_eq!(out["session"]["session_id"], UNIT);
+        assert_eq!(
+            (&out["role"], &out["unit"]),
+            (&"unit".into(), &"API".into())
+        );
+        assert_eq!(out["manager"]["session_id"], MANAGER);
+        assert_eq!(out["units"][0]["session"]["session_id"], UNIT);
+    }
+    for (var, id, factory, error) in [
+        (
+            "CLAUDE_CODE_SESSION_ID",
+            "gone",
+            "Acme",
+            "cannot tell which session",
+        ),
+        ("PANOPTES_SESSION_ID", "gone", "Acme", "gone"),
+        (
+            "PANOPTES_SESSION_ID",
+            UNIT,
+            "Acme 3",
+            "Factory 'Acme 3' does not exist",
+        ),
+    ] {
+        let run = whoami(var, id, factory).assert().code(1).stdout("");
+        run.stderr(contains(error));
+    }
+    running.into_iter().for_each(|session| session.stop());
 }

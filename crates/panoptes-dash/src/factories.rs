@@ -4,10 +4,15 @@
 //! Manager (a strictly restricted Control Plane). `factory_choice` decides which agent, model and
 //! effort each session runs on; [`DEFAULT_FACTORY_AGENT_ID`] is the agent of a new blueprint.
 
+mod instances;
+mod session_changes;
 mod sessions;
+mod storage;
 
-pub use sessions::{LaunchedModel, UnitEdit, UnitSessionBinding};
+pub use instances::next_factory_name;
+pub use sessions::{LaunchedModel, UnitSessionBinding};
 
+use self::storage::UnsavedFactories;
 use crate::factory_choice::checked_model;
 use crate::factory_prompts::{factory_manager_prompt, factory_manager_title, factory_unit_prompt};
 use crate::tab_groups::{MAX_TAB_GROUP_NAME_CHARS, TabGroupError, TabGroupStore};
@@ -31,9 +36,6 @@ pub const MAX_UNIT_ROLE_CHARS: usize = 2_000;
 /// Maximum length (in Unicode scalar values) allowed for an attached document or cwd path.
 pub const MAX_DOC_PATH_CHARS: usize = 512;
 
-/// On-disk format version written by this module.
-const FILE_VERSION: u32 = 1;
-
 /// Why a factory blueprint or unit operation was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FactoryError {
@@ -56,6 +58,12 @@ pub enum FactoryError {
     #[error("Factory blueprint '{name}' does not exist")]
     UnknownBlueprint {
         /// Requested blueprint name.
+        name: String,
+    },
+    /// No factory is running under the requested name.
+    #[error("Factory '{name}' does not exist")]
+    UnknownFactory {
+        /// Requested factory name.
         name: String,
     },
     /// A unit title is empty after trimming and removing control characters.
@@ -188,15 +196,22 @@ pub struct FactoryInstance {
     /// Working directory used when launching sessions for this factory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Units currently belonging to this factory instance.
+    /// This factory's own units, whatever its blueprint has now.
     #[serde(default)]
     pub units: Vec<UnitSpec>,
     /// Whether this factory has been started at least once.
     #[serde(default)]
     pub started: bool,
+    /// When it was started from its blueprint, in Unix milliseconds: tells it from an earlier one
+    /// of the same name. Not in files of earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<u64>,
     /// Sessions bound to specific unit titles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unit_sessions: Vec<UnitSessionBinding>,
+    /// Every session launched as its Manager, the newest last. Empty in files of earlier versions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manager_sessions: Vec<SessionEndpoint>,
     /// What the Manager and the units were launched on, as far as it was not their default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launched_models: Vec<LaunchedModel>,
@@ -209,7 +224,7 @@ pub struct FactoryLaunchSpec {
     pub agent_id: String,
     /// Parameters handed to `ConversationService::start_session`.
     pub params: StartSessionParams,
-    /// Expected tile title for deterministic session matching and persistence.
+    /// Title its tile gets. `params.title` is its [`launch_name`], which finds the session.
     pub expected_title: String,
 }
 
@@ -240,6 +255,13 @@ pub trait FactoryBackend {
     ) -> FactoryLaunchSpec;
 }
 
+/// The name a session of the factory `factory` is launched under, such as `Acme: Planner`.
+/// Factory names are unique, so it tells equal units of several factories apart, unless the names
+/// contain `: ` themselves: `A` with `B: C` and `A: B` with `C` are the same.
+pub fn launch_name(factory: &str, title: &str) -> String {
+    format!("{factory}: {title}")
+}
+
 /// Default [`FactoryBackend`] using the panoptes Factory Manager and Unit prompt templates.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DefaultFactoryBackend;
@@ -255,7 +277,7 @@ impl FactoryBackend for DefaultFactoryBackend {
                 prompt: Some(factory_manager_prompt(&factory.name, &factory.units)),
                 model: runs_on.model.model,
                 effort: runs_on.model.effort,
-                title: Some(title.clone()),
+                title: Some(launch_name(&factory.name, &title)),
                 allow_subagents: Some(false),
                 context_files: Vec::new(),
             },
@@ -277,7 +299,7 @@ impl FactoryBackend for DefaultFactoryBackend {
                 prompt: Some(factory_unit_prompt(&factory.name, unit, manager)),
                 model: runs_on.model.model,
                 effort: runs_on.model.effort,
-                title: Some(unit.title.clone()),
+                title: Some(launch_name(&factory.name, &unit.title)),
                 allow_subagents: Some(unit.work_in_sub_unit),
                 context_files: unit.attached_documents.clone(),
             },
@@ -290,25 +312,13 @@ fn default_agent_id() -> String {
     DEFAULT_FACTORY_AGENT_ID.to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct PersistedFactoriesFile {
-    #[serde(default = "default_version")]
-    version: u32,
-    #[serde(default)]
-    blueprints: Vec<FactoryBlueprint>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    instances: Vec<FactoryInstance>,
-}
-
-fn default_version() -> u32 {
-    FILE_VERSION
-}
-
 /// Persistent store of saved factory blueprints and active factory instances.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactoryStore {
     blueprints: Vec<FactoryBlueprint>,
     instances: BTreeMap<String, FactoryInstance>,
+    /// What the file does not have yet.
+    unsaved: UnsavedFactories,
     file: Option<StateFile>,
 }
 
@@ -319,11 +329,7 @@ impl FactoryStore {
     }
 
     fn empty(file: Option<StateFile>) -> Self {
-        Self {
-            blueprints: Vec::new(),
-            instances: BTreeMap::new(),
-            file,
-        }
+        Self::from_saved(Vec::new(), Vec::new(), file)
     }
 
     /// Default persistence path: `panoptes/factories.json` under the OS config directory.
@@ -342,18 +348,9 @@ impl FactoryStore {
     /// Loads blueprints and active instances from `path`, binding the store to it.
     pub fn load_from_path(path: PathBuf) -> (Self, Option<StateFileError>) {
         let file = StateFile::new(path);
-        match file.load::<PersistedFactoriesFile>(FILE_VERSION) {
+        match Self::load(&file) {
+            Ok(Some(store)) => (store, None),
             Ok(None) => (Self::empty(Some(file)), None),
-            Ok(Some(saved)) => {
-                let blueprints = sanitize_loaded_blueprints(saved.blueprints);
-                let instances = sanitize_loaded_instances(saved.instances);
-                let store = Self {
-                    blueprints,
-                    instances,
-                    file: Some(file),
-                };
-                (store, None)
-            }
             Err(err) => (Self::empty(Some(file)), Some(err)),
         }
     }
@@ -489,7 +486,8 @@ impl FactoryStore {
     }
 
     /// Validates and saves a blueprint (creating a new one when `original_name` is `None`, or
-    /// updating/renaming the existing blueprint named `original_name`).
+    /// updating/renaming the existing blueprint named `original_name`). Its factories only follow
+    /// its name.
     pub fn save_blueprint(
         &mut self,
         blueprint: &FactoryBlueprint,
@@ -556,7 +554,8 @@ impl FactoryStore {
             units,
         };
         if let Some(idx) = existing_pos {
-            self.blueprints[idx] = saved.clone();
+            let before = std::mem::replace(&mut self.blueprints[idx], saved.clone());
+            self.relink_factories(&before.name, &saved.name);
         } else {
             self.blueprints.push(saved.clone());
         }
@@ -655,7 +654,10 @@ impl FactoryStore {
             let Some(instance) = self.instance(group) else {
                 continue;
             };
-            if tab_groups.is_control_plane(&session.agent_id, &session.session_id) {
+            let is_manager = self.manager_of(tab_groups, group).is_some_and(|manager| {
+                manager.agent_id == session.agent_id && manager.session_id == session.session_id
+            });
+            if is_manager {
                 session.title = factory_manager_title(group);
                 continue;
             }
@@ -666,126 +668,12 @@ impl FactoryStore {
             }
         }
     }
-
-    /// Writes the store atomically to disk (a no-op for an in-memory store).
-    pub fn save(&self) -> Result<(), StateFileError> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        file.save(&PersistedFactoriesFile {
-            version: FILE_VERSION,
-            blueprints: self.blueprints.clone(),
-            instances: self.instances.values().cloned().collect(),
-        })
-    }
-}
-
-fn sanitize_loaded_blueprints(raw: Vec<FactoryBlueprint>) -> Vec<FactoryBlueprint> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for bp in raw {
-        let Ok(name) = FactoryStore::validate_name(&bp.name) else {
-            continue;
-        };
-        if !seen.insert(name.to_ascii_lowercase()) {
-            continue;
-        }
-        let cwd = FactoryStore::validate_cwd(bp.cwd.as_deref()).unwrap_or(None);
-        let agent_id = {
-            let clean = TabGroupStore::sanitize_name(&bp.agent_id);
-            if clean.is_empty() {
-                default_agent_id()
-            } else {
-                clean
-            }
-        };
-        let choice = checked_model(bp.model.as_deref(), bp.effort.as_deref()).unwrap_or_default();
-        let units = sanitize_loaded_units(bp.units);
-        out.push(FactoryBlueprint {
-            name,
-            cwd,
-            agent_id,
-            model: choice.model,
-            effort: choice.effort,
-            units,
-        });
-    }
-    out
-}
-
-fn sanitize_loaded_units(raw: Vec<UnitSpec>) -> Vec<UnitSpec> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for mut unit in raw {
-        // A bad model must not drop the unit: the next save would erase it.
-        if unit.checked_model().is_err() {
-            (unit.model, unit.effort) = (None, None);
-        }
-        let Ok(clean) = FactoryStore::validate_unit(&unit) else {
-            continue;
-        };
-        if seen.insert(clean.title.to_ascii_lowercase()) {
-            out.push(clean);
-        }
-    }
-    out
-}
-
-fn sanitize_loaded_instances(raw: Vec<FactoryInstance>) -> BTreeMap<String, FactoryInstance> {
-    let mut out = BTreeMap::new();
-    for inst in raw {
-        let Ok(group) = FactoryStore::validate_name(&inst.group) else {
-            continue;
-        };
-        let blueprint_name = TabGroupStore::sanitize_name(&inst.blueprint_name);
-        let agent_id = {
-            let clean = TabGroupStore::sanitize_name(&inst.agent_id);
-            if clean.is_empty() {
-                default_agent_id()
-            } else {
-                clean
-            }
-        };
-        let cwd = FactoryStore::validate_cwd(inst.cwd.as_deref()).unwrap_or(None);
-        let choice =
-            checked_model(inst.model.as_deref(), inst.effort.as_deref()).unwrap_or_default();
-        let units = sanitize_loaded_units(inst.units);
-        let unit_sessions = inst
-            .unit_sessions
-            .into_iter()
-            .filter(|b| {
-                !b.unit_title.trim().is_empty()
-                    && !b.agent_id.trim().is_empty()
-                    && !b.session_id.trim().is_empty()
-            })
-            .collect();
-        let launched_models = inst
-            .launched_models
-            .into_iter()
-            .filter(|known| checked_model(Some(&known.model), known.effort.as_deref()).is_ok())
-            .collect();
-        out.insert(
-            group.clone(),
-            FactoryInstance {
-                group,
-                blueprint_name,
-                agent_id,
-                model: choice.model,
-                effort: choice.effort,
-                cwd,
-                units,
-                started: inst.started,
-                unit_sessions,
-                launched_models,
-            },
-        );
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::changes::SharedStore;
     use crate::tui::test_support::SessionBuilder;
     use panoptes_dash_protocol::SessionStatus;
     use rstest::rstest;
@@ -952,7 +840,9 @@ mod tests {
             cwd: Some("/tmp/core".into()),
             units: bp.units.clone(),
             started: true,
+            created_at_ms: None,
             unit_sessions: Vec::new(),
+            manager_sessions: Vec::new(),
             launched_models: Vec::new(),
         });
         store.bind_unit_session(
@@ -963,6 +853,11 @@ mod tests {
                 session_id: "u-1".into(),
             },
         );
+        let manager = SessionEndpoint {
+            agent_id: "claude-code".into(),
+            session_id: "m-1".into(),
+        };
+        store.bind_manager("Core", &manager);
         store.save().unwrap();
 
         let (reloaded, warning) = FactoryStore::load_from_path(path);
@@ -972,6 +867,7 @@ mod tests {
         assert!(inst.started);
         assert_eq!(inst.unit_sessions.len(), 1);
         assert_eq!(inst.unit_sessions[0].unit_title, "Backend");
+        assert_eq!(inst.manager_sessions, [manager]);
     }
 
     #[test]
@@ -995,7 +891,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text.to_string()).unwrap();
 
-        let (store, warning) = FactoryStore::load_from_path(path.clone());
+        let (mut store, warning) = FactoryStore::load_from_path(path.clone());
         assert!(warning.is_none());
         store.save().unwrap();
         let saved: serde_json::Value =
@@ -1099,7 +995,9 @@ mod tests {
             cwd: None,
             units: vec![unit("Backend API", "API")],
             started: true,
+            created_at_ms: None,
             unit_sessions: Vec::new(),
+            manager_sessions: Vec::new(),
             launched_models: Vec::new(),
         });
         store.bind_unit_session("Acme", "Backend API", unit_ep);
@@ -1145,14 +1043,29 @@ mod tests {
         let mgr = backend.manager_launch(&bp);
         assert_eq!(mgr.agent_id, DEFAULT_FACTORY_AGENT_ID);
         assert_eq!(mgr.params.allow_subagents, Some(false));
-        assert_eq!(mgr.params.title.as_deref(), Some("Factory Manager"));
+        assert_eq!(mgr.params.title.as_deref(), Some("Acme: Factory Manager"));
+        assert_eq!(mgr.expected_title, "Factory Manager");
         assert!(mgr.params.context_files.is_empty());
 
         let unit_launch = backend.unit_launch(&bp, &u, None);
         assert_eq!(unit_launch.agent_id, DEFAULT_FACTORY_AGENT_ID);
         assert_eq!(unit_launch.params.allow_subagents, Some(false));
-        assert_eq!(unit_launch.params.title.as_deref(), Some("Docs Writer"));
+        assert_eq!(
+            unit_launch.params.title.as_deref(),
+            Some("Acme: Docs Writer")
+        );
+        assert_eq!(unit_launch.expected_title, "Docs Writer");
         assert_eq!(unit_launch.params.context_files, ["/docs/style.md"]);
+    }
+
+    #[test]
+    fn the_longest_launch_name_fits_a_title() {
+        use panoptes_dash_protocol::title::MAX_TITLE_CHARS;
+        let longest = launch_name(
+            &"f".repeat(MAX_TAB_GROUP_NAME_CHARS),
+            &"u".repeat(MAX_UNIT_TITLE_CHARS),
+        );
+        assert!(longest.chars().count() <= MAX_TITLE_CHARS);
     }
 
     #[test]

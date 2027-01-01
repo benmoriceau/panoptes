@@ -108,6 +108,10 @@ impl AgentAdapter for ClaudeAdapter {
         }
     }
 
+    fn session_id_var(&self) -> Option<&'static str> {
+        Some("CLAUDE_CODE_SESSION_ID")
+    }
+
     async fn poll_sessions(&self, ctx: &PollContext) -> AdapterResult<Vec<SessionSnapshot>> {
         let state = Arc::clone(&self.state);
         let ctx = *ctx;

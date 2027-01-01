@@ -125,7 +125,7 @@ Wire params for `agent.send_message`:
 }
 ```
 
-- `from` (`SessionEndpoint?`, omitted when `null`): set when sent via `panoptes send --from <id>`, `PANOPTES_SESSION_ID`, or ancestor-PID auto-detection. When set, `message` is wrapped in the canonical `[Panoptes Peer from <agent_id>/<session_id>]` envelope and the confirmed delivery is persisted to `<config_dir>/panoptes/links.json`.
+- `from` (`SessionEndpoint?`, omitted when `null`): set when sent via `panoptes send --from <id>`, `PANOPTES_SESSION_ID`, or auto-detection. When set, `message` is wrapped in the canonical `[Panoptes Peer from <agent_id>/<session_id>]` envelope and the confirmed delivery is persisted to `<config_dir>/panoptes/links.json`.
 
 Result:
 
@@ -212,7 +212,7 @@ An array with one entry per session. The exit status is `1` if any of them faile
 
 ## Factories (`factory … --json`)
 
-`create`, `add-unit`, `remove-unit` and `delete` print the blueprint, `list` an array of them, and `show` `{ "blueprint": …, "instance": … }` (`instance` is `null` until the factory has been started):
+`create`, `add-unit`, `remove-unit` and `delete` print the blueprint. `list` prints an array of them, each with `factories` (`string[]`), the names of the factories started from it. Factories whose blueprint was deleted are not in this JSON, only in the text output. `show` prints `{ "blueprint": …, "factories": [ … ] }`:
 
 ```json
 {
@@ -238,19 +238,21 @@ An array with one entry per session. The exit status is `1` if any of them faile
 - `model` and `effort` are omitted when not set: the agent's default applies.
 - A unit without an `agent_id` runs on the blueprint's agent, model and effort. One with an `agent_id` uses only its own.
 
-`instance` has the same `cwd`, `agent_id`, `model`, `effort` and `units`, and:
+Each entry of `factories` in `show` has the same `cwd`, `agent_id`, `model`, `effort` and `units`, as they were when the factory started, and:
 
-- `group`, `blueprint_name` (`string`) and `started` (`bool`).
+- `group` (`string`, the factory's name and tab), `blueprint_name` (`string`), `started` (`bool`) and `created_at_ms` (`u64?`, when it was started from its blueprint, omitted for factories of earlier versions).
 - `unit_sessions`: `{ "unit_title", "agent_id", "session_id", "removed"?, "replaced"? }` for each session that works or has worked as a Unit, so one title can appear several times. `removed` is `true` if the Unit was removed since, `replaced` if a newer session works as the Unit now; both are omitted otherwise. A Unit's current session has neither.
+- `manager_sessions`: `{ "agent_id", "session_id" }` for each session launched as the Manager, the newest last. It lacks Managers launched by earlier versions, until the user moves one to another tab.
 - `launched_models`: `{ "agent_id", "session_id", "model", "effort"? }` for each session, the Manager's included, that was launched with a model. An entry goes away when another model is picked for that session.
 
-Both lists are omitted when empty.
+Each list is omitted when empty.
 
-`start` prints what this call launched:
+`start` and `start-missing` print what this call launched:
 
 ```json
 {
-  "factory": "Acme",
+  "factory": "Acme 2",
+  "blueprint": "Acme",
   "launched": [
     {
       "role": "manager",
@@ -264,3 +266,25 @@ Both lists are omitted when empty.
 
 - `role`: `"manager"` or `"unit"`.
 - `result.session_id` is omitted for a session that did not appear within 30 s. That session is not in the factory.
+
+`whoami` prints the session that runs it, and the factory's sessions:
+
+```json
+{
+  "factory": "Acme",
+  "session": { "agent_id": "claude-code", "session_id": "..." },
+  "role": "unit",
+  "unit": "Backend API",
+  "manager": { "agent_id": "claude-code", "session_id": "...", "status": "idle" },
+  "units": [
+    {
+      "title": "Backend API",
+      "session": { "agent_id": "claude-code", "session_id": "...", "status": "working" }
+    }
+  ]
+}
+```
+
+- `role`: `"manager"`, `"unit"`, or `null` if the session is not part of this factory. `unit` is `null` unless it is a Unit.
+- `manager` is `null` until the Manager's session is open and found. One that has not joined the factory yet is found only if its agent reports that it started after the factory; the same goes for `units[].session`.
+- `units[].session` is `null` until the Unit has a session. It can be closed (`"status": "close"`).

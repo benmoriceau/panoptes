@@ -100,6 +100,7 @@ fn active_summary_lines(app: &App) -> usize {
     resolved_summary_lines(
         &app.active_tab,
         &app.tab_groups,
+        &app.factories,
         &app.group_summaries,
         &app.state.sessions,
     )

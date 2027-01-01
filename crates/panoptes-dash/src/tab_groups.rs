@@ -8,14 +8,15 @@
 //! [`TabGroupStore::assign_session`] and [`TabGroupStore::delete_group`] only validate and
 //! change memory. [`TabGroupStore::save`] writes the whole store as JSON
 //! (`{"version": 1, "groups": [...], "assignments": [...]}`, the original `groups.json` format)
-//! to the [`StateFile`] it was loaded from; the TUI runs it as a background effect after each
-//! change.
+//! to the [`StateFile`] it was loaded from, together with what other processes have changed
+//! there ([`crate::changes`]); the TUI runs it as a background effect after each change.
 
+use crate::changes::{Changes, SharedStore, in_order, reloaded};
 use panoptes_dash_core::state_file::{StateFile, StateFileError};
 use panoptes_dash_protocol::SessionEndpoint;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Maximum length (in Unicode scalar values) allowed for a tab group name.
@@ -54,6 +55,17 @@ pub enum TabGroupError {
     },
 }
 
+/// Why [`TabGroupStore::save_new_group`] failed.
+#[derive(Debug, Error)]
+pub enum NewGroupError {
+    /// The name cannot be used.
+    #[error(transparent)]
+    Name(#[from] TabGroupError),
+    /// The file could not be locked or saved.
+    #[error(transparent)]
+    File(#[from] StateFileError),
+}
+
 /// On-disk association between a session tile and its tab group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TileAssignment {
@@ -70,7 +82,7 @@ struct GroupControlPlane {
     session_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct PersistedGroupsFile {
     #[serde(default = "default_version")]
     version: u32,
@@ -100,8 +112,21 @@ pub struct TabGroupStore {
     /// Sessions of a tab group that another one has replaced as its control plane, with the
     /// canonical name of that group.
     replaced_control_planes: BTreeMap<SessionEndpoint, String>,
+    /// What the file does not have yet.
+    unsaved: UnsavedTabs,
     /// `None` for a store that lives in memory only.
     file: Option<StateFile>,
+}
+
+/// The [`Changes`] of each part of a [`TabGroupStore`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnsavedTabs {
+    /// Number of the last change, in any part.
+    revision: u64,
+    groups: Changes<String, String>,
+    assignments: Changes<SessionEndpoint, String>,
+    control_planes: Changes<String, SessionEndpoint>,
+    replaced_control_planes: Changes<SessionEndpoint, String>,
 }
 
 impl TabGroupStore {
@@ -111,13 +136,113 @@ impl TabGroupStore {
     }
 
     fn empty(file: Option<StateFile>) -> Self {
+        Self::from_saved(PersistedGroupsFile::default(), file)
+    }
+
+    /// Sanitizes `saved`; see [`Self::load_from_path`].
+    fn from_saved(saved: PersistedGroupsFile, file: Option<StateFile>) -> Self {
+        let groups = sanitize_loaded_groups(saved.groups);
+        let assignments = sanitize_loaded_assignments(saved.assignments, &groups);
+        let mut control_planes = sanitize_loaded_control_planes(saved.control_planes, &groups);
+        control_planes.retain(|group, ep| assignments.get(ep).is_none_or(|at| at == group));
+        let mut replaced_control_planes =
+            sanitize_loaded_assignments(saved.replaced_control_planes, &groups);
+        replaced_control_planes.retain(|ep, group| assignments.get(ep) == Some(group));
         Self {
-            groups: Vec::new(),
-            assignments: BTreeMap::new(),
-            control_planes: BTreeMap::new(),
-            replaced_control_planes: BTreeMap::new(),
+            unsaved: UnsavedTabs {
+                revision: 0,
+                groups: Changes::since(&by_lower_name(&groups)),
+                assignments: Changes::since(&assignments),
+                control_planes: Changes::since(&control_planes),
+                replaced_control_planes: Changes::since(&replaced_control_planes),
+            },
+            groups,
+            assignments,
+            control_planes,
+            replaced_control_planes,
             file,
         }
+    }
+
+    fn load(file: &StateFile) -> Result<Option<Self>, StateFileError> {
+        let saved = file.load::<PersistedGroupsFile>(FILE_VERSION)?;
+        Ok(saved.map(|saved| Self::from_saved(saved, Some(file.clone()))))
+    }
+
+    /// The file this store is saved to, if any.
+    pub fn persist_path(&self) -> Option<&Path> {
+        self.file.as_ref().map(StateFile::path)
+    }
+
+    /// Notes what was changed since the last call. Before a clone is saved in the background, so
+    /// that later changes are told apart from the ones it saves.
+    pub fn note_changes(&mut self) {
+        let next = self.unsaved.revision + 1;
+        let unsaved = &mut self.unsaved;
+        let changed = [
+            unsaved.groups.note(&by_lower_name(&self.groups), next),
+            unsaved.assignments.note(&self.assignments, next),
+            unsaved.control_planes.note(&self.control_planes, next),
+            unsaved
+                .replaced_control_planes
+                .note(&self.replaced_control_planes, next),
+        ];
+        if changed.contains(&true) {
+            unsaved.revision = next;
+        }
+    }
+
+    /// Takes over `saved`, which is a saved clone of this store or what is in the file now,
+    /// except for what was changed here since.
+    pub fn take_over(&mut self, saved: &Self) {
+        self.note_changes();
+        let settled = saved.unsaved.revision;
+        let unsaved = &self.unsaved;
+        let lower = |name: &String| name.to_ascii_lowercase();
+        let groups = unsaved.groups.merge(
+            &by_lower_name(&self.groups),
+            &by_lower_name(&saved.groups),
+            settled,
+        );
+        let merged = Self {
+            groups: if unsaved.groups.any_after(settled) {
+                in_order(groups, &self.groups, &saved.groups, lower)
+            } else {
+                in_order(groups, &saved.groups, &[], lower)
+            },
+            assignments: unsaved
+                .assignments
+                .merge(&self.assignments, &saved.assignments, settled),
+            control_planes: unsaved.control_planes.merge(
+                &self.control_planes,
+                &saved.control_planes,
+                settled,
+            ),
+            replaced_control_planes: unsaved.replaced_control_planes.merge(
+                &self.replaced_control_planes,
+                &saved.replaced_control_planes,
+                settled,
+            ),
+            unsaved: self.unsaved.clone(),
+            file: self.file.clone(),
+        };
+        // One side may have deleted the tab that the other has put a session into.
+        let clean = Self::from_saved(merged.to_saved(), self.file.clone());
+        *self = Self {
+            unsaved: merged.unsaved,
+            ..clean
+        };
+        self.settle(settled);
+    }
+
+    fn settle(&mut self, settled: u64) {
+        let unsaved = &mut self.unsaved;
+        unsaved.groups.settle(&by_lower_name(&self.groups), settled);
+        unsaved.assignments.settle(&self.assignments, settled);
+        unsaved.control_planes.settle(&self.control_planes, settled);
+        unsaved
+            .replaced_control_planes
+            .settle(&self.replaced_control_planes, settled);
     }
 
     /// Default persistence path: `panoptes/groups.json` under the OS config dir
@@ -138,29 +263,14 @@ impl TabGroupStore {
     ///
     /// A missing file gives an empty store and no warning. A file that cannot be read or used
     /// gives an empty store plus the error as a non-fatal warning; [`Self::save`] then keeps
-    /// that file. Loaded data is sanitized: reserved, empty and case-insensitively duplicate
-    /// names are dropped, long names are truncated, and assignments to unknown groups or with
+    /// that file. Loaded data is sanitized: reserved, empty and duplicate names (ignoring
+    /// ASCII case) are dropped, long names are truncated, and assignments to unknown groups or with
     /// empty IDs are dropped.
     pub fn load_from_path(path: PathBuf) -> (Self, Option<StateFileError>) {
         let file = StateFile::new(path);
-        match file.load::<PersistedGroupsFile>(FILE_VERSION) {
+        match Self::load(&file) {
+            Ok(Some(store)) => (store, None),
             Ok(None) => (Self::empty(Some(file)), None),
-            Ok(Some(saved)) => {
-                let groups = sanitize_loaded_groups(saved.groups);
-                let assignments = sanitize_loaded_assignments(saved.assignments, &groups);
-                let control_planes = sanitize_loaded_control_planes(saved.control_planes, &groups);
-                let mut replaced_control_planes =
-                    sanitize_loaded_assignments(saved.replaced_control_planes, &groups);
-                replaced_control_planes.retain(|ep, group| assignments.get(ep) == Some(group));
-                let store = Self {
-                    groups,
-                    assignments,
-                    control_planes,
-                    replaced_control_planes,
-                    file: Some(file),
-                };
-                (store, None)
-            }
             Err(err) => (Self::empty(Some(file)), Some(err)),
         }
     }
@@ -277,6 +387,37 @@ impl TabGroupStore {
         Ok(name)
     }
 
+    /// Creates a tab group as [`Self::create_group`] does and saves it. Of several processes that
+    /// do so with one name, only the first succeeds.
+    ///
+    /// # Errors
+    /// The name cannot be used, or the file could not be saved.
+    pub fn save_new_group(&mut self, raw_name: &str) -> Result<String, NewGroupError> {
+        self.save_with(|store| Ok(store.create_group(raw_name)?))
+    }
+
+    /// Saves as [`SharedStore::save`] does, after making `change` to what is in the file now.
+    /// Saves nothing if that fails.
+    fn save_with<T, E: From<StateFileError>>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.note_changes();
+        let Some(file) = self.file.clone() else {
+            return change(self);
+        };
+        let _lock = file.lock_exclusive()?;
+        // A missing or damaged file has nothing to take over, and saving keeps a damaged one.
+        if let Ok(Some(on_disk)) = Self::load(&file) {
+            self.take_over(&on_disk);
+        }
+        let result = change(self)?;
+        self.note_changes();
+        file.save(&self.to_saved())?;
+        self.settle(self.unsaved.revision);
+        Ok(result)
+    }
+
     /// Assigns a session tile to `Some(group)` (replacing any prior tab group) or unassigns it
     /// (`None`). The name is matched ignoring ASCII case.
     ///
@@ -340,16 +481,8 @@ impl TabGroupStore {
             })
     }
 
-    /// Writes the store atomically to the file it was loaded from (a no-op for an in-memory
-    /// store).
-    ///
-    /// # Errors
-    /// As [`StateFile::save`]; what was in the file is then kept.
-    pub fn save(&self) -> Result<(), StateFileError> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        file.save(&PersistedGroupsFile {
+    fn to_saved(&self) -> PersistedGroupsFile {
+        PersistedGroupsFile {
             version: FILE_VERSION,
             groups: self.groups.clone(),
             assignments: to_entries(&self.assignments),
@@ -363,8 +496,24 @@ impl TabGroupStore {
                 })
                 .collect(),
             replaced_control_planes: to_entries(&self.replaced_control_planes),
-        })
+        }
     }
+}
+
+impl SharedStore for TabGroupStore {
+    /// Does nothing for an in-memory store.
+    fn save(&mut self) -> Result<(), StateFileError> {
+        self.save_with(|_| Ok(()))
+    }
+
+    fn reload(path: PathBuf) -> Option<Self> {
+        reloaded(Self::load(&StateFile::new(path)))
+    }
+}
+
+fn by_lower_name(groups: &[String]) -> BTreeMap<String, String> {
+    let keyed = |name: &String| (name.to_ascii_lowercase(), name.clone());
+    groups.iter().map(keyed).collect()
 }
 
 fn to_entries(sessions: &BTreeMap<SessionEndpoint, String>) -> Vec<TileAssignment> {
@@ -407,7 +556,7 @@ fn sanitize_loaded_groups(raw_groups: Vec<String>) -> Vec<String> {
         }
         let capped: String = clean.chars().take(MAX_TAB_GROUP_NAME_CHARS).collect();
         let capped = capped.trim().to_string();
-        if !capped.is_empty() && seen_lower.insert(capped.to_lowercase()) {
+        if !capped.is_empty() && seen_lower.insert(capped.to_ascii_lowercase()) {
             groups.push(capped);
         }
     }
@@ -498,18 +647,14 @@ mod tests {
         (dir, store)
     }
 
-    /// A store whose target path is a directory, so every save fails at the rename.
+    /// A store whose target path is a directory, so every save is refused.
     fn unsaveable_store() -> (TempDir, TabGroupStore) {
         let dir = tempdir().unwrap();
         let bad_path = dir.path().join("groups.json");
         fs::create_dir_all(&bad_path).unwrap();
-        let store = TabGroupStore {
-            groups: vec!["Existing".to_string()],
-            assignments: BTreeMap::from([(endpoint("a", "s1"), "Existing".to_string())]),
-            control_planes: BTreeMap::new(),
-            replaced_control_planes: BTreeMap::new(),
-            file: Some(StateFile::new(bad_path)),
-        };
+        let mut store = TabGroupStore::empty(Some(StateFile::new(bad_path)));
+        store.create_group("Existing").unwrap();
+        store.assign_session("a", "s1", Some("Existing")).unwrap();
         (dir, store)
     }
 
@@ -686,6 +831,32 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_can_be_created_survives_the_save() {
+        let (_dir, path, mut store) = persisted_store();
+        for name in ["École", "école"] {
+            store.create_group(name).unwrap();
+            store.save().unwrap();
+        }
+        assert_eq!(store.groups(), ["École", "école"]);
+        assert_eq!(TabGroupStore::load_from_path(path).0.groups().len(), 2);
+    }
+
+    #[test]
+    fn a_name_saved_by_another_process_is_not_given_out_again() {
+        let (_dir, path, mut first) = persisted_store();
+        let mut second = TabGroupStore::load_from_path(path.clone()).0;
+        assert_eq!(first.save_new_group(" Web ").unwrap(), "Web");
+        let refused = second.save_new_group("web").unwrap_err();
+        assert!(matches!(
+            refused,
+            NewGroupError::Name(TabGroupError::AlreadyExists { existing }) if existing == "Web"
+        ));
+        assert_eq!(second.save_new_group("Web 2").unwrap(), "Web 2");
+        let saved = TabGroupStore::load_from_path(path).0;
+        assert_eq!(saved.groups(), ["Web", "Web 2"]);
+    }
+
+    #[test]
     fn saved_file_format_is_stable() {
         let (_dir, path, mut store) = persisted_store();
         store.create_group("UI").unwrap();
@@ -715,11 +886,84 @@ mod tests {
         let (dir, _path, mut store) = persisted_store();
         store.create_group("UI").unwrap();
         store.save().unwrap();
-        let names: Vec<_> = fs::read_dir(dir.path().join("nested"))
+        let mut names: Vec<_> = fs::read_dir(dir.path().join("nested"))
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, ["groups.json"]);
+        names.sort();
+        assert_eq!(names, ["groups.json", "groups.json.lock"]);
+    }
+
+    #[test]
+    fn two_stores_on_one_file_keep_what_each_has_changed() {
+        let (_dir, path, mut first) = persisted_store();
+        for group in ["Acme", "Gone", "Plain"] {
+            first.create_group(group).unwrap();
+        }
+        let ids = ["m1", "s1", "s2"];
+        for id in ids {
+            first.assign_session(AGENT, id, Some("Plain")).unwrap();
+        }
+        let manager = |id| Some(endpoint(AGENT, id));
+        first.set_control_plane("Acme", manager("m1")).unwrap();
+        first.save().unwrap();
+
+        let open = || TabGroupStore::load_from_path(path.clone()).0;
+        let mut second = open();
+        second.create_group("Acme 2").unwrap();
+        second.set_control_plane("Acme 2", manager("m2")).unwrap();
+        second.assign_session(AGENT, "s1", Some("Acme")).unwrap();
+        second.delete_group("Gone").unwrap();
+        second.save().unwrap();
+
+        first.create_group("Last").unwrap();
+        first.assign_session(AGENT, "s2", None).unwrap();
+        // Its tab is gone, so this has nowhere to go.
+        first.assign_session(AGENT, "s3", Some("Gone")).unwrap();
+        first.set_control_plane("Acme", manager("m3")).unwrap();
+        first.save().unwrap();
+
+        let saved = open();
+        assert_eq!(saved.groups(), ["Acme", "Plain", "Last", "Acme 2"]);
+        assert_eq!(first.groups(), saved.groups());
+        for (id, group) in [
+            ("m1", Some("Acme")),
+            ("m2", Some("Acme 2")),
+            ("m3", Some("Acme")),
+            ("s1", Some("Acme")),
+            ("s2", None),
+            ("s3", None),
+        ] {
+            assert_eq!(saved.group_for(AGENT, id), group, "{id}");
+            assert_eq!(first.group_for(AGENT, id), group, "{id}");
+        }
+        for (group, id) in [("Acme", "m3"), ("Acme 2", "m2")] {
+            assert_eq!(saved.control_plane_for(group), manager(id).as_ref());
+        }
+        assert!(saved.was_control_plane(AGENT, "m1"));
+
+        second.save().unwrap();
+        assert_eq!(open(), saved);
+    }
+
+    #[test]
+    fn a_manager_moved_away_here_is_no_manager_there_any_more() {
+        let (_dir, path, mut first) = persisted_store();
+        first.create_group("Acme").unwrap();
+        first.create_group("Plain").unwrap();
+        first.assign_session(AGENT, "m", Some("Plain")).unwrap();
+        first.save().unwrap();
+        let (mut second, _) = TabGroupStore::load_from_path(path.clone());
+        let manager = Some(endpoint(AGENT, "m"));
+        second.set_control_plane("Acme", manager).unwrap();
+        second.save().unwrap();
+        first.assign_session(AGENT, "m", None).unwrap();
+        first.assign_session(AGENT, "m", Some("Plain")).unwrap();
+        first.note_changes();
+        first.assign_session(AGENT, "m", None).unwrap();
+        first.save().unwrap();
+        let (saved, _) = TabGroupStore::load_from_path(path);
+        assert_eq!(saved.group_for(AGENT, "m"), None);
     }
 
     /// The files next to `path` that hold what a save moved out of its way, sorted by name.
@@ -784,16 +1028,16 @@ mod tests {
             "{warning:?}"
         );
 
-        // Even once the file is readable again: the store never saw what is in it.
-        fs::remove_dir(&path).unwrap();
-        fs::write(&path, r#"{"groups": ["Backend"]}"#).unwrap();
         store.create_group("One").unwrap();
         let err = store.save().unwrap_err();
         assert!(matches!(err, StateFileError::NeverRead { .. }), "{err:?}");
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            r#"{"groups": ["Backend"]}"#
-        );
+
+        // Once it is readable again, a save adds to what is in it.
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, r#"{"groups": ["Backend"]}"#).unwrap();
+        store.save().unwrap();
+        let (reloaded, _) = TabGroupStore::load_from_path(path);
+        assert_eq!(reloaded.groups(), ["One", "Backend"]);
     }
 
     #[test]
@@ -858,7 +1102,7 @@ mod tests {
         let (_dir, mut store) = unsaveable_store();
         store.create_group("NewGrp").unwrap();
         let err = store.save().unwrap_err();
-        assert!(matches!(err, StateFileError::Replace { .. }), "{err:?}");
+        assert!(matches!(err, StateFileError::NeverRead { .. }), "{err:?}");
         assert_eq!(store.groups(), ["Existing", "NewGrp"]);
         assert!(store.file.is_some_and(|file| file.path().is_dir()));
     }

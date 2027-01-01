@@ -1,0 +1,28 @@
+---
+source: crates/panoptes-dash/src/tui/app/tests.rs
+expression: "crate::tui::test_support::render_screen(&mut app, 80, 24)"
+---
+ ⚡ PANOPTES  │ Total: 4  ◆ waiting for input: 1  ⚙ working: 1  ● idle: 1  ○ clo
+ Providers: Agent Alpha, Agent Beta, Claude Code  │  Filter: all  │  Sort: stabl
+  1: All (4)   2: Ungrouped (2)   3: ❖ Acme (2)   4: ❖ Acme 2 (0)  ›
+───╔ ❖ Factories ═══════════════════════════════════════════════════════════╗───
+╭ S║Saved blueprints (❖), and below each the factories started from it:     ║──╮
+│ T║                                                                        ║  │
+╰──║▶ ❖ Acme · 2 units                                                      ║──╯
+┏ ▶║      Acme · 1 of 3 sessions open                                       ║━━┓
+┃◆ ║      Acme 2 · 0 of 2 sessions open · differs from blueprint · /srv/oth…║  ┃
+┃Bu║      Website · 0 of 1 sessions open · blueprint deleted                ║  ┃
+┃  ║                                                                        ║  ┃
+┃ID║[jk/↓↑] Select    [Enter] Start    [n] New    [e] Edit    [D] Del       ║  ┃
+┃Ct║                                                                        ║  ┃
+┃/t║                                                                        ║  ┃
+┃  ║                                                                        ║  ┃
+┗━━║                                                                        ║━━┛
+╭ A║                                                                        ║] ╮
+│⠋ ║                                                                        ║  │
+│Sn║                                                                        ║  │
+│  ║                                                                        ║  │
+│ID╚════════════════════════════════════════════════════════════════════════╝  │
+│Ctx: 159.4k/1M (16%) • Tok: 5.08M • $5.46                                     │
+│/tmp/snake • pid:75177 • just now                                             │
+ q: Quit • hjkl: Move • Enter: Open • m: Msg • s: Switch • R: Restart • M: Model

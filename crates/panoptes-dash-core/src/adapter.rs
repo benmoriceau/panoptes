@@ -262,6 +262,12 @@ pub trait AgentAdapter: Send + Sync {
         .into())
     }
 
+    /// The environment variable in which the agent tells the commands it runs what session they
+    /// belong to, if it has one.
+    fn session_id_var(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Optional graceful shutdown hook.
     async fn shutdown(&self) {}
 }
@@ -455,6 +461,11 @@ mod tests {
             err,
             AdapterError::SetModel(SetModelError::Unsupported { agent_id }) if agent_id == "mini"
         ));
+    }
+
+    #[test]
+    fn default_session_id_var_is_none() {
+        assert_eq!(minimal().session_id_var(), None);
     }
 
     #[tokio::test]

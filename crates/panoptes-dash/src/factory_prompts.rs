@@ -37,7 +37,7 @@ pub fn factory_manager_title(_factory_name: &str) -> String {
 /// The prompt is intentionally non-customizable and strictly restricts the manager to work
 /// dispatch and inter-session message forwarding.
 pub fn factory_manager_prompt(factory_name: &str, units: &[UnitSpec]) -> String {
-    let unit_catalog = format_unit_catalog(units);
+    let unit_catalog = format_unit_catalog(factory_name, units);
     let prompt = format!(
         "You are the Factory Manager (a strictly restricted Control Plane) for the panoptes \
          factory \"{factory_name}\".\n\
@@ -70,7 +70,8 @@ pub fn factory_manager_prompt(factory_name: &str, units: &[UnitSpec]) -> String 
          Your responsibilities:\n\
          1. Unit Registry: Wait for each defined Unit to register with you (`REGISTER: ...`). \
          Maintain a registry mapping each Unit title to its `session_id`, `agent_id`, status, \
-         and assigned work. Inspect live sessions with `panoptes list --json` when needed.\n\
+         and assigned work. Inspect their sessions with `panoptes factory whoami \"{factory_name}\" --json` \
+         when needed.\n\
          2. Dispatching & Forwarding: When the user asks for something:\n\
             - Match the request strictly against the defined Units listed above.\n\
             - If no available Unit matches, refuse using the MISSING-UNIT RULE above.\n\
@@ -89,7 +90,10 @@ pub fn factory_manager_prompt(factory_name: &str, units: &[UnitSpec]) -> String 
             - Only move a Unit back into `--idle` AFTER its work finishes.\n\
          \n\
          First steps:\n\
-         - Run `panoptes list --json` to discover your own session_id and any existing sessions.\n\
+         - Run `panoptes factory whoami \"{factory_name}\" --json`: `session` is your own session, \
+         and `units` are your Units with theirs. Sessions it does not list are not part of this \
+         factory, even if they have the same titles: never register or message them as your \
+         Units.\n\
          - Run `panoptes summary get \"{factory_name}\"` to inspect any previous summary.\n\
          - Publish your initial status with `panoptes summary set \"{factory_name}\" --idle \"<idle units or none>\"`.\n\
          - Acknowledge that you are active as the Factory Manager for \"{factory_name}\" and \
@@ -130,29 +134,37 @@ pub fn factory_unit_prompt(
         lines.join("\n")
     };
 
-    let register_section = match manager {
-        Some(ep) => format!(
-            "- The Factory Manager for \"{factory_name}\" is session `{id}` (agent: `{agent}`).\n\
-             - Immediately register yourself with the Factory Manager by running:\n\
-               `panoptes send --from <your_session_id> {id} \"REGISTER: <your_session_id> | Unit: {title} | ready\"`\n\
-             - Report `WORKING: <your_session_id> | Unit: {title} | <what you are doing>` BEFORE \
-             starting any task, and `DONE:` / `BLOCKED:` afterwards via `panoptes send --from \
-             <your_session_id> {id} ...`.",
-            id = ep.session_id,
-            agent = ep.agent_id,
-            title = unit.title,
+    let whoami = format!("`panoptes factory whoami \"{factory_name}\" --json`");
+    let (find_manager, manager_id) = match manager {
+        Some(ep) => (
+            format!(
+                "- The Factory Manager for \"{factory_name}\" is session `{}` (agent: `{}`).\n\
+                 - Run {whoami} to get your own session_id (`session.session_id`).",
+                ep.session_id, ep.agent_id
+            ),
+            ep.session_id.as_str(),
         ),
-        None => format!(
-            "- Run `panoptes list --json` to find your own session_id and the \"{FACTORY_MANAGER_TITLE}\" \
-             session for factory \"{factory_name}\".\n\
-             - Immediately register yourself with the Factory Manager by running:\n\
-               `panoptes send --from <your_session_id> <manager_session_id> \"REGISTER: <your_session_id> | Unit: {title} | ready\"`\n\
-             - Report `WORKING: <your_session_id> | Unit: {title} | <what you are doing>` BEFORE \
-             starting any task, and `DONE:` / `BLOCKED:` afterwards via `panoptes send --from \
-             <your_session_id> <manager_session_id> ...`.",
-            title = unit.title,
+        None => (
+            format!(
+                "- Run {whoami} to get your own session_id (`session.session_id`) and your Factory \
+                 Manager's (`manager.session_id`).\n\
+                 - The Factory Manager may start after you: while `manager` is `null`, or if the \
+                 command fails, run it again every few seconds. NEVER pick a Factory Manager by its \
+                 title, in `panoptes list` or elsewhere: other factories have one with the same \
+                 title."
+            ),
+            "<manager_session_id>",
         ),
     };
+    let register_section = format!(
+        "{find_manager}\n\
+         - Immediately register yourself with the Factory Manager by running:\n\
+           `panoptes send --from <your_session_id> {manager_id} \"REGISTER: <your_session_id> | Unit: {title} | ready\"`\n\
+         - Report `WORKING: <your_session_id> | Unit: {title} | <what you are doing>` BEFORE \
+         starting any task, and `DONE:` / `BLOCKED:` afterwards via `panoptes send --from \
+         <your_session_id> {manager_id} ...`.",
+        title = unit.title,
+    );
 
     let prompt = format!(
         "{WORKER_REGISTRATION_PREFIX}\n\
@@ -181,7 +193,7 @@ pub fn factory_unit_prompt(
     cap_to_message_limit(prompt)
 }
 
-fn format_unit_catalog(units: &[UnitSpec]) -> String {
+fn format_unit_catalog(factory_name: &str, units: &[UnitSpec]) -> String {
     if units.is_empty() {
         return "- (none defined yet — refuse all work requests until a Unit is added)".to_string();
     }
@@ -216,7 +228,7 @@ fn format_unit_catalog(units: &[UnitSpec]) -> String {
     }
     if omitted > 0 {
         out.push_str(&format!(
-            "- ... (+{omitted} additional units; inspect with `panoptes list --json`)\n"
+            "- ... (+{omitted} additional units; see `panoptes factory whoami \"{factory_name}\"`)\n"
         ));
     }
     out.trim_end().to_string()
@@ -280,6 +292,8 @@ mod tests {
         assert!(prompt.contains("panoptes send --from"));
         assert!(prompt.contains("NEVER use agent-native"));
         assert!(prompt.contains("panoptes summary set \"Acme\""));
+        assert!(prompt.contains("`panoptes factory whoami \"Acme\" --json`"));
+        assert!(!prompt.contains("panoptes list"));
         assert!(sanitize_message(&prompt).is_ok());
     }
 
@@ -326,7 +340,8 @@ mod tests {
         assert!(enabled.contains("/docs/a.md"));
         assert!(enabled.contains("/docs/b.md"));
         assert!(enabled.contains("Work in sub-unit: ENABLED"));
-        assert!(enabled.contains("mgr-123"));
+        assert!(enabled.contains("panoptes send --from <your_session_id> mgr-123"));
+        assert!(enabled.contains("`panoptes factory whoami \"Acme\" --json`"));
         assert!(sanitize_message(&enabled).is_ok());
 
         let disabled = factory_unit_prompt("Acme", &sample_unit(false, vec![]), None);
@@ -334,7 +349,10 @@ mod tests {
         assert!(disabled.contains("Attached documents: none."));
         assert!(disabled.contains("Work in sub-unit: DISABLED"));
         assert!(disabled.contains("Do NOT spawn sub-agents"));
-        assert!(disabled.contains("Factory Manager"));
+        assert!(disabled.contains("`panoptes factory whoami \"Acme\" --json`"));
+        assert!(disabled.contains("while `manager` is `null`"));
+        assert!(disabled.contains("NEVER pick a Factory Manager by its title"));
+        assert!(!disabled.contains("panoptes list --json"));
         assert!(sanitize_message(&disabled).is_ok());
     }
 

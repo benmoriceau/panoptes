@@ -3,6 +3,7 @@
 use super::composer::MessageComposer;
 use super::conversation::{ConversationView, Transcript};
 use super::header::{DetailHeader, ScrollPosition};
+use crate::factories::FactoryStore;
 use crate::format::ClockZone;
 use crate::tab_groups::TabGroupStore;
 use crate::text::truncate_end;
@@ -37,6 +38,8 @@ pub struct DetailModal<'a> {
     pub state: &'a DashboardState,
     /// Tab groups (for the tab group badge).
     pub groups: &'a TabGroupStore,
+    /// Factories (for the mark of their Manager).
+    pub factories: &'a FactoryStore,
     /// Whether tool calls are shown (for the toggle's hint).
     pub show_tools: bool,
     /// Current notice.
@@ -121,7 +124,7 @@ impl Widget for DetailModal<'_> {
         );
         DetailHeader {
             session,
-            group: tab_group_badge(self.groups, t, session),
+            group: tab_group_badge(self.groups, self.factories, t, session),
             peers: &peers,
             message_count: self
                 .detail

@@ -89,8 +89,8 @@ impl Widget for DashboardScreen<'_> {
             && let Some(factory_name) = app.active_factory_name()
         {
             let manager_online = app
-                .tab_groups
-                .control_plane_for(factory_name)
+                .factories
+                .manager_of(&app.tab_groups, factory_name)
                 .and_then(|cp| {
                     state
                         .sessions
@@ -124,6 +124,7 @@ impl Widget for DashboardScreen<'_> {
                 providers: &state.providers,
                 links: &state.links,
                 groups: &app.tab_groups,
+                factories: &app.factories,
                 selected: frame.selected,
                 scroll_y: app.grid.scroll_y,
                 spinner_frame: app.spinner_idx,
@@ -165,6 +166,7 @@ impl Widget for DashboardScreen<'_> {
                         detail,
                         state,
                         groups: &app.tab_groups,
+                        factories: &app.factories,
                         show_tools: view.show_tools,
                         notice: app.notice.as_ref(),
                         now_ms,
@@ -214,6 +216,8 @@ impl Widget for DashboardScreen<'_> {
             Modal::Factory(modal) => FactoryModal {
                 state: modal,
                 store: &app.factories,
+                tab_groups: &app.tab_groups,
+                sessions: &app.state.sessions,
                 providers: &app.state.providers,
                 theme,
             }

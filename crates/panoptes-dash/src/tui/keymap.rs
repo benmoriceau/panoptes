@@ -991,11 +991,11 @@ pub static NEW_SESSION: &[Binding<NewSessionCommand>] = {
 /// Commands of the factory blueprints list view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FactoryListCommand {
-    /// Highlight the next blueprint.
+    /// Highlight the next row.
     SelectNext,
-    /// Highlight the previous blueprint.
+    /// Highlight the previous row.
     SelectPrev,
-    /// Start the highlighted blueprint.
+    /// Start a factory from the highlighted blueprint, or what the highlighted factory is missing.
     Start,
     /// Create a new blueprint.
     NewBlueprint,
@@ -1034,6 +1034,54 @@ pub static FACTORY_LIST: &[Binding<FactoryListCommand>] = {
         Binding::new(&[K::key(KeyCode::Esc), K::ch('q')], C::Close)
             .hint("Close")
             .show_keys(1),
+    ]
+};
+
+/// Commands of the dialog that starts another factory from a blueprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewFactoryCommand {
+    /// Start the factory.
+    Start,
+    /// Focus the other input.
+    SwitchField,
+    /// Return to where the dialog was opened.
+    Back,
+    /// Edit the focused input.
+    Edit(EditCommand),
+}
+
+/// Bindings of the dialog that starts another factory from a blueprint.
+pub static NEW_FACTORY: &[Binding<NewFactoryCommand>] = {
+    use EditCommand as E;
+    use KeySpec as K;
+    use NewFactoryCommand as C;
+    &[
+        Binding::new(&[K::key(KeyCode::Enter)], C::Start)
+            .hint("Start")
+            .tone(HintTone::Primary),
+        Binding::new(
+            &[
+                K::key(KeyCode::Tab),
+                K::key(KeyCode::BackTab),
+                K::key(KeyCode::Up),
+                K::key(KeyCode::Down),
+            ],
+            C::SwitchField,
+        )
+        .hint("Field")
+        .show_keys(1),
+        Binding::new(&[K::key(KeyCode::Esc)], C::Back).hint("Back"),
+        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(
+            &[K::key(KeyCode::Home), K::ctrl('a')],
+            C::Edit(E::LineStart),
+        ),
+        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
+        Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
     ]
 };
 
@@ -1282,6 +1330,7 @@ mod tests {
     #[test]
     fn factory_tables_are_unambiguous() {
         assert_unambiguous(FACTORY_LIST);
+        assert_unambiguous(NEW_FACTORY);
         assert_unambiguous(FACTORY_BLUEPRINT);
         assert_unambiguous(FACTORY_UNIT);
     }
