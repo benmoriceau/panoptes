@@ -252,8 +252,8 @@ impl TabGroupStore {
     ///
     /// A missing file gives an empty store and no warning. A file that cannot be read or used
     /// gives an empty store plus the error as a non-fatal warning; [`Self::save`] then keeps
-    /// that file. Loaded data is sanitized: reserved, empty and case-insensitively duplicate
-    /// names are dropped, long names are truncated, and assignments to unknown groups or with
+    /// that file. Loaded data is sanitized: reserved, empty and duplicate names (ignoring
+    /// ASCII case) are dropped, long names are truncated, and assignments to unknown groups or with
     /// empty IDs are dropped.
     pub fn load_from_path(path: PathBuf) -> (Self, Option<StateFileError>) {
         let file = StateFile::new(path);
@@ -525,7 +525,7 @@ fn sanitize_loaded_groups(raw_groups: Vec<String>) -> Vec<String> {
         }
         let capped: String = clean.chars().take(MAX_TAB_GROUP_NAME_CHARS).collect();
         let capped = capped.trim().to_string();
-        if !capped.is_empty() && seen_lower.insert(capped.to_lowercase()) {
+        if !capped.is_empty() && seen_lower.insert(capped.to_ascii_lowercase()) {
             groups.push(capped);
         }
     }
@@ -797,6 +797,17 @@ mod tests {
         assert_eq!(reloaded.groups(), ["Infra", "UI"]);
         assert_eq!(reloaded.group_for(AGENT, "sess-1"), Some("Infra"));
         assert_eq!(reloaded.group_for("opencode", "sess-2"), Some("UI"));
+    }
+
+    #[test]
+    fn a_name_that_can_be_created_survives_the_save() {
+        let (_dir, path, mut store) = persisted_store();
+        for name in ["École", "école"] {
+            store.create_group(name).unwrap();
+            store.save().unwrap();
+        }
+        assert_eq!(store.groups(), ["École", "école"]);
+        assert_eq!(TabGroupStore::load_from_path(path).0.groups().len(), 2);
     }
 
     #[test]
