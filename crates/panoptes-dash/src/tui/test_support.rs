@@ -7,7 +7,7 @@ use panoptes_dash_core::adapter::{
 };
 use panoptes_dash_core::engine::{ConversationService, DashboardEngine};
 use panoptes_dash_protocol::{
-    ConversationMessage, DashboardState, LinkDirection, MessageRole, PROTOCOL_VERSION,
+    ConversationMessage, DashboardState, LinkDirection, MessageRole, ModelOption, PROTOCOL_VERSION,
     ProviderManifest, SessionConversation, SessionEndpoint, SessionLink, SessionSnapshot,
     SessionStatus, SessionUsage, StatusCounts,
 };
@@ -137,6 +137,15 @@ impl SessionBuilder {
     /// The finished snapshot.
     pub fn build(self) -> SessionSnapshot {
         self.0
+    }
+}
+
+/// A model `id` with the given effort levels.
+pub fn model_option(id: &str, levels: &[&str]) -> ModelOption {
+    ModelOption {
+        id: id.into(),
+        display_name: None,
+        effort_levels: levels.iter().map(ToString::to_string).collect(),
     }
 }
 

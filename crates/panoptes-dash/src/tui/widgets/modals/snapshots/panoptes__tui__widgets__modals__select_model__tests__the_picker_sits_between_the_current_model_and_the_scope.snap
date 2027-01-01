@@ -1,0 +1,26 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/select_model.rs
+expression: "buffer_text(&render_widget(modal, 80, 24))"
+---
+
+  ╔ Select Model ════════════════════════════════════════════════════════════╗
+  ║Current model: opus                                                       ║
+  ║▶ Model:  (pick below or type custom model id)                            ║
+  ║  ▸ opus                                                                  ║
+  ║  Effort: default · [low] · high                                          ║
+  ║                                                                          ║
+  ║  Scope:  Selected session (worker)  [←/→/Space]                          ║
+  ║  Mode:   Restart session(s) (--model flag)  [←/→/Space]                  ║
+  ║                                                                          ║
+  ║[Enter] Apply    [Tab] Field    [↓] Select    [Esc] Cancel    [←→] Change ║
+  ║                                                                          ║
+  ║                                                                          ║
+  ║                                                                          ║
+  ║                                                                          ║
+  ║                                                                          ║
+  ║                                                                          ║
+  ║                                                                          ║
+  ║                                                                          ║
+  ║                                                                          ║
+  ║                                                                          ║
+  ╚══════════════════════════════════════════════════════════════════════════╝

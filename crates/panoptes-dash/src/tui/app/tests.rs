@@ -5,15 +5,16 @@ use super::events::RELOAD_AFTER_SEND;
 use crate::tab_groups::TabGroupStore;
 use crate::tui::action::{Action, AppEvent, Effect};
 use crate::tui::state::{
-    ActiveTab, ComposerState, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS, Notice,
+    ActiveTab, ComposerState, LoadTicket, Modal, ModelApplyMode, NOTICE_LONG_MS, NOTICE_MS, Notice,
     PENDING_ATTACHMENT_TTL_MS,
 };
 use crate::tui::test_support::{
     AGENT_ID, CLOSED_ID, FIXED_NOW_MS, IDLE_ID, SessionBuilder, WAITING_ID, WORKING_ID, act, app,
-    app_with_groups, conversation, ctrl, dashboard, endpoint, key, message, open_detail, press,
-    sample_dashboard, sample_sessions, select, selected_id, type_text,
+    app_with_groups, conversation, ctrl, dashboard, endpoint, key, message, model_option,
+    open_detail, press, sample_dashboard, sample_sessions, select, selected_id, type_text,
 };
 use crossterm::event::KeyCode;
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{
     DashboardState, MessageRole, SessionConversation, SessionEndpoint, SessionStatus,
 };
@@ -1741,7 +1742,7 @@ fn restart_modal_supports_single_and_bulk_scope_with_optional_model() {
     assert_eq!(effects.len(), 4);
     assert!(effects.iter().all(|e| matches!(
         e,
-        Effect::RestartSession { model, .. } if model.as_deref() == Some("opus")
+        Effect::RestartSession { choice, .. } if choice.model.as_deref() == Some("opus")
     )));
 }
 
@@ -1767,12 +1768,14 @@ fn select_model_modal_switches_live_or_restarts_for_single_or_all() {
             target: endpoint(IDLE_ID),
             label: "sess-idl".into(),
             model: "claude-opus-5-5".into(),
+            effort: None,
         }]
     );
 
     // Open again, type custom model, toggle scope to AllInTab and mode to Restart.
     press(&mut app, key(KeyCode::Char('M')));
     type_text(&mut app, "opus");
+    press(&mut app, key(KeyCode::Tab)); // Effort
     press(&mut app, key(KeyCode::Tab)); // Scope
     press(&mut app, key(KeyCode::Char(' '))); // AllInTab
     press(&mut app, key(KeyCode::Tab)); // Mode
@@ -1781,8 +1784,97 @@ fn select_model_modal_switches_live_or_restarts_for_single_or_all() {
     assert_eq!(effects.len(), 4);
     assert!(effects.iter().all(|e| matches!(
         e,
-        Effect::RestartSession { model, .. } if model.as_deref() == Some("opus")
+        Effect::RestartSession { choice, .. } if choice.model.as_deref() == Some("opus")
     )));
+}
+
+fn load_models(app: &mut App) {
+    let models = vec![
+        model_option("opus", &["low", "high"]),
+        model_option("sonnet", &["low"]),
+        model_option("haiku", &[]),
+    ];
+    handle(
+        app,
+        AppEvent::ModelsLoaded {
+            agent_id: AGENT_ID.into(),
+            result: Ok(models),
+        },
+    );
+}
+
+#[test]
+fn restart_dialog_passes_the_effort_and_drops_it_for_a_model_without_that_level() {
+    let mut app = app();
+    press(&mut app, key(KeyCode::Char('R')));
+    load_models(&mut app);
+    press(&mut app, key(KeyCode::Down)); // opus
+    press(&mut app, key(KeyCode::Tab)); // Effort
+    press(&mut app, key(KeyCode::Right)); // low
+    press(&mut app, key(KeyCode::Down)); // sonnet keeps low
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(
+        &effects[..],
+        [Effect::RestartSession { choice, .. }]
+            if *choice == ModelChoice::new(Some("sonnet"), Some("low"))
+    ));
+
+    press(&mut app, key(KeyCode::Char('R')));
+    load_models(&mut app);
+    press(&mut app, key(KeyCode::Down)); // opus
+    press(&mut app, key(KeyCode::Tab)); // Effort
+    press(&mut app, key(KeyCode::Right)); // low
+    press(&mut app, key(KeyCode::Up)); // no choice
+    press(&mut app, key(KeyCode::Up)); // haiku has no levels
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(
+        &effects[..],
+        [Effect::RestartSession { choice, .. }] if *choice == ModelChoice::new(Some("haiku"), None)
+    ));
+}
+
+#[test]
+fn picking_an_effort_moves_the_model_dialog_to_restart_and_back_on_request() {
+    let mut app = app();
+    select(&mut app, 2); // idle session on agent-alpha
+    press(&mut app, key(KeyCode::Char('M')));
+    load_models(&mut app);
+    press(&mut app, key(KeyCode::Tab)); // Effort
+    press(&mut app, key(KeyCode::Left)); // wraps to high
+    let Modal::SelectModel(dialog) = &app.modal else {
+        panic!("expected the model dialog");
+    };
+    assert_eq!(dialog.mode, ModelApplyMode::Restart);
+
+    press(&mut app, key(KeyCode::Tab)); // Scope
+    press(&mut app, key(KeyCode::Tab)); // Mode
+    press(&mut app, key(KeyCode::Char(' '))); // back to Live
+    let effects = press(&mut app, key(KeyCode::Enter));
+    assert!(matches!(
+        &effects[..],
+        [Effect::SetModel { model, effort, .. }]
+            if model == "opus" && effort.as_deref() == Some("high")
+    ));
+}
+
+#[test]
+fn the_model_dialog_preselects_the_model_and_level_of_a_slug() {
+    let mut app = app();
+    select(&mut app, 2);
+    press(&mut app, key(KeyCode::Char('M')));
+    let Modal::SelectModel(dialog) = &mut app.modal else {
+        panic!("expected the model dialog");
+    };
+    dialog.current_model = Some("opus-high".into());
+    load_models(&mut app);
+    let Modal::SelectModel(dialog) = &app.modal else {
+        panic!("expected the model dialog");
+    };
+    assert_eq!(
+        dialog.picker.choice(),
+        ModelChoice::new(Some("opus"), Some("high"))
+    );
+    assert_eq!(dialog.mode, ModelApplyMode::Live, "nothing was picked yet");
 }
 
 #[test]

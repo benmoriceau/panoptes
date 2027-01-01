@@ -15,9 +15,9 @@ use crate::tui::state::{
     find_session, neighbour_tab, numbered_tab, resumes_on_switch,
 };
 use panoptes_dash_core::error::SendError;
-use panoptes_dash_core::provider_support::process::validate_model_name;
 use panoptes_dash_core::terminal::{ensure_sendable, sanitize_message};
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot, SessionStatus, StartSessionParams};
+use std::convert::identity;
 use std::time::Duration;
 
 /// Grid width assumed for spatial navigation before the first frame is laid out.
@@ -812,15 +812,12 @@ impl App {
         let Modal::RestartSession(dialog) = &mut self.modal else {
             return Vec::new();
         };
-        let model = match dialog.chosen_model() {
-            Some(raw) => match validate_model_name(&raw) {
-                Ok(clean) => Some(clean),
-                Err(err) => {
-                    dialog.error = Some(err);
-                    return Vec::new();
-                }
-            },
-            None => None,
+        let choice = match dialog.picker.choice().validated(identity, identity) {
+            Ok(choice) => choice,
+            Err(err) => {
+                dialog.error = Some(err);
+                return Vec::new();
+            }
         };
         let scope = dialog.scope;
         let target = dialog.target.clone();
@@ -861,7 +858,7 @@ impl App {
                 Effect::RestartSession {
                     target,
                     label,
-                    model: model.clone(),
+                    choice: choice.clone(),
                     co_locate_with,
                 }
             })
@@ -910,6 +907,7 @@ impl App {
             self.active_tab_label(),
             eligible_count,
             default_mode,
+            can_restart,
         ));
         vec![Effect::LoadModels { agent_id }]
     }
@@ -920,16 +918,16 @@ impl App {
         let Modal::SelectModel(dialog) = &mut self.modal else {
             return Vec::new();
         };
-        let Some(raw_model) = dialog.chosen_model() else {
-            dialog.error = Some("Pick a model or type a model id".into());
-            return Vec::new();
-        };
-        let model = match validate_model_name(&raw_model) {
-            Ok(clean) => clean,
+        let choice = match dialog.picker.choice().validated(identity, identity) {
+            Ok(choice) => choice,
             Err(err) => {
                 dialog.error = Some(err);
                 return Vec::new();
             }
+        };
+        let Some(model) = choice.model.clone() else {
+            dialog.error = Some("Pick a model or type a model id".into());
+            return Vec::new();
         };
         let scope = dialog.scope;
         let mode = dialog.mode;
@@ -965,10 +963,14 @@ impl App {
             ModelApplyMode::Live => "Switching model to",
             ModelApplyMode::Restart => "Restarting with model",
         };
+        let model_label = match &choice.effort {
+            Some(effort) => format!("{model} ({effort})"),
+            None => model.clone(),
+        };
         let msg = if targets.len() == 1 {
-            format!("{action_verb} {model} on {}…", targets[0].1)
+            format!("{action_verb} {model_label} on {}…", targets[0].1)
         } else {
-            format!("{action_verb} {model} on {} sessions…", targets.len())
+            format!("{action_verb} {model_label} on {} sessions…", targets.len())
         };
         self.inform(msg, NOTICE_LONG_MS);
         targets
@@ -978,13 +980,14 @@ impl App {
                     target,
                     label,
                     model: model.clone(),
+                    effort: choice.effort.clone(),
                 },
                 ModelApplyMode::Restart => {
                     let co_locate_with = self.co_location_target_for_session(&target);
                     Effect::RestartSession {
                         target,
                         label,
-                        model: Some(model.clone()),
+                        choice: choice.clone(),
                         co_locate_with,
                     }
                 }

@@ -146,21 +146,12 @@ impl App {
         let models = result.unwrap_or_default();
         match &mut self.modal {
             Modal::RestartSession(dialog) if dialog.agent_id == agent_id => {
-                dialog.models = Some(models);
-                let max_row = dialog.model_row_count().saturating_sub(1);
-                dialog.selected_model = dialog.selected_model.min(max_row);
+                dialog.picker.set_models(models, None);
             }
             Modal::SelectModel(dialog) if dialog.agent_id == agent_id => {
-                if let Some(current) = dialog.current_model.as_deref()
-                    && let Some(idx) = models
-                        .iter()
-                        .position(|m| m.id.eq_ignore_ascii_case(current))
-                {
-                    dialog.selected_model = idx;
-                } else {
-                    dialog.selected_model = 0;
-                }
-                dialog.models = Some(models);
+                dialog
+                    .picker
+                    .set_models(models, dialog.current_model.as_deref());
             }
             _ => {}
         }

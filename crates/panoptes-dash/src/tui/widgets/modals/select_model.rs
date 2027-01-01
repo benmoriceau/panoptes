@@ -6,9 +6,10 @@ use crate::tui::layout::centered::centered_fixed;
 use crate::tui::state::{BulkScope, ModelApplyMode, SelectModelField, SelectModelState};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
+use crate::tui::widgets::model_picker::{ModelPicker, PickerFocus};
 use crate::tui::widgets::popup::Popup;
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Widget};
 
@@ -28,7 +29,8 @@ pub struct SelectModelModal<'a> {
 }
 
 impl SelectModelModal<'_> {
-    fn lines(&self, width: usize) -> Vec<Line<'static>> {
+    /// The lines above and below the model picker.
+    fn lines(&self, width: usize) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
         let t = self.theme;
         let s = self.state;
         let mut lines = Vec::new();
@@ -40,75 +42,7 @@ impl SelectModelModal<'_> {
             )));
         }
 
-        let model_focused = s.focus == SelectModelField::Model;
-        let model_prefix = if model_focused { "▶ " } else { "  " };
-        let typed = s.custom_model.text();
-        let custom_display = if typed.is_empty() {
-            "(pick below or type custom model id)".to_string()
-        } else {
-            format!("{typed}_")
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{model_prefix}Model: "),
-                if model_focused {
-                    t.bold(t.accent)
-                } else {
-                    t.dim()
-                },
-            ),
-            Span::styled(
-                truncate_end(&custom_display, width.saturating_sub(10)),
-                if typed.is_empty() {
-                    t.muted()
-                } else {
-                    t.bold(t.text)
-                },
-            ),
-        ]));
-
-        match &s.models {
-            None => {
-                lines.push(Line::from(Span::styled(
-                    truncate_end("  Loading available models…", width),
-                    t.muted(),
-                )));
-            }
-            Some(models) if models.is_empty() => {
-                lines.push(Line::from(Span::styled(
-                    truncate_end("  (no model catalog — type a model id above)", width),
-                    t.muted(),
-                )));
-            }
-            Some(models) => {
-                let window_start = s
-                    .selected_model
-                    .saturating_sub(MAX_VISIBLE_MODELS.saturating_sub(1));
-                let window_end = (window_start + MAX_VISIBLE_MODELS).min(models.len());
-                for (row, m) in models
-                    .iter()
-                    .enumerate()
-                    .take(window_end)
-                    .skip(window_start)
-                {
-                    let is_sel = row == s.selected_model && typed.is_empty();
-                    let marker = if is_sel { "▸ " } else { "  " };
-                    let text = match &m.display_name {
-                        Some(name) => format!("{}  —  {name}", m.id),
-                        None => m.id.clone(),
-                    };
-                    let style = if is_sel {
-                        t.bold(t.accent)
-                    } else {
-                        t.fg(t.text)
-                    };
-                    lines.push(Line::from(Span::styled(
-                        truncate_end(&format!("  {marker}{text}"), width),
-                        style,
-                    )));
-                }
-            }
-        }
+        let head = std::mem::take(&mut lines);
 
         lines.push(Line::from(""));
 
@@ -128,7 +62,7 @@ impl SelectModelModal<'_> {
         };
         lines.push(Line::from(vec![
             Span::styled(
-                format!("{scope_prefix}Scope: "),
+                format!("{scope_prefix}Scope:  "),
                 if scope_focused {
                     t.bold(t.accent)
                 } else {
@@ -156,7 +90,7 @@ impl SelectModelModal<'_> {
         };
         lines.push(Line::from(vec![
             Span::styled(
-                format!("{mode_prefix}Mode:  "),
+                format!("{mode_prefix}Mode:   "),
                 if mode_focused {
                     t.bold(t.accent)
                 } else {
@@ -182,7 +116,21 @@ impl SelectModelModal<'_> {
         lines.push(Line::from(""));
         let entries = hints(SELECT_MODEL, Placement::Footer, |_| false);
         lines.push(Line::from(KeyHints::bracketed(&entries, t).spans(width)));
-        lines
+        (head, lines)
+    }
+
+    fn picker(&self) -> ModelPicker<'_> {
+        ModelPicker {
+            state: &self.state.picker,
+            focus: match self.state.focus {
+                SelectModelField::Model => Some(PickerFocus::Model),
+                SelectModelField::Effort => Some(PickerFocus::Effort),
+                _ => None,
+            },
+            placeholder: "(pick below or type custom model id)",
+            max_rows: MAX_VISIBLE_MODELS,
+            theme: self.theme,
+        }
     }
 }
 
@@ -198,6 +146,45 @@ impl Widget for SelectModelModal<'_> {
         if inner.width < MIN_INNER.0 || inner.height < MIN_INNER.1 {
             return;
         }
-        Paragraph::new(Text::from(self.lines(usize::from(inner.width)))).render(inner, buf);
+        let (head, tail) = self.lines(usize::from(inner.width));
+        let picker = self.picker();
+        let [above, middle, below] = Layout::vertical([
+            Constraint::Length(u16::try_from(head.len()).unwrap_or(u16::MAX)),
+            Constraint::Length(picker.height()),
+            Constraint::Fill(1),
+        ])
+        .areas(inner);
+        Paragraph::new(Text::from(head)).render(above, buf);
+        picker.render(middle, buf);
+        Paragraph::new(Text::from(tail)).render(below, buf);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::state::AssignTarget;
+    use crate::tui::test_support::{buffer_text, model_option, render_widget};
+
+    #[test]
+    fn the_picker_sits_between_the_current_model_and_the_scope() {
+        let target = AssignTarget {
+            agent_id: "a".into(),
+            session_id: "s1".into(),
+            peer_label: "worker".into(),
+        };
+        let mode = ModelApplyMode::Live;
+        let mut state =
+            SelectModelState::new(target, Some("opus".into()), "All".into(), 2, mode, true);
+        state
+            .picker
+            .set_models(vec![model_option("opus", &["low", "high"])], Some("opus"));
+        state.step_effort(true);
+        let theme = Theme::default();
+        let modal = SelectModelModal {
+            state: &state,
+            theme: &theme,
+        };
+        insta::assert_snapshot!(buffer_text(&render_widget(modal, 80, 24)));
     }
 }

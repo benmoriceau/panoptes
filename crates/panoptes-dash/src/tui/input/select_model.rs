@@ -21,8 +21,14 @@ impl SelectModelState {
             match self.focus {
                 SelectModelField::Model => {
                     let mut buf = [0u8; 4];
-                    self.custom_model.insert_str(c.encode_utf8(&mut buf));
+                    self.picker.insert(c.encode_utf8(&mut buf));
                     self.error = None;
+                }
+                SelectModelField::Effort => {
+                    if c == ' ' {
+                        self.step_effort(true);
+                        self.error = None;
+                    }
                 }
                 SelectModelField::Scope => {
                     if c == ' ' && self.tab_session_count > 1 {
@@ -44,7 +50,7 @@ impl SelectModelState {
     /// Inserts pasted text into the custom model input.
     pub fn paste(&mut self, text: &str) {
         if self.focus == SelectModelField::Model {
-            self.custom_model.insert_str(text);
+            self.picker.insert(text);
             self.error = None;
         }
     }
@@ -61,27 +67,23 @@ impl SelectModelState {
                 self.focus = self.focus.prev();
                 self.error = None;
             }
-            ModelActionCommand::SelectNext => {
-                let len = self.models.as_ref().map_or(0, Vec::len);
-                if len > 0 {
+            ModelActionCommand::SelectNext | ModelActionCommand::SelectPrev => {
+                if self.picker.row_count() > 0 {
                     self.focus = SelectModelField::Model;
-                    self.selected_model = (self.selected_model + 1) % len;
-                    self.custom_model.apply(EditCommand::Clear);
-                    self.error = None;
-                }
-            }
-            ModelActionCommand::SelectPrev => {
-                let len = self.models.as_ref().map_or(0, Vec::len);
-                if len > 0 {
-                    self.focus = SelectModelField::Model;
-                    self.selected_model = self.selected_model.checked_sub(1).unwrap_or(len - 1);
-                    self.custom_model.apply(EditCommand::Clear);
+                    self.picker
+                        .move_row(command == ModelActionCommand::SelectNext);
                     self.error = None;
                 }
             }
             ModelActionCommand::Edit(edit) => match self.focus {
                 SelectModelField::Model => {
-                    if self.custom_model.apply(edit) {
+                    if self.picker.edit(edit) {
+                        self.error = None;
+                    }
+                }
+                SelectModelField::Effort => {
+                    if matches!(edit, EditCommand::Left | EditCommand::Right) {
+                        self.step_effort(edit == EditCommand::Right);
                         self.error = None;
                     }
                 }

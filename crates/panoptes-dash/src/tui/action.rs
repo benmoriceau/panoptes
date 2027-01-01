@@ -14,6 +14,7 @@ use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use crossterm::event::{Event, KeyEvent, KeyEventKind};
+use panoptes_dash_core::adapter::ModelChoice;
 use panoptes_dash_protocol::{
     DashboardState, ModelOption, RestartSessionResult, ResumeSessionResult, SessionConversation,
     SessionEndpoint, SessionSnapshot, SetModelResult, StartSessionParams, StartSessionResult,
@@ -164,8 +165,8 @@ pub enum Effect {
         target: SessionEndpoint,
         /// Short label for notices.
         label: String,
-        /// Optional model to pass when reopening.
-        model: Option<String>,
+        /// Optional model and effort to pass when reopening.
+        choice: ModelChoice,
         /// Optional open Control Plane session to co-locate the reopened shell with.
         co_locate_with: Option<SessionEndpoint>,
     },
@@ -182,6 +183,8 @@ pub enum Effect {
         label: String,
         /// Model id or alias.
         model: String,
+        /// Effort level for it, if chosen.
+        effort: Option<String>,
     },
     /// Launch a new coding-agent session through a provider; answers [`AppEvent::SessionStarted`].
     StartSession {

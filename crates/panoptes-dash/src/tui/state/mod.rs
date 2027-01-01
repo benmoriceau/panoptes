@@ -7,6 +7,7 @@ mod detail;
 mod factory;
 mod filter;
 mod modal;
+mod model_picker;
 mod notice;
 mod pending;
 mod selection;
@@ -24,6 +25,7 @@ pub use modal::{
     Modal, ModelApplyMode, NewSessionField, NewSessionState, NewTabGroupField, NewTabGroupState,
     RestartField, RestartSessionState, SelectModelField, SelectModelState,
 };
+pub use model_picker::ModelPickerState;
 pub use notice::{NOTICE_LONG_MS, NOTICE_MS, NOTICE_SHORT_MS, Notice};
 #[cfg(test)]
 pub use pending::PENDING_ATTACHMENT_TTL_MS;

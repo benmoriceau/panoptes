@@ -857,7 +857,7 @@ pub enum ModelActionCommand {
     SelectPrev,
     /// Close the dialog.
     Cancel,
-    /// Edit the custom model input (or toggle scope/mode when focused).
+    /// Edit the custom model input (or step the effort, scope or mode when focused).
     Edit(EditCommand),
 }
 
@@ -884,8 +884,8 @@ pub static RESTART_SESSION: &[Binding<ModelActionCommand>] = {
         Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
         Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
         Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
-        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
-        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)).hint("Change"),
+        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)).hint("Change"),
         Binding::new(
             &[K::key(KeyCode::Home), K::ctrl('a')],
             C::Edit(E::LineStart),
@@ -919,8 +919,8 @@ pub static SELECT_MODEL: &[Binding<ModelActionCommand>] = {
         Binding::new(&[K::key(KeyCode::Esc)], C::Cancel).hint("Cancel"),
         Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
         Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
-        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
-        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)).hint("Change"),
+        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)).hint("Change"),
         Binding::new(
             &[K::key(KeyCode::Home), K::ctrl('a')],
             C::Edit(E::LineStart),

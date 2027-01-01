@@ -175,17 +175,13 @@ impl EffectRunner {
             Effect::RestartSession {
                 target,
                 label,
-                model,
+                choice,
                 co_locate_with,
             } => {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .restart_session(
-                            &target,
-                            &ModelChoice::new(model.as_deref(), None),
-                            co_locate_with.as_ref(),
-                        )
+                        .restart_session(&target, &choice, co_locate_with.as_ref())
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::SessionRestarted { label, result }
@@ -206,11 +202,12 @@ impl EffectRunner {
                 target,
                 label,
                 model,
+                effort,
             } => {
                 let conversations = self.conversations.clone();
                 self.spawn_action(async move {
                     let result = conversations
-                        .set_model(&target, &model, None)
+                        .set_model(&target, &model, effort.as_deref())
                         .await
                         .map_err(|err| err.to_string());
                     AppEvent::ModelSet {
@@ -637,13 +634,14 @@ mod tests {
     #[case::restart(Effect::RestartSession {
         target: endpoint("s1"),
         label: "s1".into(),
-        model: None,
+        choice: ModelChoice::default(),
         co_locate_with: None,
     })]
     #[case::model(Effect::SetModel {
         target: endpoint("s1"),
         label: "s1".into(),
         model: "m1".into(),
+        effort: None,
     })]
     #[case::delete_summary(Effect::DeleteGroupSummary {
         dir: std::path::PathBuf::from("/nonexistent"),
