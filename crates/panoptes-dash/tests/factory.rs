@@ -523,3 +523,15 @@ fn cli_factory_start_binds_its_sessions_so_a_second_start_launches_nothing() {
     );
     assert_eq!(second["launched"], serde_json::json!([]));
 }
+
+#[test]
+fn cli_factory_help_names_a_model_list_command_that_works() {
+    let rig = SimRig::new();
+    for action in ["create", "add-unit"] {
+        rig.panoptes_cmd()
+            .args(["factory", action, "--help"])
+            .assert()
+            .success()
+            .stdout(contains("`panoptes model --list <AGENT_ID>`"));
+    }
+}

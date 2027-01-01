@@ -498,7 +498,7 @@ pub struct FactoryCreateArgs {
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
 
-    /// Effort level for that model (see `panoptes model <session> --list`)
+    /// Effort level for that model (see `panoptes model --list <AGENT_ID>`)
     #[arg(long, value_name = "LEVEL", requires = "model")]
     pub effort: Option<String>,
 
@@ -532,7 +532,7 @@ pub struct FactoryAddUnitArgs {
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
 
-    /// Effort level for that model (see `panoptes model <session> --list`)
+    /// Effort level for that model (see `panoptes model --list <AGENT_ID>`)
     #[arg(long, value_name = "LEVEL", requires = "model")]
     pub effort: Option<String>,
 
