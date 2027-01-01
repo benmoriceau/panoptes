@@ -6,10 +6,12 @@
 
 mod instances;
 mod sessions;
+mod storage;
 
 pub use instances::next_factory_name;
 pub use sessions::{LaunchedModel, UnitSessionBinding};
 
+use self::storage::UnsavedFactories;
 use crate::factory_choice::checked_model;
 use crate::factory_prompts::{factory_manager_prompt, factory_manager_title, factory_unit_prompt};
 use crate::tab_groups::{MAX_TAB_GROUP_NAME_CHARS, TabGroupError, TabGroupStore};
@@ -32,9 +34,6 @@ pub const MAX_UNIT_ROLE_CHARS: usize = 2_000;
 
 /// Maximum length (in Unicode scalar values) allowed for an attached document or cwd path.
 pub const MAX_DOC_PATH_CHARS: usize = 512;
-
-/// On-disk format version written by this module.
-const FILE_VERSION: u32 = 1;
 
 /// Why a factory blueprint or unit operation was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -307,25 +306,13 @@ fn default_agent_id() -> String {
     DEFAULT_FACTORY_AGENT_ID.to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct PersistedFactoriesFile {
-    #[serde(default = "default_version")]
-    version: u32,
-    #[serde(default)]
-    blueprints: Vec<FactoryBlueprint>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    instances: Vec<FactoryInstance>,
-}
-
-fn default_version() -> u32 {
-    FILE_VERSION
-}
-
 /// Persistent store of saved factory blueprints and active factory instances.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactoryStore {
     blueprints: Vec<FactoryBlueprint>,
     instances: BTreeMap<String, FactoryInstance>,
+    /// What the file does not have yet.
+    unsaved: UnsavedFactories,
     file: Option<StateFile>,
 }
 
@@ -336,11 +323,7 @@ impl FactoryStore {
     }
 
     fn empty(file: Option<StateFile>) -> Self {
-        Self {
-            blueprints: Vec::new(),
-            instances: BTreeMap::new(),
-            file,
-        }
+        Self::from_saved(Vec::new(), Vec::new(), file)
     }
 
     /// Default persistence path: `panoptes/factories.json` under the OS config directory.
@@ -359,18 +342,9 @@ impl FactoryStore {
     /// Loads blueprints and active instances from `path`, binding the store to it.
     pub fn load_from_path(path: PathBuf) -> (Self, Option<StateFileError>) {
         let file = StateFile::new(path);
-        match file.load::<PersistedFactoriesFile>(FILE_VERSION) {
+        match Self::load(&file) {
+            Ok(Some(store)) => (store, None),
             Ok(None) => (Self::empty(Some(file)), None),
-            Ok(Some(saved)) => {
-                let blueprints = sanitize_loaded_blueprints(saved.blueprints);
-                let instances = sanitize_loaded_instances(saved.instances);
-                let store = Self {
-                    blueprints,
-                    instances,
-                    file: Some(file),
-                };
-                (store, None)
-            }
             Err(err) => (Self::empty(Some(file)), Some(err)),
         }
     }
@@ -685,132 +659,12 @@ impl FactoryStore {
             }
         }
     }
-
-    /// Writes the store atomically to disk (a no-op for an in-memory store).
-    pub fn save(&self) -> Result<(), StateFileError> {
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        file.save(&PersistedFactoriesFile {
-            version: FILE_VERSION,
-            blueprints: self.blueprints.clone(),
-            instances: self.instances.values().cloned().collect(),
-        })
-    }
-}
-
-fn sanitize_loaded_blueprints(raw: Vec<FactoryBlueprint>) -> Vec<FactoryBlueprint> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for bp in raw {
-        let Ok(name) = FactoryStore::validate_name(&bp.name) else {
-            continue;
-        };
-        if !seen.insert(name.to_ascii_lowercase()) {
-            continue;
-        }
-        let cwd = FactoryStore::validate_cwd(bp.cwd.as_deref()).unwrap_or(None);
-        let agent_id = {
-            let clean = TabGroupStore::sanitize_name(&bp.agent_id);
-            if clean.is_empty() {
-                default_agent_id()
-            } else {
-                clean
-            }
-        };
-        let choice = checked_model(bp.model.as_deref(), bp.effort.as_deref()).unwrap_or_default();
-        let units = sanitize_loaded_units(bp.units);
-        out.push(FactoryBlueprint {
-            name,
-            cwd,
-            agent_id,
-            model: choice.model,
-            effort: choice.effort,
-            units,
-        });
-    }
-    out
-}
-
-fn sanitize_loaded_units(raw: Vec<UnitSpec>) -> Vec<UnitSpec> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for mut unit in raw {
-        // A bad model must not drop the unit: the next save would erase it.
-        if unit.checked_model().is_err() {
-            (unit.model, unit.effort) = (None, None);
-        }
-        let Ok(clean) = FactoryStore::validate_unit(&unit) else {
-            continue;
-        };
-        if seen.insert(clean.title.to_ascii_lowercase()) {
-            out.push(clean);
-        }
-    }
-    out
-}
-
-fn sanitize_loaded_instances(raw: Vec<FactoryInstance>) -> BTreeMap<String, FactoryInstance> {
-    let mut out = BTreeMap::new();
-    for inst in raw {
-        let Ok(group) = FactoryStore::validate_name(&inst.group) else {
-            continue;
-        };
-        let blueprint_name = TabGroupStore::sanitize_name(&inst.blueprint_name);
-        let agent_id = {
-            let clean = TabGroupStore::sanitize_name(&inst.agent_id);
-            if clean.is_empty() {
-                default_agent_id()
-            } else {
-                clean
-            }
-        };
-        let cwd = FactoryStore::validate_cwd(inst.cwd.as_deref()).unwrap_or(None);
-        let choice =
-            checked_model(inst.model.as_deref(), inst.effort.as_deref()).unwrap_or_default();
-        let units = sanitize_loaded_units(inst.units);
-        let unit_sessions = inst
-            .unit_sessions
-            .into_iter()
-            .filter(|b| {
-                !b.unit_title.trim().is_empty()
-                    && !b.agent_id.trim().is_empty()
-                    && !b.session_id.trim().is_empty()
-            })
-            .collect();
-        let manager_sessions = inst
-            .manager_sessions
-            .into_iter()
-            .filter(|s| !s.agent_id.trim().is_empty() && !s.session_id.trim().is_empty())
-            .collect();
-        let launched_models = inst
-            .launched_models
-            .into_iter()
-            .filter(|known| checked_model(Some(&known.model), known.effort.as_deref()).is_ok())
-            .collect();
-        out.insert(
-            group.clone(),
-            FactoryInstance {
-                group,
-                blueprint_name,
-                agent_id,
-                model: choice.model,
-                effort: choice.effort,
-                cwd,
-                units,
-                started: inst.started,
-                unit_sessions,
-                manager_sessions,
-                launched_models,
-            },
-        );
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::changes::SharedStore;
     use crate::tui::test_support::SessionBuilder;
     use panoptes_dash_protocol::SessionStatus;
     use rstest::rstest;
@@ -1027,7 +881,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text.to_string()).unwrap();
 
-        let (store, warning) = FactoryStore::load_from_path(path.clone());
+        let (mut store, warning) = FactoryStore::load_from_path(path.clone());
         assert!(warning.is_none());
         store.save().unwrap();
         let saved: serde_json::Value =

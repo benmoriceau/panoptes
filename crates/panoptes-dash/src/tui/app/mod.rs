@@ -206,6 +206,14 @@ impl App {
                 self.on_factories_saved(result);
                 Vec::new()
             }
+            AppEvent::TabGroupsLoaded(tab_groups) => {
+                self.take_over_saved(Some(&tab_groups), None);
+                Vec::new()
+            }
+            AppEvent::FactoriesLoaded(factories) => {
+                self.take_over_saved(None, Some(&factories));
+                Vec::new()
+            }
             AppEvent::GroupSummariesLoaded(summaries) => {
                 self.group_summaries = summaries;
                 Vec::new()
@@ -361,12 +369,14 @@ impl App {
     }
 
     /// Effect saving the tab groups as they are now.
-    fn save_tab_groups(&self) -> Effect {
+    fn save_tab_groups(&mut self) -> Effect {
+        self.tab_groups.note_changes();
         Effect::SaveTabGroups(self.tab_groups.clone())
     }
 
     /// Effect saving the factory store as it is now.
-    fn save_factories(&self) -> Effect {
+    fn save_factories(&mut self) -> Effect {
+        self.factories.note_changes();
         Effect::SaveFactories(self.factories.clone())
     }
 }

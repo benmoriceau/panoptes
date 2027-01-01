@@ -96,6 +96,7 @@ the top of every module, which says what that module owns.
 | Finding the session that runs a command (`send`, `factory whoami`) | `crates/panoptes-dash/src/commands/caller.rs` |
 | Finding the session a launch created | `crates/panoptes-dash/src/pending.rs` |
 | Factories and their blueprints | `crates/panoptes-dash/src/factories.rs`, `factories/`, `factory_choice.rs`; `commands/factory*.rs`, `tui/app/factory.rs` |
+| Keeping what another process saved in the same file | `crates/panoptes-dash/src/changes.rs` |
 | Persisting the user's tab groups | `crates/panoptes-dash/src/tab_groups.rs` |
 | Anything in the dashboard UI | `crates/panoptes-dash/src/tui/` (see [TUI rules](#tui-rules)) |
 

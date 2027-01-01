@@ -2,6 +2,8 @@
 //! the results of effects.
 
 use super::App;
+use crate::factories::FactoryStore;
+use crate::tab_groups::TabGroupStore;
 use crate::tui::action::Effect;
 use crate::tui::state::{
     ComposerState, FactoryModalView, LoadAnswer, LoadTicket, Modal, NOTICE_LONG_MS, NOTICE_MS,
@@ -51,6 +53,12 @@ impl App {
         }
         if let Some(path) = self.session_titles.persist_path() {
             effects.push(Effect::ReloadSessionTitles(path.to_path_buf()));
+        }
+        if let Some(path) = self.tab_groups.persist_path() {
+            effects.push(Effect::ReloadTabGroups(path.to_path_buf()));
+        }
+        if let Some(path) = self.factories.persist_path() {
+            effects.push(Effect::ReloadFactories(path.to_path_buf()));
         }
         let Some(detail) = self.modal.detail_mut() else {
             return effects;
@@ -279,16 +287,39 @@ impl App {
         }
     }
 
-    pub(super) fn on_tab_groups_saved(&mut self, result: Result<(), String>) {
-        if let Err(err) = result {
-            self.warn(format!("Could not save tab groups: {err}"), NOTICE_LONG_MS);
+    pub(super) fn on_tab_groups_saved(&mut self, result: Result<TabGroupStore, String>) {
+        match result {
+            Ok(saved) => self.take_over_saved(Some(&saved), None),
+            Err(err) => self.warn(format!("Could not save tab groups: {err}"), NOTICE_LONG_MS),
         }
     }
 
-    pub(super) fn on_factories_saved(&mut self, result: Result<(), String>) {
-        if let Err(err) = result {
-            self.warn(format!("Could not save factories: {err}"), NOTICE_LONG_MS);
+    pub(super) fn on_factories_saved(&mut self, result: Result<FactoryStore, String>) {
+        match result {
+            Ok(saved) => self.take_over_saved(None, Some(&saved)),
+            Err(err) => self.warn(format!("Could not save factories: {err}"), NOTICE_LONG_MS),
         }
+    }
+
+    /// Takes over what other processes have saved. The same row stays highlighted in the factory
+    /// list.
+    pub(super) fn take_over_saved(
+        &mut self,
+        tab_groups: Option<&TabGroupStore>,
+        factories: Option<&FactoryStore>,
+    ) {
+        let highlighted = self.highlighted_factory_row();
+        if let Some(saved) = tab_groups {
+            self.tab_groups.take_over(saved);
+        }
+        if let Some(saved) = factories {
+            self.factories.take_over(saved);
+        }
+        self.factories
+            .apply_to_sessions(&mut self.state.sessions, &self.tab_groups);
+        self.ensure_valid_active_tab();
+        self.sync_selection();
+        self.highlight_factory_row(highlighted);
     }
 
     pub(super) fn on_session_started(

@@ -1,6 +1,7 @@
 //! CLI entrypoint for `panoptes`: parse the command line, install logging and dispatch.
 
 mod bootstrap;
+mod changes;
 mod cli;
 mod commands;
 mod control_plane;

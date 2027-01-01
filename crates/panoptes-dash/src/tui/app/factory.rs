@@ -33,6 +33,41 @@ impl App {
             .position(wanted)
     }
 
+    /// The row highlighted in the list, if that is open: whether it is a factory, and its name.
+    pub(super) fn highlighted_factory_row(&self) -> Option<(bool, String)> {
+        let Modal::Factory(FactoryModalState {
+            view: FactoryModalView::List { selected_idx },
+        }) = &self.modal
+        else {
+            return None;
+        };
+        let rows = factory_rows(&self.factories, &self.tab_groups);
+        Some(match rows.get(*selected_idx)? {
+            FactoryRow::Blueprint(blueprint) => (false, blueprint.name.clone()),
+            FactoryRow::Factory(factory, _) => (true, factory.group.clone()),
+        })
+    }
+
+    /// Highlights the row again that [`Self::highlighted_factory_row`] returned. If it is gone,
+    /// the first one, rather than whatever took its place.
+    pub(super) fn highlight_factory_row(&mut self, row: Option<(bool, String)>) {
+        let Some((is_factory, name)) = row else {
+            return;
+        };
+        let found = self.list_row(|row| {
+            if is_factory {
+                row.is_factory(&name)
+            } else {
+                row.is_blueprint(&name)
+            }
+        });
+        if let Modal::Factory(modal) = &mut self.modal
+            && let FactoryModalView::List { selected_idx } = &mut modal.view
+        {
+            *selected_idx = found.unwrap_or(0);
+        }
+    }
+
     /// Saves the blueprint in the editor and optionally starts it. Its factories keep their own
     /// definition.
     pub(super) fn save_factory_blueprint(&mut self, start_after: bool) -> Vec<Effect> {

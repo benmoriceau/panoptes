@@ -1,5 +1,6 @@
 //! Finds the sessions that `panoptes factory start` launched and saves which Unit each one is.
 
+use crate::changes::SharedStore;
 use crate::factories::FactoryStore;
 use crate::pending::PendingAttachments;
 use crate::session_titles::SessionTitleStore;

@@ -1,6 +1,7 @@
 //! `panoptes factory start` and `start-missing`: launches the sessions of a factory.
 
 use crate::bootstrap::Runtime;
+use crate::changes::SharedStore;
 use crate::cli::{FactoryStartArgs, FactoryStartMissingArgs};
 use crate::commands::factory::{factory_names, load_stores, running_factory};
 use crate::commands::factory_attach::{ATTACH_TIMEOUT, SavedState, attach_launched};
@@ -88,7 +89,7 @@ pub async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<
 
 /// Starts the sessions that a running factory is missing.
 pub async fn run_start_missing(mut runtime: Runtime, args: &FactoryStartMissingArgs) -> Result<()> {
-    let (factories, groups) = load_stores(&mut runtime.warnings);
+    let (mut factories, mut groups) = load_stores(&mut runtime.warnings);
     let name = running_factory(&factories, &groups, &args.factory)?;
     let factory = factories
         .definition(&name)

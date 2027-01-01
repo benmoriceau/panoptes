@@ -482,7 +482,10 @@ fn assign_without_a_selection_explains_itself() {
 #[test]
 fn failed_tab_group_saves_are_reported() {
     let mut app = app();
-    handle(&mut app, AppEvent::TabGroupsSaved(Ok(())));
+    handle(
+        &mut app,
+        AppEvent::TabGroupsSaved(Ok(TabGroupStore::new_in_memory())),
+    );
     assert!(app.notice.is_none());
     handle(&mut app, AppEvent::TabGroupsSaved(Err("disk full".into())));
     assert_eq!(notice_text(&app), "Could not save tab groups: disk full");
@@ -2518,6 +2521,70 @@ fn save_and_start_asks_for_a_name_when_the_blueprint_has_a_factory() {
         Modal::Factory(modal)
             if matches!(modal.view, crate::tui::state::FactoryModalView::BlueprintEditor(_))
     ));
+}
+
+/// What a command that runs beside the dashboard saves: a second factory "Acme 0".
+fn saved_by_a_command(app: &App) -> (TabGroupStore, crate::factories::FactoryStore) {
+    let (mut groups, mut factories) = (app.tab_groups.clone(), app.factories.clone());
+    let blueprint = factories.blueprint("Acme").unwrap().clone();
+    factories.create_factory(&blueprint, "Acme 0", None);
+    groups.create_group("Acme 0").unwrap();
+    let manager = Some(endpoint(IDLE_ID));
+    groups.set_control_plane("Acme 0", manager).unwrap();
+    (groups, factories)
+}
+
+#[test]
+fn the_dashboard_takes_over_what_a_command_saved_and_keeps_its_own_changes() {
+    use crate::changes::SharedStore;
+    let dir = tempfile::tempdir().unwrap();
+    let (groups_path, factories_path) = (dir.path().join("g.json"), dir.path().join("f.json"));
+    let mut app = factory_ready_app();
+    app.tab_groups = TabGroupStore::load_from_path(groups_path.clone()).0;
+    app.factories = crate::factories::FactoryStore::load_from_path(factories_path.clone()).0;
+    run_two_units(&mut app, AGENT_ID, false);
+    app.tab_groups.save().unwrap();
+    app.factories.save().unwrap();
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Down));
+
+    let (mut groups, mut factories) = saved_by_a_command(&app);
+    groups.save().unwrap();
+    factories.save().unwrap();
+
+    // Not saved yet when the file is read again.
+    app.tab_groups.create_group("Mine").unwrap();
+    let state = app.state.clone();
+    let effects = handle(&mut app, AppEvent::StateUpdated(state));
+    assert!(effects.contains(&Effect::ReloadTabGroups(groups_path.clone())));
+    assert!(effects.contains(&Effect::ReloadFactories(factories_path.clone())));
+    let groups = TabGroupStore::reload(groups_path).unwrap();
+    let factories = crate::factories::FactoryStore::reload(factories_path).unwrap();
+    handle(&mut app, AppEvent::TabGroupsLoaded(groups));
+    handle(&mut app, AppEvent::FactoriesLoaded(factories));
+
+    assert_eq!(app.tab_groups.groups(), ["Acme", "Mine", "Acme 0"]);
+    assert_eq!(
+        app.tab_groups.control_plane_for("Acme 0"),
+        Some(&endpoint(IDLE_ID))
+    );
+    assert!(app.factories.is_factory("Acme 0"));
+    // "Acme" is still highlighted, one row further down if the new factory came before it.
+    let row = app.highlighted_factory_row();
+    assert_eq!(row, Some((true, "Acme".to_string())));
+}
+
+#[test]
+fn a_change_made_while_the_dashboard_saves_is_kept() {
+    let mut app = factory_ready_app();
+    app.tab_groups.create_group("One").unwrap();
+    let Effect::SaveTabGroups(saved) = app.save_tab_groups() else {
+        panic!("not a save");
+    };
+    app.tab_groups.delete_group("One").unwrap();
+    app.tab_groups.create_group("Two").unwrap();
+    handle(&mut app, AppEvent::TabGroupsSaved(Ok(saved)));
+    assert_eq!(app.tab_groups.groups(), ["Two"]);
 }
 
 #[test]

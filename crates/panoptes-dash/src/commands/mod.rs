@@ -21,6 +21,7 @@ mod resolve;
 
 pub use resolve::resolve_session;
 
+use crate::changes::SharedStore;
 use crate::factories::FactoryStore;
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Context, Result, bail};

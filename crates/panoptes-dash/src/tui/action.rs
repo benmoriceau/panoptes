@@ -236,6 +236,12 @@ pub enum Effect {
     SaveTabGroups(TabGroupStore),
     /// Write the factory store to disk; answers [`AppEvent::FactoriesSaved`].
     SaveFactories(FactoryStore),
+    /// Read the tab groups at a path again, in order with their saves; answers
+    /// [`AppEvent::TabGroupsLoaded`] unless the file is missing or damaged.
+    ReloadTabGroups(PathBuf),
+    /// Read the factory store at a path again, in order with its saves; answers
+    /// [`AppEvent::FactoriesLoaded`] unless the file is missing or damaged.
+    ReloadFactories(PathBuf),
     /// Write the session title overrides to disk.
     SaveSessionTitles(SessionTitleStore),
     /// Reload persisted group summaries from `dir`; answers [`AppEvent::GroupSummariesLoaded`].
@@ -346,10 +352,14 @@ pub enum AppEvent {
         /// The launch outcome, or the error.
         result: Result<StartSessionResult, String>,
     },
-    /// [`Effect::SaveTabGroups`] finished.
-    TabGroupsSaved(Result<(), String>),
-    /// [`Effect::SaveFactories`] finished.
-    FactoriesSaved(Result<(), String>),
+    /// [`Effect::SaveTabGroups`] finished, with what the file has now.
+    TabGroupsSaved(Result<TabGroupStore, String>),
+    /// [`Effect::ReloadTabGroups`] finished.
+    TabGroupsLoaded(TabGroupStore),
+    /// [`Effect::SaveFactories`] finished, with what the file has now.
+    FactoriesSaved(Result<FactoryStore, String>),
+    /// [`Effect::ReloadFactories`] finished.
+    FactoriesLoaded(FactoryStore),
     /// [`Effect::ReloadGroupSummaries`] finished.
     GroupSummariesLoaded(GroupSummaryStore),
     /// [`Effect::ReloadSessionTitles`] finished.

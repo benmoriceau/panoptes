@@ -1,6 +1,7 @@
 //! `panoptes factory`: create, inspect, manage and message factories. `factory_start.rs` starts them.
 
 use crate::bootstrap::Runtime;
+use crate::changes::SharedStore;
 use crate::cli::{
     FactoryAction, FactoryAddUnitArgs, FactoryArgs, FactoryAskArgs, FactoryCreateArgs,
     FactoryDeleteArgs, FactoryListArgs, FactoryRemoveUnitArgs, FactoryShowArgs,

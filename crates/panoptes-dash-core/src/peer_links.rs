@@ -12,9 +12,8 @@ use crate::state_file::{StateFile, StateFileError, modified_ms};
 use panoptes_dash_protocol::{LinkDirection, SessionEndpoint, SessionLink};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
-use thiserror::Error;
 
 const LINKS_FILENAME: &str = "links.json";
 const STORE_VERSION: u32 = 1;
@@ -40,23 +39,6 @@ impl FileStamp {
             mtime_ms: modified_ms(&meta).unwrap_or(0),
         })
     }
-}
-
-/// Errors returned by [`PeerLinkStore`].
-#[derive(Debug, Error)]
-pub enum PeerLinkStoreError {
-    /// `links.json` could not be loaded or saved.
-    #[error(transparent)]
-    File(#[from] StateFileError),
-    /// The lock file guarding `links.json` could not be created or locked.
-    #[error("cannot lock peer links at {path}: {source}")]
-    Lock {
-        /// The lock file, or its directory.
-        path: PathBuf,
-        /// Underlying I/O error.
-        #[source]
-        source: std::io::Error,
-    },
 }
 
 /// Directed message counts and latest activity between an ordered pair of endpoints
@@ -266,18 +248,12 @@ impl PeerLinkStore {
         target: &SessionEndpoint,
         summary: Option<String>,
         timestamp_ms: u64,
-    ) -> Result<(), PeerLinkStoreError> {
+    ) -> Result<(), StateFileError> {
         if source == target {
             return Ok(());
         }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| PeerLinkStoreError::Lock {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        let _lock = acquire_lock(path)?;
         let file = StateFile::new(path.to_path_buf());
+        let _lock = file.lock_exclusive()?;
         let mut store = match Self::load(file.clone()) {
             Ok(store) => store,
             Err(err @ StateFileError::Damaged { .. }) => {
@@ -287,7 +263,7 @@ impl PeerLinkStore {
                     file: Some(file),
                 }
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(err),
         };
         if store.record_message(source, target, summary, timestamp_ms) {
             store.save()?;
@@ -322,42 +298,6 @@ pub fn reload_if_changed(
             None
         }
     }
-}
-
-#[cfg(unix)]
-struct LockGuard(fs::File);
-
-#[cfg(unix)]
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
-    }
-}
-
-#[cfg(unix)]
-fn acquire_lock(path: &Path) -> Result<LockGuard, PeerLinkStoreError> {
-    let lock_path = path.with_extension("json.lock");
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|source| PeerLinkStoreError::Lock {
-            path: lock_path.clone(),
-            source,
-        })?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(|err| {
-        PeerLinkStoreError::Lock {
-            path: lock_path,
-            source: std::io::Error::from_raw_os_error(err.raw_os_error()),
-        }
-    })?;
-    Ok(LockGuard(file))
-}
-
-#[cfg(not(unix))]
-fn acquire_lock(_path: &Path) -> Result<(), PeerLinkStoreError> {
-    Ok(())
 }
 
 #[cfg(test)]

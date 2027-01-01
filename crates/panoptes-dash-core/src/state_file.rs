@@ -10,6 +10,9 @@
 //!   refused if that fails;
 //! - a file it cannot read (e.g. permission denied) is never saved over.
 //!
+//! Another process can save between the two. A store that must not undo that takes
+//! [`StateFile::lock_exclusive`], reads the file again and saves both changes.
+//!
 //! Loading changes nothing on disk. Commands that only read a store leave a damaged file where
 //! the user can repair it, and any number of processes can load it at the same time.
 
@@ -86,6 +89,14 @@ pub enum StateFileError {
         path: PathBuf,
         /// Where it was to be moved.
         backup: PathBuf,
+        /// The underlying I/O error.
+        source: io::Error,
+    },
+    /// The lock that keeps other processes from saving could not be taken.
+    #[error("cannot lock {}: {source}", path.display())]
+    Lock {
+        /// The lock file.
+        path: PathBuf,
         /// The underlying I/O error.
         source: io::Error,
     },
@@ -248,11 +259,60 @@ impl StateFile {
         saved
     }
 
+    /// Keeps every other process that calls this waiting until the result is dropped, so that a
+    /// store can read the file, add its changes and save without losing what another one saves.
+    /// It locks `<file>.lock`, as the file itself is replaced; only on Unix.
+    ///
+    /// # Errors
+    /// The lock file or its directory could not be created, or locking failed.
+    pub fn lock_exclusive(&self) -> Result<StateFileLock, StateFileError> {
+        create_dir_of(self.path())?;
+        StateFileLock::acquire(self.path())
+    }
+
     fn lock(&self) -> MutexGuard<'_, OnSave> {
         self.0
             .on_save
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Held while one process changes a state file; see [`StateFile::lock_exclusive`].
+#[derive(Debug)]
+pub struct StateFileLock {
+    /// Closing it ends the lock.
+    #[cfg(unix)]
+    _file: fs::File,
+}
+
+impl StateFileLock {
+    #[cfg(unix)]
+    fn acquire(path: &Path) -> Result<Self, StateFileError> {
+        let mut name = OsString::from(path);
+        name.push(".lock");
+        let lock_path = PathBuf::from(name);
+        let locked = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .and_then(|file| {
+                rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
+                Ok(file)
+            });
+        match locked {
+            Ok(file) => Ok(Self { _file: file }),
+            Err(source) => Err(StateFileError::Lock {
+                path: lock_path,
+                source,
+            }),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn acquire(_path: &Path) -> Result<Self, StateFileError> {
+        Ok(Self {})
     }
 }
 
@@ -280,15 +340,20 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], supported_version: u32) -> Result<T
     Ok(serde_json::from_slice(bytes)?)
 }
 
+fn create_dir_of(path: &Path) -> Result<(), StateFileError> {
+    let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    fs::create_dir_all(dir).map_err(|source| StateFileError::CreateDir {
+        path: dir.to_path_buf(),
+        source,
+    })
+}
+
 /// Writes `bytes` to a new temporary file next to `path`, flushed to disk so that a crash
 /// after the rename cannot leave a truncated state file.
 fn write_temp(path: &Path, bytes: &[u8]) -> Result<PathBuf, StateFileError> {
-    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(|source| StateFileError::CreateDir {
-            path: dir.to_path_buf(),
-            source,
-        })?;
-    }
+    create_dir_of(path)?;
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let temp = path.with_file_name(format!(".panoptes-{}-{seq}.tmp", std::process::id()));
     let written = fs::File::create(&temp).and_then(|mut file| {
@@ -629,5 +694,23 @@ mod tests {
         assert_eq!(kept, 1, "{files:?}");
         assert!(load(&StateFile::new(path)).unwrap().is_some());
         assert!(files.iter().all(|(name, _)| !name.ends_with(".tmp")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exclusive_lock_makes_others_wait_until_it_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("state.json");
+        let held = StateFile::new(path.clone()).lock_exclusive().unwrap();
+        let (sender, locked) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            let lock = StateFile::new(path).lock_exclusive();
+            sender.send(lock.is_ok()).unwrap();
+        });
+        let waited = locked.recv_timeout(std::time::Duration::from_millis(50));
+        assert!(waited.is_err());
+        drop(held);
+        assert!(locked.recv().unwrap());
+        other.join().unwrap();
     }
 }

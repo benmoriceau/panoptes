@@ -249,10 +249,10 @@ Before you start a factory, check two things:
 Antigravity can also ask for approval before a session runs `panoptes send`. The factory then stalls at the
 first report until you answer in that window, unless you allow the command permanently there.
 
-Close the dashboard before you run `factory start` or `start-missing`, or restart it right after, before you change
-anything in it. An open dashboard does not see the sessions the command adds to the factory, and removes
-them from it the next time it saves. The same goes for what `factory create`, `add-unit`, `remove-unit`
-and `delete` change.
+The dashboard can stay open meanwhile. It shows what a command changed in the factories and tab groups at
+its next update, and neither undoes what the other has saved. If both change the same blueprint, factory
+or tile at the same moment, the last save counts. A dashboard of an earlier version does undo such
+changes: restart it after an update of Panoptes.
 
 `factory whoami` is for those sessions. It prints which session runs it, its part in the factory, and the
 sessions of the Manager and of each Unit, also while they are still starting. It finds the calling session
@@ -378,7 +378,8 @@ The next change that Panoptes saves to that file first moves the damaged one to
 saved over.
 
 Empty lock files in `locks/`, in the per-user state directory that also holds the
-[log file](#logging), keep messages sent at the same moment apart. They can stay there.
+[log file](#logging), keep messages sent at the same moment apart. Those next to the files above
+(`<file>.lock`) do the same for saves. They can all stay there.
 
 ### Logging
 
