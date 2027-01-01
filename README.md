@@ -222,6 +222,10 @@ you start the factory again, as it may be asking a question: it is not part of t
 start would launch it a second time. Sessions that are in the factory and open are never launched
 again. If a launch fails, the command exits with status `1`, and the sessions launched before it stay.
 
+A Unit that you remove and add again, even under the same title, is a new one: the next `factory start`
+launches a session for it, even if the old one is still open. To change a Unit and keep its session, edit
+it in the dashboard.
+
 Close the dashboard before you run `factory start`, or restart it right after, before you change
 anything in it. An open dashboard does not see the sessions the command adds to the factory, and removes
 them from it the next time it saves. The same goes for what `factory create`, `add-unit`, `remove-unit`
