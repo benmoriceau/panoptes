@@ -2486,7 +2486,7 @@ fn the_dialog_refuses_what_it_cannot_start(
     let shown = new_factory_dialog(&app).unwrap().2.unwrap();
     assert!(shown.contains(error), "{shown}");
     assert_eq!(app.tab_groups.groups(), before.0);
-    assert!(app.factories.instances().eq(before.1.instances()));
+    assert_eq!(app.factories, before.1);
 
     // Typing takes the error away.
     press(&mut app, key(KeyCode::Char('x')));

@@ -33,8 +33,7 @@ pub fn factory_rows<'a>(
 ) -> Vec<FactoryRow<'a>> {
     let running = |blueprint: Option<&'a FactoryBlueprint>| {
         factories
-            .instances()
-            .filter(|factory| tab_groups.contains_group(&factory.group))
+            .running(tab_groups)
             .filter(move |factory| factories.blueprint(&factory.blueprint_name) == blueprint)
             .map(move |factory| FactoryRow::Factory(factory, blueprint))
     };

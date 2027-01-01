@@ -2,7 +2,7 @@
 //! blueprint reaches.
 
 use super::{FactoryBlueprint, FactoryError, FactoryInstance, FactoryStore, UnitSpec};
-use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
+use crate::tab_groups::{MAX_TAB_GROUP_NAME_CHARS, TabGroupStore};
 
 /// A name for a factory from the blueprint `base` that `taken` does not refuse: its own, or else
 /// with the first free number from 2, shortened to fit.
@@ -71,16 +71,24 @@ impl FactoryStore {
         self.instance(group).map(FactoryBlueprint::from_instance)
     }
 
-    /// Every factory, by name. One whose tab is gone is only a leftover record.
-    pub fn instances(&self) -> impl Iterator<Item = &FactoryInstance> {
-        self.instances.values()
-    }
-
-    /// The factories started from the blueprint `name`.
-    pub fn factories_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a FactoryInstance> {
+    /// Every factory that has its tab, by name. Without one it is only a leftover record.
+    pub fn running<'a>(
+        &'a self,
+        tab_groups: &TabGroupStore,
+    ) -> impl Iterator<Item = &'a FactoryInstance> {
         self.instances
             .values()
-            .filter(move |instance| instance.blueprint_name.eq_ignore_ascii_case(name))
+            .filter(|instance| tab_groups.contains_group(&instance.group))
+    }
+
+    /// The running factories that were started from the blueprint `name`.
+    pub fn running_from<'a>(
+        &'a self,
+        name: &str,
+        tab_groups: &TabGroupStore,
+    ) -> impl Iterator<Item = &'a FactoryInstance> {
+        self.running(tab_groups)
+            .filter(|instance| instance.blueprint_name.eq_ignore_ascii_case(name))
     }
 
     /// Adds `unit` to the factory `group`, not to its blueprint. Returns its title.
@@ -196,7 +204,10 @@ mod tests {
             ..before
         };
         assert_eq!(store.instance("Acme"), Some(&renamed));
-        assert_eq!(store.factories_of("other").count(), 1);
+        let mut groups = TabGroupStore::new_in_memory();
+        assert_eq!(store.running_from("other", &groups).count(), 0);
+        groups.create_group("Acme").unwrap();
+        assert_eq!(store.running_from("other", &groups).count(), 1);
         store.delete_blueprint("Other").unwrap();
         assert_eq!(store.instance("Acme"), Some(&renamed));
     }

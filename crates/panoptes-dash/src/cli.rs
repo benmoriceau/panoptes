@@ -446,20 +446,22 @@ pub struct FactoryArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum FactoryAction {
-    /// List saved factory blueprints
+    /// List saved factory blueprints and the factories started from them
     List(FactoryListArgs),
-    /// Show one factory blueprint and its active instance state
+    /// Show one factory blueprint and the factories started from it
     Show(FactoryShowArgs),
     /// Create a new factory blueprint (with a fixed Factory Manager)
     Create(FactoryCreateArgs),
-    /// Add a unit to a saved factory blueprint
+    /// Add a unit to a saved factory blueprint (not to the factories started from it)
     AddUnit(FactoryAddUnitArgs),
-    /// Remove a unit from a saved factory blueprint
+    /// Remove a unit from a saved factory blueprint (not from the factories started from it)
     RemoveUnit(FactoryRemoveUnitArgs),
     /// Delete a saved factory blueprint
     Delete(FactoryDeleteArgs),
-    /// Start a factory (launches its Factory Manager and all defined units)
+    /// Start a new factory from a blueprint (launches its Factory Manager and all defined units)
     Start(FactoryStartArgs),
+    /// Start the sessions that a running factory is missing, from its own definition
+    StartMissing(FactoryStartMissingArgs),
     /// Send a request to a running factory's Factory Manager
     Ask(FactoryAskArgs),
     /// Show which session of a running factory runs this command, and its Manager and units
@@ -512,7 +514,7 @@ pub struct FactoryCreateArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct FactoryAddUnitArgs {
     /// Factory blueprint name
-    pub factory: String,
+    pub blueprint: String,
 
     /// Unit tile title
     #[arg(long, value_name = "TITLE")]
@@ -526,11 +528,11 @@ pub struct FactoryAddUnitArgs {
     #[arg(long = "doc", value_name = "PATH")]
     pub docs: Vec<PathBuf>,
 
-    /// Agent for this unit alone (default: the factory's agent, model and effort)
+    /// Agent for this unit alone (default: the blueprint's agent, model and effort)
     #[arg(long, value_name = "AGENT")]
     pub agent: Option<String>,
 
-    /// Model for this unit alone, on the factory's agent unless --agent is given
+    /// Model for this unit alone, on the blueprint's agent unless --agent is given
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
 
@@ -550,7 +552,7 @@ pub struct FactoryAddUnitArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct FactoryRemoveUnitArgs {
     /// Factory blueprint name
-    pub factory: String,
+    pub blueprint: String,
 
     /// Title of the unit to remove
     pub title: String,
@@ -573,7 +575,25 @@ pub struct FactoryDeleteArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct FactoryStartArgs {
     /// Factory blueprint name to start
-    pub name: String,
+    pub blueprint: String,
+
+    /// Name of the factory and its tab (default: the blueprint's, for its first factory)
+    #[arg(long, value_name = "FACTORY")]
+    pub name: Option<String>,
+
+    /// Working directory of its sessions (default: the blueprint's)
+    #[arg(long, value_name = "DIR")]
+    pub cwd: Option<PathBuf>,
+
+    /// Output launch receipts as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryStartMissingArgs {
+    /// Factory name
+    pub factory: String,
 
     /// Output launch receipts as JSON
     #[arg(long)]
@@ -882,7 +902,7 @@ mod tests {
         ],
         Command::Factory(FactoryArgs {
             action: FactoryAction::AddUnit(FactoryAddUnitArgs {
-                factory: "Acme".into(),
+                blueprint: "Acme".into(),
                 title: "Backend API".into(),
                 role: "Builds endpoints".into(),
                 docs: vec![PathBuf::from("/docs/a.md")],
@@ -898,7 +918,9 @@ mod tests {
         &["factory", "start", "Acme", "--json"],
         Command::Factory(FactoryArgs {
             action: FactoryAction::Start(FactoryStartArgs {
-                name: "Acme".into(),
+                blueprint: "Acme".into(),
+                name: None,
+                cwd: None,
                 json: true,
             })
         })

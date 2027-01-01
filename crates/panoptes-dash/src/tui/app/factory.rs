@@ -2,8 +2,8 @@
 
 use super::App;
 use crate::factories::{
-    DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryInstance,
-    FactoryLaunchSpec, FactoryStore, UnitSpec, next_factory_name,
+    DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryLaunchSpec,
+    FactoryStore, UnitSpec, next_factory_name,
 };
 use crate::pending::PendingAttachment;
 use crate::tui::action::Effect;
@@ -63,7 +63,8 @@ impl App {
                 .list_row(|row| row.is_blueprint(&saved.name))
                 .unwrap_or(0);
             self.modal = Modal::Factory(FactoryModalState::list(idx));
-            let notice = match self.factories_of(&saved.name).count() {
+            let running = self.factories.running_from(&saved.name, &self.tab_groups);
+            let notice = match running.count() {
                 0 => format!("Saved factory blueprint '{}'", saved.name),
                 1 => "Saved. 1 running factory keeps the version it started with.".into(),
                 n => format!("Saved. {n} running factories keep the version they started with."),
@@ -71,13 +72,6 @@ impl App {
             self.inform(notice, NOTICE_MS);
         }
         effects
-    }
-
-    /// The factories started from the blueprint `name` whose tab still exists.
-    fn factories_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a FactoryInstance> {
-        self.factories
-            .factories_of(name)
-            .filter(|factory| self.tab_groups.contains_group(&factory.group))
     }
 
     /// Adds a unit to a running factory only, from the unit editor.
@@ -136,7 +130,13 @@ impl App {
             return Vec::new();
         };
         let taken = |name: &str| self.tab_groups.canonical_group_name(name).is_some();
-        if self.factories_of(name).next().is_some() || taken(&blueprint.name) {
+        if self
+            .factories
+            .running_from(name, &self.tab_groups)
+            .next()
+            .is_some()
+            || taken(&blueprint.name)
+        {
             let suggested = next_factory_name(&blueprint.name, taken);
             let back = match &self.modal {
                 Modal::Factory(modal) => modal.view.clone(),

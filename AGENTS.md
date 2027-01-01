@@ -95,6 +95,7 @@ the top of every module, which says what that module owns.
 | Loading and saving the JSON state files, keeping damaged ones | `crates/panoptes-dash-core/src/state_file.rs` |
 | Finding the session that runs a command (`send`, `factory whoami`) | `crates/panoptes-dash/src/commands/caller.rs` |
 | Finding the session a launch created | `crates/panoptes-dash/src/pending.rs` |
+| Factories and their blueprints | `crates/panoptes-dash/src/factories.rs`, `factories/`, `factory_choice.rs`; `commands/factory*.rs`, `tui/app/factory.rs` |
 | Persisting the user's tab groups | `crates/panoptes-dash/src/tab_groups.rs` |
 | Anything in the dashboard UI | `crates/panoptes-dash/src/tui/` (see [TUI rules](#tui-rules)) |
 
@@ -103,6 +104,9 @@ Vocabulary:
 - A **cluster** is a set of sessions the engine found talking to each other
   (`DashboardState::groups`, id `cluster:<agent_id>/<session_id>`).
 - A **tab group** is a tab the user created in the TUI (`tab_groups.rs`).
+- A **blueprint** is a saved template of a factory: a Manager and Units. A **factory** is started
+  from one and holds a full copy, so later changes to either do not reach the other. It has the name
+  of its tab, and one blueprint can have several (`factories.rs`, `factories/instances.rs`).
 - A session is identified by a `SessionEndpoint` (`agent_id` + `session_id`), never by
   `session_id` alone.
 

@@ -169,18 +169,15 @@ impl FactoryStore {
         tab_groups: &TabGroupStore,
         session: &SessionEndpoint,
     ) -> Option<FactoryLaunchSpec> {
-        let running = || {
-            self.instances()
-                .filter(|instance| tab_groups.contains_group(&instance.group))
-        };
-        let managed = running()
+        let managed = self
+            .running(tab_groups)
             .find(|instance| instance.manager_sessions.contains(session))
             .or_else(|| self.manager_by_tab(tab_groups, session));
         if let Some(instance) = managed {
             let blueprint = FactoryBlueprint::from_instance(instance);
             return Some(DefaultFactoryBackend.manager_launch(&blueprint));
         }
-        let (instance, bound) = running().find_map(|instance| {
+        let (instance, bound) = self.running(tab_groups).find_map(|instance| {
             let bound = &instance.unit_sessions;
             let bound = bound.iter().find(|bound| bound.endpoint() == *session)?;
             Some((instance, bound))

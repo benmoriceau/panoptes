@@ -185,13 +185,14 @@ panoptes summary clear <group> [--json]
 
 # Create, inspect, start, and message factories (blueprints, restricted Manager, and Units)
 panoptes factory create <name> [--cwd <dir>] [--agent <id>] [--model <model> [--effort <level>]] [--json]
-panoptes factory add-unit <factory> --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--agent <id>] [--model <model> [--effort <level>]] [--json]
-panoptes factory remove-unit <factory> "<unit title>" [--json]
+panoptes factory add-unit <blueprint> --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--agent <id>] [--model <model> [--effort <level>]] [--json]
+panoptes factory remove-unit <blueprint> "<unit title>" [--json]
 panoptes factory list [--json]
-panoptes factory show <name> [--json]
-panoptes factory delete <name> [--json]
-panoptes factory start <name> [--json]
-panoptes factory ask <name> "<request>" [--json]
+panoptes factory show <blueprint> [--json]
+panoptes factory delete <blueprint> [--json]
+panoptes factory start <blueprint> [--name <factory>] [--cwd <dir>] [--json]
+panoptes factory start-missing <factory> [--json]
+panoptes factory ask <factory> "<request>" [--json]
 panoptes factory whoami <factory> [--json]
 
 # Attach a third-party stdio plugin (see "Plugins" below)
@@ -219,15 +220,19 @@ that factory only, and not the blueprint. Nothing else in a running factory can 
 `R` still work on each session.
 
 One blueprint can have several factories, each with its own tab, Manager and Units: press `F`, then `Enter`
-on the blueprint. Give each its own folder if they change files, such as a git worktree: factories in one
+on the blueprint, or run `factory start <blueprint> --name <factory>`. Without `--name`, a factory gets its
+blueprint's name, and `start` refuses if the blueprint has one already. `--cwd` gives it another folder than
+the blueprint's. `ask`, `whoami`, `start-missing`, `summary` and every `--group` take the factory's name;
+`create`, `add-unit`, `remove-unit`, `show`, `delete` and `start` take the blueprint's. Give each its own folder if they change files, such as a git worktree: factories in one
 folder share its files and its checkout.
 
-`factory start` launches nothing if an agent it needs is not available or cannot receive messages, or
-if the factory cannot be saved. It then waits up to 30 seconds for the sessions it launched to appear
-and adds them to the factory; with `--json`, `result.session_id` names each one. It warns on stderr
-about any it did not find, and still exits with status `0`. Look at the window of such a session before
-you start the factory again, as it may be asking a question: it is not part of the factory, so another
-start would launch it a second time. Sessions that are in the factory and open are never launched
+`factory start-missing` launches the Manager and Units of a factory that have no open session, from the
+factory's own definition. Both it and `factory start` launch nothing if an agent it needs is not available or cannot receive messages, or
+if the factory cannot be saved. They then wait up to 30 seconds for the sessions it launched to appear
+and add them to the factory; with `--json`, `result.session_id` names each one. They warn on stderr
+about any they did not find, and still exit with status `0`. Look at the window of such a session before
+you run `start-missing`, as it may be asking a question: it is not part of the factory, so that would
+launch it a second time. Sessions that are in the factory and open are never launched
 again. If a launch fails, the command exits with status `1`, and the sessions launched before it stay.
 
 Before you start a factory, check two things:
@@ -244,7 +249,7 @@ Before you start a factory, check two things:
 Antigravity can also ask for approval before a session runs `panoptes send`. The factory then stalls at the
 first report until you answer in that window, unless you allow the command permanently there.
 
-Close the dashboard before you run `factory start`, or restart it right after, before you change
+Close the dashboard before you run `factory start` or `start-missing`, or restart it right after, before you change
 anything in it. An open dashboard does not see the sessions the command adds to the factory, and removes
 them from it the next time it saves. The same goes for what `factory create`, `add-unit`, `remove-unit`
 and `delete` change.

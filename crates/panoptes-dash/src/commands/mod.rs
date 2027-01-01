@@ -5,6 +5,7 @@ mod caller;
 pub mod dashboard;
 pub mod factory;
 mod factory_attach;
+mod factory_start;
 mod factory_whoami;
 pub mod list;
 pub mod model;

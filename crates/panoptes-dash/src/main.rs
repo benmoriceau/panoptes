@@ -61,6 +61,7 @@ async fn run() -> anyhow::Result<ExitCode> {
         && !matches!(
             args.action,
             cli::FactoryAction::Start(_)
+                | cli::FactoryAction::StartMissing(_)
                 | cli::FactoryAction::Ask(_)
                 | cli::FactoryAction::Whoami(_)
         )
