@@ -6,6 +6,7 @@ use super::model_catalog::clean_model_name;
 use super::peers::PeerActivity;
 use super::usage::{TurnUsage, UsageLedger};
 use panoptes_dash_core::provider_support::jsonl::LineSink;
+use panoptes_dash_core::provider_support::process::validate_effort_level;
 use panoptes_dash_core::provider_support::text::clean_non_empty;
 use panoptes_dash_protocol::question::{extract_pending_question, normalize_question_text};
 use panoptes_dash_protocol::title::{clean_prompt_title, contains_worker_registration};
@@ -222,8 +223,16 @@ impl TranscriptMetadata {
             return;
         };
         let model = message.model.as_deref().and_then(clean_model_name);
-        let turn =
-            TurnUsage::from_raw(raw_usage, model, line.timestamp_ms().or(self.updated_at_ms));
+        let effort = line
+            .effort
+            .as_deref()
+            .and_then(|raw| validate_effort_level(raw).ok());
+        let turn = TurnUsage::from_raw(
+            raw_usage,
+            model,
+            effort,
+            line.timestamp_ms().or(self.updated_at_ms),
+        );
         let key = message
             .id
             .clone()
@@ -659,6 +668,58 @@ mod tests {
             ]}}),
         ]);
         assert_eq!(done.oldest_pending_bash_ms(), None);
+    }
+
+    #[test]
+    fn effort_tracks_main_chain_changes_and_clears_when_missing() {
+        let turn = |id: &str, model: &str, effort: Option<&str>, sidechain: bool| {
+            let mut obj = json!({
+                "type": "assistant",
+                "isSidechain": sidechain,
+                "message": {
+                    "id": id,
+                    "model": model,
+                    "usage": {"input_tokens": 10}
+                }
+            });
+            if let Some(level) = effort {
+                obj["effort"] = json!(level);
+            }
+            obj
+        };
+
+        // Initial turn sets model + effort.
+        let mut meta = metadata(&[turn("m1", "claude-opus-5-6", Some("high"), false)]);
+        assert_eq!(meta.usage.last_model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(meta.usage.last_effort.as_deref(), Some("high"));
+
+        // Subagent and <synthetic> lines leave main-chain model and effort untouched.
+        for line in [
+            turn("sub1", "claude-haiku-4-5", Some("low"), true),
+            turn("syn1", "<synthetic>", Some("low"), false),
+        ] {
+            meta.apply(TranscriptLine::parse(&line.to_string()).unwrap());
+        }
+        assert_eq!(meta.usage.last_model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(meta.usage.last_effort.as_deref(), Some("high"));
+
+        // Effort change on the same model updates last_effort.
+        let line = turn("m2", "claude-opus-5-6", Some("xhigh"), false);
+        meta.apply(TranscriptLine::parse(&line.to_string()).unwrap());
+        assert_eq!(meta.usage.last_model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(meta.usage.last_effort.as_deref(), Some("xhigh"));
+
+        // Model change with a new effort updates both.
+        let line = turn("m3", "claude-sonnet-4-6", Some("medium"), false);
+        meta.apply(TranscriptLine::parse(&line.to_string()).unwrap());
+        assert_eq!(meta.usage.last_model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(meta.usage.last_effort.as_deref(), Some("medium"));
+
+        // Reply without effort clears the old effort instead of pairing it with the new reply.
+        let line = turn("m4", "claude-sonnet-4-6", None, false);
+        meta.apply(TranscriptLine::parse(&line.to_string()).unwrap());
+        assert_eq!(meta.usage.last_model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(meta.usage.last_effort, None);
     }
 
     proptest! {

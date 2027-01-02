@@ -150,6 +150,11 @@ impl UsageTracker {
             return None;
         }
         let context_limit_tokens = self.latest_model.as_deref().and_then(infer_context_limit);
+        let effort = self
+            .latest_model
+            .as_deref()
+            .and_then(super::models::split_slug)
+            .map(|(_, level)| level.to_string());
         let cost_usd = (counted_steps > 0 && all_claude).then_some(total_cost);
         Some(SessionUsage {
             context_tokens: self.latest_context_tokens,
@@ -161,6 +166,7 @@ impl UsageTracker {
             cache_creation_tokens,
             cost_usd,
             model: self.latest_model.clone(),
+            effort,
         })
     }
 }
@@ -222,6 +228,49 @@ mod tests {
         assert_eq!(usage.total_tokens, 2150);
         assert_eq!(usage.cost_usd, None);
         assert_eq!(usage.model.as_deref(), Some("gemini-4-carbon-high"));
+        assert_eq!(usage.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn effort_tracks_model_slug_level_and_clears_when_model_has_none() {
+        let mut tracker = UsageTracker::default();
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(1),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            model: Some("gemini-4-neon-high".into()),
+            input_tokens: Some(100),
+            ..Default::default()
+        });
+        let first = tracker.build_usage().unwrap();
+        assert_eq!(first.model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(first.effort.as_deref(), Some("high"));
+
+        // Switching to a model without an effort suffix clears effort while keeping full model id.
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(2),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            model: Some("gemini-pro-orchestrator".into()),
+            input_tokens: Some(100),
+            ..Default::default()
+        });
+        let second = tracker.build_usage().unwrap();
+        assert_eq!(second.model.as_deref(), Some("gemini-pro-orchestrator"));
+        assert_eq!(second.effort, None);
+
+        // Switching to another level reports the new level without shortening usage.model.
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(3),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            model: Some("claude-opus-5-6-xhigh".into()),
+            input_tokens: Some(100),
+            ..Default::default()
+        });
+        let third = tracker.build_usage().unwrap();
+        assert_eq!(third.model.as_deref(), Some("claude-opus-5-6-xhigh"));
+        assert_eq!(third.effort.as_deref(), Some("xhigh"));
     }
 
     #[test]

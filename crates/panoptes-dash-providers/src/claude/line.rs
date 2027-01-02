@@ -49,6 +49,8 @@ pub(super) struct TranscriptLine {
     pub content: Option<Value>,
     #[serde(default)]
     pub message: Option<RawMessage>,
+    #[serde(default)]
+    pub effort: Option<String>,
     #[serde(default, rename = "totalCostUSD")]
     pub total_cost_usd: Option<f64>,
     #[serde(default)]

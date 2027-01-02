@@ -71,6 +71,8 @@ impl From<&RawModelUsage> for UsageTotals {
 pub(super) struct TurnUsage {
     /// Explicit model reported on this turn, if any.
     pub model: Option<String>,
+    /// Reasoning effort reported on this turn, if any.
+    pub effort: Option<String>,
     /// Fallback model from the session's `last_model`, used only while `model` is `None`.
     pub fallback_model: Option<String>,
     /// Latest timestamp observed across streamed copies of this turn.
@@ -89,10 +91,12 @@ impl TurnUsage {
     pub fn from_raw(
         raw: &RawMessageUsage,
         model: Option<String>,
+        effort: Option<String>,
         timestamp_ms: Option<u64>,
     ) -> Self {
         Self {
             model,
+            effort,
             fallback_model: None,
             timestamp_ms,
             input_tokens: raw.input_tokens.unwrap_or(0),
@@ -131,6 +135,9 @@ impl TurnUsage {
     fn merge(&mut self, other: &Self) {
         if self.model.is_none() && other.model.is_some() {
             self.model.clone_from(&other.model);
+        }
+        if self.effort.is_none() && other.effort.is_some() {
+            self.effort.clone_from(&other.effort);
         }
         if self.fallback_model.is_none() && other.fallback_model.is_some() {
             self.fallback_model.clone_from(&other.fallback_model);
@@ -207,6 +214,8 @@ pub(super) struct UsageLedger {
     pub context_tokens: Option<u64>,
     /// Most recent main-chain model.
     pub last_model: Option<String>,
+    /// Effort level paired with [`Self::last_model`].
+    pub last_effort: Option<String>,
     /// Whether the 1M-context beta or a `[1m]` model was seen.
     pub has_1m_beta: bool,
 }
@@ -244,6 +253,7 @@ impl UsageLedger {
             }
             if let Some(model) = &entry.model {
                 self.last_model = Some(model.clone());
+                self.last_effort.clone_from(&entry.effort);
             }
         }
     }
@@ -409,6 +419,7 @@ pub(super) fn build_session_usage(
         cache_creation_tokens: totals.cache_creation,
         cost_usd: Some(totals.cost_usd),
         model,
+        effort: ledger.last_effort.clone(),
     };
     (Some(usage), fold.total_cost_usd)
 }
