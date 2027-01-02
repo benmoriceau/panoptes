@@ -62,9 +62,12 @@ them working together from one place.
   including tool calls and the messages it exchanged with its peers.
 - **Context, tokens and cost.** Context window usage (`Ctx: 175.8k/1M (18%)`), total tokens
   (`Tok: 3.96M`) and estimated spend in USD (`$4.34`) on each tile, with a total for the
-  dashboard. The bottom border of a tile and the conversation window show the model and its
-  effort level (`claude-opus-5-6 · high`), when the agent reports them. The footer shows what is
-  left of your Claude Code and Antigravity session (5-hour) and weekly quotas (see
+  dashboard. Spend is an estimate at public API prices, not what your subscription bills. An
+  Antigravity session gets one for Claude models and for `gemini-4-carbon`, `gemini-4-neon`,
+  `gemini-helium` and `gemini-4-hydrogen`, and shows no cost if any of its steps ran on another
+  model, such as an orchestrator. The bottom border of a tile and the conversation window show the
+  model and its effort level (`claude-opus-5-6 · high`), when the agent reports them. The footer
+  shows what is left of your Claude Code and Antigravity session (5-hour) and weekly quotas (see
   [Quota check](#quota-check)).
 - **Act without hunting for the right tab.** Jump to a session's terminal, send it a follow-up
   instruction, start a new session in a chosen folder, or resume a closed one. Works with

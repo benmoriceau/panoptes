@@ -2,8 +2,9 @@
 
 use super::transcript::TranscriptStep;
 use crate::pricing::{
-    ONE_MILLION_TOKENS, claude_family_context_limit, cost_of, has_1m_marker, normalize_model_id,
-    rates_for_claude_model,
+    GEMINI_4_CACHE_WRITE_START_MS, ONE_MILLION_TOKENS, claude_family_context_limit, cost_of,
+    has_1m_marker, is_gemini_4_model, normalize_model_id, rates_for_claude_model,
+    rates_for_gemini_model,
 };
 use panoptes_dash_protocol::SessionUsage;
 use std::collections::BTreeMap;
@@ -11,6 +12,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Default)]
 struct StepUsage {
     model: Option<String>,
+    timestamp_ms: Option<u64>,
     input: u64,
     cache_read: u64,
     cache_creation: u64,
@@ -73,15 +75,17 @@ impl UsageTracker {
             }
         }
 
-        let prev_model = step
+        let prev = step
             .step_index
-            .and_then(|idx| self.indexed_usages.get(&idx))
-            .and_then(|prev| prev.model.clone());
+            .and_then(|idx| self.indexed_usages.get(&idx));
         let usage = StepUsage {
             model: step_model
                 .map(str::to_string)
-                .or(prev_model)
+                .or_else(|| prev.and_then(|p| p.model.clone()))
                 .or_else(|| self.latest_model.clone()),
+            timestamp_ms: step
+                .timestamp_ms()
+                .or_else(|| prev.and_then(|p| p.timestamp_ms)),
             input: step.input_tokens.unwrap_or(0),
             cache_read: step.cache_read_tokens.unwrap_or(0),
             cache_creation: step.cache_creation_tokens.unwrap_or(0),
@@ -107,14 +111,14 @@ impl UsageTracker {
 
     /// Builds [`SessionUsage`] if any token counts or model ID were observed.
     ///
-    /// Computes `cost_usd` when every counted step uses a known Claude model; otherwise leaves
-    /// `cost_usd` as `None`.
+    /// Computes `cost_usd` when every counted step uses a priced Claude or Gemini model;
+    /// otherwise leaves `cost_usd` as `None`.
     pub fn build_usage(&self) -> Option<SessionUsage> {
         let mut input_tokens = 0u64;
         let mut output_tokens = 0u64;
         let mut cache_read_tokens = 0u64;
         let mut cache_creation_tokens = 0u64;
-        let mut all_claude = true;
+        let mut all_priced = true;
         let mut total_cost = 0.0;
         let mut counted_steps = 0usize;
 
@@ -129,16 +133,11 @@ impl UsageTracker {
             cache_read_tokens = cache_read_tokens.saturating_add(u.cache_read);
             cache_creation_tokens = cache_creation_tokens.saturating_add(u.cache_creation);
 
-            if all_claude {
+            if all_priced {
                 let model = u.model.as_deref().or(self.latest_model.as_deref());
-                match model.and_then(rates_for_claude_model) {
-                    Some(rates) => {
-                        total_cost += cost_of(u.input, rates.input)
-                            + cost_of(u.output, rates.output)
-                            + cost_of(u.cache_read, rates.cache_read)
-                            + cost_of(u.cache_creation, rates.cache_write_5m);
-                    }
-                    None => all_claude = false,
+                match model.and_then(|m| step_cost_usd(u, m)) {
+                    Some(step_cost) => total_cost += step_cost,
+                    None => all_priced = false,
                 }
             }
         }
@@ -155,7 +154,7 @@ impl UsageTracker {
             .as_deref()
             .and_then(super::models::split_slug)
             .map(|(_, level)| level.to_string());
-        let cost_usd = (counted_steps > 0 && all_claude).then_some(total_cost);
+        let cost_usd = (counted_steps > 0 && all_priced).then_some(total_cost);
         Some(SessionUsage {
             context_tokens: self.latest_context_tokens,
             context_limit_tokens,
@@ -169,6 +168,44 @@ impl UsageTracker {
             effort,
         })
     }
+}
+
+/// Estimated USD cost of one step, or `None` when its model has no published price.
+fn step_cost_usd(u: &StepUsage, model: &str) -> Option<f64> {
+    let base = super::models::split_slug(model).map_or(model, |(base, _)| base);
+    if let Some(rates) = rates_for_claude_model(base) {
+        return Some(
+            cost_of(u.input, rates.input)
+                + cost_of(u.output, rates.output)
+                + cost_of(u.cache_read, rates.cache_read)
+                + cost_of(u.cache_creation, rates.cache_write_5m),
+        );
+    }
+    let rates = rates_for_gemini_model(base)?;
+    let cache_write_active = is_gemini_4_model(base)
+        && u.timestamp_ms
+            .is_some_and(|ts| ts >= GEMINI_4_CACHE_WRITE_START_MS);
+    let (input_cost, cache_write_cost) = if cache_write_active {
+        if u.cache_creation > 0 {
+            (
+                cost_of(u.input, rates.input),
+                cost_of(u.cache_creation, rates.cache_write_5m),
+            )
+        } else {
+            (cost_of(u.input, rates.cache_write_5m), 0.0)
+        }
+    } else {
+        (
+            cost_of(u.input, rates.input),
+            cost_of(u.cache_creation, rates.input),
+        )
+    };
+    Some(
+        input_cost
+            + cache_write_cost
+            + cost_of(u.output, rates.output)
+            + cost_of(u.cache_read, rates.cache_read),
+    )
 }
 
 fn infer_context_limit(model: &str) -> Option<u64> {
@@ -226,9 +263,229 @@ mod tests {
         assert_eq!(usage.cache_read_tokens, 500);
         assert_eq!(usage.output_tokens, 350);
         assert_eq!(usage.total_tokens, 2150);
-        assert_eq!(usage.cost_usd, None);
+        // 1300 in ($4/M) + 500 cache read ($0.20/M) + 350 out ($20/M) = $0.0123.
+        assert!(
+            (usage.cost_usd.unwrap() - 0.0123).abs() < 1e-12,
+            "{usage:?}"
+        );
         assert_eq!(usage.model.as_deref(), Some("gemini-4-carbon-high"));
         assert_eq!(usage.effort.as_deref(), Some("high"));
+    }
+
+    #[rstest]
+    #[case::carbon("gemini-4-carbon", 4.00 + 0.20 + 20.00)]
+    #[case::carbon_low("gemini-4-carbon-low", 4.00 + 0.20 + 20.00)]
+    #[case::carbon_xhigh("gemini-4-carbon-xhigh", 4.00 + 0.20 + 20.00)]
+    #[case::neon("gemini-4-neon", 3.00 + 0.15 + 15.00)]
+    #[case::neon_medium("gemini-4-neon-medium", 3.00 + 0.15 + 15.00)]
+    #[case::neon_high("gemini-4-neon-high", 3.00 + 0.15 + 15.00)]
+    #[case::helium("gemini-helium", 1.50 + 0.075 + 7.50)]
+    #[case::helium_max("gemini-helium-max", 1.50 + 0.075 + 7.50)]
+    #[case::hydrogen("gemini-4-hydrogen", 1.50 + 0.075 + 7.50)]
+    #[case::hydrogen_none("gemini-4-hydrogen-none", 1.50 + 0.075 + 7.50)]
+    fn prices_each_gemini_model_and_effort_level(#[case] model: &str, #[case] expected: f64) {
+        let mut tracker = UsageTracker::default();
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(1),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            created_at: Some("2027-01-02T12:00:00Z".into()),
+            model: Some(model.into()),
+            input_tokens: Some(1_000_000),
+            cache_read_tokens: Some(1_000_000),
+            output_tokens: Some(1_000_000),
+            ..Default::default()
+        });
+        let cost = tracker.build_usage().unwrap().cost_usd.unwrap();
+        assert!(
+            (cost - expected).abs() < 1e-9,
+            "{model}: {cost} != {expected}"
+        );
+    }
+
+    #[rstest]
+    #[case::orchestrator("gemini-pro-orchestrator")]
+    #[case::orchestrator_neon("gemini-pro-orchestrator-neon")]
+    #[case::similar_name("gemini-4-neon-lite")]
+    #[case::similar_with_effort("gemini-4-neon-lite-high")]
+    #[case::unknown_gemini("gemini-2.5-pro")]
+    #[case::unknown_other("gpt-5")]
+    fn unpriced_models_have_no_cost(#[case] model: &str) {
+        let mut tracker = UsageTracker::default();
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(1),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            model: Some(model.into()),
+            input_tokens: Some(100_000),
+            output_tokens: Some(10_000),
+            ..Default::default()
+        });
+        assert_eq!(tracker.build_usage().unwrap().cost_usd, None);
+    }
+
+    #[test]
+    fn mixed_gemini_and_claude_steps_sum_both_and_one_unpriced_step_clears_cost() {
+        let mut tracker = UsageTracker::default();
+        // Gemini Neon (pre-Jan 12): 1M in ($3) + 1M cache ($0.15) + 0.1M out ($1.50) = $4.65.
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(1),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            created_at: Some("2027-01-02T12:00:00Z".into()),
+            model: Some("gemini-4-neon-high".into()),
+            input_tokens: Some(1_000_000),
+            cache_read_tokens: Some(1_000_000),
+            output_tokens: Some(100_000),
+            ..Default::default()
+        });
+        // Claude Opus 5.6: 1M in ($4) + 0.1M out ($2) = $6.00.
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(2),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            created_at: Some("2027-01-02T12:01:00Z".into()),
+            model: Some("claude-opus-5-6-high".into()),
+            input_tokens: Some(1_000_000),
+            output_tokens: Some(100_000),
+            ..Default::default()
+        });
+        let cost = tracker.build_usage().unwrap().cost_usd.unwrap();
+        assert!((cost - 10.65).abs() < 1e-9, "got {cost}");
+
+        // One orchestrator step without a published price drops the session cost to None.
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(3),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            model: Some("gemini-pro-orchestrator".into()),
+            input_tokens: Some(1_000),
+            ..Default::default()
+        });
+        assert_eq!(tracker.build_usage().unwrap().cost_usd, None);
+    }
+
+    #[test]
+    fn gemini_4_cache_write_rate_applies_from_jan_12_2027_utc() {
+        assert_eq!(
+            super::super::summary_db::parse_timestamp_ms("2027-01-12T00:00:00Z"),
+            Some(GEMINI_4_CACHE_WRITE_START_MS)
+        );
+
+        let cost_for = |model: &str, created_at: Option<&str>, input: u64, cache_creation: u64| {
+            let mut tracker = UsageTracker::default();
+            tracker.record_step(&TranscriptStep {
+                step_index: Some(1),
+                source: Some("MODEL".into()),
+                step_type: Some("PLANNER_RESPONSE".into()),
+                created_at: created_at.map(str::to_string),
+                model: Some(model.into()),
+                input_tokens: Some(input),
+                cache_creation_tokens: (cache_creation > 0).then_some(cache_creation),
+                ..Default::default()
+            });
+            tracker.build_usage().unwrap().cost_usd.unwrap()
+        };
+
+        // Just before cutoff -> normal input rate ($4.00/M).
+        assert!(
+            (cost_for(
+                "gemini-4-carbon-high",
+                Some("2027-01-11T23:59:59.999Z"),
+                1_000_000,
+                0
+            ) - 4.00)
+                .abs()
+                < 1e-9
+        );
+        // At cutoff -> 1.25x on uncached input ($5.00/M Carbon, $3.75/M Neon, $1.875/M Hydrogen).
+        assert!(
+            (cost_for(
+                "gemini-4-carbon-high",
+                Some("2027-01-12T00:00:00Z"),
+                1_000_000,
+                0
+            ) - 5.00)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (cost_for(
+                "gemini-4-neon-medium",
+                Some("2027-01-12T00:00:00Z"),
+                1_000_000,
+                0
+            ) - 3.75)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (cost_for(
+                "gemini-4-hydrogen-low",
+                Some("2027-01-12T00:00:00Z"),
+                1_000_000,
+                0
+            ) - 1.875)
+                .abs()
+                < 1e-9
+        );
+        // Explicit cache_creation_tokens -> only those pay 1.25x; remaining input pays 1.0x.
+        assert!(
+            (cost_for(
+                "gemini-4-carbon-high",
+                Some("2027-01-12T00:00:00Z"),
+                200_000,
+                800_000
+            ) - (0.80 + 4.00))
+                .abs()
+                < 1e-9
+        );
+        // Without a timestamp -> normal input rate.
+        assert!((cost_for("gemini-4-carbon-high", None, 1_000_000, 0) - 4.00).abs() < 1e-9);
+        // Helium is a Gemini 4 model: $1.50/M before Jan 12, $1.875/M on and after Jan 12.
+        assert!(
+            (cost_for(
+                "gemini-helium-high",
+                Some("2027-01-11T23:59:59.999Z"),
+                1_000_000,
+                0
+            ) - 1.50)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (cost_for(
+                "gemini-helium-high",
+                Some("2027-01-12T00:00:00Z"),
+                1_000_000,
+                0
+            ) - 1.875)
+                .abs()
+                < 1e-9
+        );
+
+        // One session spanning across the cutoff prices each step by its own timestamp.
+        let mut tracker = UsageTracker::default();
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(1),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            created_at: Some("2027-01-11T23:59:59Z".into()),
+            model: Some("gemini-4-carbon-high".into()),
+            input_tokens: Some(1_000_000),
+            ..Default::default()
+        });
+        tracker.record_step(&TranscriptStep {
+            step_index: Some(2),
+            source: Some("MODEL".into()),
+            step_type: Some("PLANNER_RESPONSE".into()),
+            created_at: Some("2027-01-12T00:00:00Z".into()),
+            model: Some("gemini-4-carbon-high".into()),
+            input_tokens: Some(1_000_000),
+            ..Default::default()
+        });
+        let spanning = tracker.build_usage().unwrap().cost_usd.unwrap();
+        assert!((spanning - 9.00).abs() < 1e-9, "got {spanning}");
     }
 
     #[test]

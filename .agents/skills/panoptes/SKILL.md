@@ -195,7 +195,7 @@ If a file under `<config_dir>/panoptes/` is damaged, commands treat it as empty 
 
 Inspect `session.usage` from `list --json`:
 - **Context pressure**: compare `usage.context_tokens` against `usage.context_limit_tokens` (`1_000_000` or `200_000`). Flag sessions at `>= 80%` approaching auto-compaction.
-- **Session spend**: read `usage.total_tokens` (`input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens`), `usage.cost_usd`, `usage.model`, and `usage.effort` (omitted when unknown). Sum `cost_usd` across `.sessions[]` for workspace total.
+- **Session spend**: read `usage.total_tokens` (`input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens`), `usage.cost_usd`, `usage.model`, and `usage.effort` (omitted when unknown). Sum `cost_usd` across `.sessions[]` for workspace total. It is an estimate at public API prices, not a subscription bill, and is omitted when unknown (e.g. an Antigravity session with a step on an unpriced model), so the sum leaves those sessions out.
 
 ### Trace Multi-Session Communication (`groups` & `links`)
 
