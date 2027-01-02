@@ -1,8 +1,10 @@
-//! Anthropic list prices, model ID normalization, and default Claude context windows.
+//! Anthropic (Claude) and Google (Gemini) list prices, model ID normalization, and default
+//! Claude context windows.
 //!
 //! Shared across built-in providers (`claude` and `antigravity`) so Claude model IDs—including
 //! AWS Bedrock (`us.anthropic.claude-…-v1:0`) and Google Vertex (`claude-…@20250101`)
-//! forms—resolve to identical pricing tiers and context-window defaults.
+//! forms—resolve to identical pricing tiers and context-window defaults, and published Gemini
+//! models resolve to exact Google AI Studio standard paid-tier rates.
 
 /// Context window of models with the 1M-token window (or the `context-1m` beta).
 pub(crate) const ONE_MILLION_TOKENS: u64 = 1_000_000;
@@ -106,6 +108,22 @@ const PRICING_TIERS: &[PricingTier] = &[
 /// Sonnet pricing, also used as the fallback for unknown models in Claude Code sessions.
 pub(crate) const DEFAULT_RATES: ModelRates = rates(3.0, 15.0, 0.30, 3.75, 6.0);
 
+/// Google AI Studio standard paid-tier list prices (USD per million tokens), read 2027-01-02
+/// from `https://aistudio.google.com/docs/pricing`.
+///
+/// Matched by exact base model ID (effort suffix stripped by the caller) so unlisted models
+/// and orchestrators never inherit a wrong price.
+const GEMINI_PRICES: &[(&str, ModelRates)] = &[
+    ("gemini-4-carbon", rates(4.00, 20.00, 0.20, 5.00, 5.00)),
+    ("gemini-4-neon", rates(3.00, 15.00, 0.15, 3.75, 3.75)),
+    ("gemini-helium", rates(1.50, 7.50, 0.075, 1.875, 1.875)),
+    ("gemini-4-hydrogen", rates(1.50, 7.50, 0.075, 1.875, 1.875)),
+];
+
+/// UTC timestamp (`2027-01-12T00:00:00Z`) from which Gemini 4 cache writes cost 1.25× input
+/// (`https://aistudio.google.com/docs/caching`, read 2027-01-02).
+pub(crate) const GEMINI_4_CACHE_WRITE_START_MS: u64 = 1_799_712_000_000;
+
 /// Whether a model name carries the `[1m]` marker, in any case.
 pub(crate) fn has_1m_marker(raw: &str) -> bool {
     raw.to_ascii_lowercase().contains("[1m]")
@@ -162,6 +180,23 @@ pub(crate) fn rates_for_claude_model(model: &str) -> Option<ModelRates> {
         return Some(tier.rates);
     }
     id.starts_with("claude-").then_some(DEFAULT_RATES)
+}
+
+/// Rates for an exact recognized Gemini model ID (effort suffix already stripped), or `None`
+/// for orchestrators and unlisted models.
+pub(crate) fn rates_for_gemini_model(id: &str) -> Option<ModelRates> {
+    let key = id.trim().to_ascii_lowercase();
+    GEMINI_PRICES
+        .iter()
+        .find(|(model, _)| *model == key)
+        .map(|(_, rates)| *rates)
+}
+
+/// Whether `id` is a Gemini 4 model subject to the 1.25× cache-write rate from
+/// [`GEMINI_4_CACHE_WRITE_START_MS`].
+pub(crate) fn is_gemini_4_model(id: &str) -> bool {
+    let key = id.trim().to_ascii_lowercase();
+    key.starts_with("gemini-4-") || key == "gemini-helium"
 }
 
 /// Rates for `model` (any `[1m]`, Bedrock, or Vertex decoration ignored); Sonnet rates when
@@ -275,5 +310,24 @@ mod tests {
     #[test]
     fn cost_is_per_million_tokens() {
         assert!((cost_of(2_000_000, 3.0) - 6.0).abs() < 1e-12);
+    }
+
+    #[rstest]
+    #[case::carbon("gemini-4-carbon", Some(rates(4.00, 20.00, 0.20, 5.00, 5.00)))]
+    #[case::neon("gemini-4-neon", Some(rates(3.00, 15.00, 0.15, 3.75, 3.75)))]
+    #[case::helium("gemini-helium", Some(rates(1.50, 7.50, 0.075, 1.875, 1.875)))]
+    #[case::hydrogen("gemini-4-hydrogen", Some(rates(1.50, 7.50, 0.075, 1.875, 1.875)))]
+    #[case::uppercase("GEMINI-4-NEON", Some(rates(3.00, 15.00, 0.15, 3.75, 3.75)))]
+    #[case::orchestrator("gemini-pro-orchestrator", None)]
+    #[case::orchestrator_neon("gemini-pro-orchestrator-neon", None)]
+    #[case::similar_prefix("gemini-4-neon-lite", None)]
+    #[case::unstripped_effort("gemini-4-carbon-high", None)]
+    #[case::older_gemini("gemini-2.5-pro", None)]
+    #[case::claude("claude-opus-4-6", None)]
+    fn rates_for_gemini_model_matches_exact_ids_only(
+        #[case] model: &str,
+        #[case] expected: Option<ModelRates>,
+    ) {
+        assert_eq!(rates_for_gemini_model(model), expected);
     }
 }
