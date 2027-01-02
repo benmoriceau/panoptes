@@ -69,8 +69,6 @@ pub struct SessionTile<'a> {
     pub theme: &'a Theme,
     /// Whether the tile is selected.
     pub selected: bool,
-    /// Whether the tile is a direct peer of the selected tile.
-    pub peer_highlight: bool,
     /// Node number inside a linked cluster.
     pub node_num: Option<usize>,
     /// Peer link labels (shown only on tall tiles).
@@ -92,35 +90,21 @@ impl SessionTile<'_> {
             .as_deref()
             .map(|p| format!(" ({p})"))
             .unwrap_or_default();
-        let marker = if self.selected {
-            "▶ "
-        } else if self.peer_highlight {
-            "⇄ Peer "
-        } else {
-            ""
-        };
+        let marker = if self.selected { "▶ " } else { "" };
         format!(" {marker}{node}{}{peer} ", s.agent_display_name)
-    }
-
-    fn accent(&self) -> Option<Color> {
-        if self.selected {
-            Some(self.theme.accent)
-        } else if self.peer_highlight {
-            Some(self.theme.peer)
-        } else {
-            None
-        }
     }
 
     /// The frame, plus the group badge if it did not fit into the top border.
     fn block(&self, width: u16) -> (Block<'static>, Option<TabGroupBadge<'_>>) {
         let t = self.theme;
         let title = self.title();
-        let border_style = match self.accent() {
-            Some(color) => t.bold(color),
-            None => t.fg(t.status_color(self.session.status)),
+        let status_color = t.status_color(self.session.status);
+        let border_style = if self.selected {
+            t.bold(status_color)
+        } else {
+            t.fg(status_color)
         };
-        let title_style = t.bold(self.accent().unwrap_or(t.text_dim));
+        let title_style = t.bold(if self.selected { t.accent } else { t.text_dim });
         let avail_top = usize::from(width).saturating_sub(2 + display_width(&title) + 1);
         let mut block = Block::default()
             .borders(Borders::ALL)
@@ -252,7 +236,6 @@ mod tests {
             session,
             theme,
             selected: false,
-            peer_highlight: false,
             node_num: None,
             peers: &[],
             tab_group_badge: None,
@@ -292,12 +275,11 @@ mod tests {
     }
 
     #[test]
-    fn peer_tile_with_node_number_and_group_badge() {
+    fn tile_with_node_number_and_group_badge() {
         let theme = Theme::default();
         let session = &sample_sessions()[1];
         let buf = render_widget(
             SessionTile {
-                peer_highlight: true,
                 node_num: Some(2),
                 tab_group_badge: Some(TabGroupBadge {
                     name: "Backend",
@@ -310,6 +292,70 @@ mod tests {
             8,
         );
         insta::assert_snapshot!(buffer_text(&buf));
+    }
+
+    #[rstest]
+    #[case::waiting(SessionStatus::WaitingForInput)]
+    #[case::working(SessionStatus::Working)]
+    #[case::idle(SessionStatus::Idle)]
+    #[case::closed(SessionStatus::Close)]
+    #[case::unknown(SessionStatus::Unknown)]
+    fn border_always_uses_status_colour(#[case] status: SessionStatus) {
+        use ratatui::style::Modifier;
+
+        let theme = Theme::default();
+        let session = SessionSnapshot {
+            status,
+            ..sample_sessions()[0].clone()
+        };
+        let expected_fg = theme.status_color(status);
+        let (w, h) = (60u16, 9u16);
+
+        for selected in [false, true] {
+            let widget = SessionTile {
+                selected,
+                ..tile(&session, &theme)
+            };
+            let title_end = 1 + u16::try_from(display_width(&widget.title())).unwrap();
+            let buf = render_widget(widget, w, h);
+
+            let check_border = |x: u16, y: u16| {
+                let cell = &buf[(x, y)];
+                assert_eq!(
+                    cell.fg, expected_fg,
+                    "border ({x},{y}) for {status:?} selected={selected}"
+                );
+                assert_eq!(
+                    cell.modifier.contains(Modifier::BOLD),
+                    selected,
+                    "border bold ({x},{y}) for {status:?} selected={selected}"
+                );
+            };
+            check_border(0, 0);
+            for x in title_end..w {
+                check_border(x, 0);
+            }
+            for y in 1..(h - 1) {
+                check_border(0, y);
+                check_border(w - 1, y);
+            }
+            for x in 0..w {
+                check_border(x, h - 1);
+            }
+
+            let expected_title_fg = if selected {
+                theme.accent
+            } else {
+                theme.text_dim
+            };
+            for x in 1..title_end {
+                assert_eq!(
+                    buf[(x, 0)].fg,
+                    expected_title_fg,
+                    "title ({x},0) for {status:?} selected={selected}"
+                );
+            }
+        }
     }
 
     #[test]

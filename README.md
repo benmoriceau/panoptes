@@ -52,7 +52,7 @@ them working together from one place.
   `panoptes` protocol (`panoptes send --from <sender> <target> "<message>"`) rather than
   agent-specific tools. Panoptes persists cross-agent links across Claude Code, Antigravity,
   and plugins, draws connected groups as a graph with arrows and message counts, highlights
-  direct peers when selected, and shows `⇄ Peers:` labels even on standalone tiles whose
+  the arrows of the selected session, and shows `⇄ Peers:` labels even on standalone tiles whose
   peers live on another tab.
 - **The full conversation, live.** Open any session to follow its transcript as it grows,
   including tool calls and the messages it exchanged with its peers.

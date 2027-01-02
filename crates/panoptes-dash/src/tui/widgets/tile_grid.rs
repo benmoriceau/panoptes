@@ -6,7 +6,7 @@ use super::session_tile::{SessionTile, tab_group_badge};
 use crate::factories::FactoryStore;
 use crate::tab_groups::TabGroupStore;
 use crate::tui::layout::scene::{DashboardScene, SceneBand, SceneCell};
-use crate::tui::peers::{direct_peers, peer_labels};
+use crate::tui::peers::peer_labels;
 use crate::tui::theme::Theme;
 use panoptes_dash_protocol::{ProviderManifest, SessionLink, SessionSnapshot};
 use ratatui::buffer::Buffer;
@@ -25,7 +25,7 @@ pub struct TileGrid<'a> {
     pub all_sessions: &'a [SessionSnapshot],
     /// Registered providers, for the trailing `+` "New Session" tile.
     pub providers: &'a [ProviderManifest],
-    /// Communication links, for peer highlighting and labels.
+    /// Communication links, for peer labels.
     pub links: &'a [SessionLink],
     /// Tab groups, for tile badges.
     pub groups: &'a TabGroupStore,
@@ -45,10 +45,6 @@ pub struct TileGrid<'a> {
 
 impl TileGrid<'_> {
     fn draw_canvas(&self, canvas: &mut Buffer) {
-        let selected = self.sessions.get(self.selected);
-        let highlighted = selected
-            .map(|s| direct_peers(s, self.links))
-            .unwrap_or_default();
         let node_numbers = self.scene.node_number_refs();
 
         for band in &self.scene.bands {
@@ -70,14 +66,8 @@ impl TileGrid<'_> {
                         let session = &self.sessions[node.visible_idx];
                         let peers =
                             peer_labels(session, self.all_sessions, self.links, &node_numbers);
-                        self.tile(
-                            session,
-                            node.visible_idx,
-                            Some(node.member_idx + 1),
-                            &peers,
-                            &highlighted,
-                        )
-                        .render(self.scene.tile_rects[node.visible_idx], canvas);
+                        self.tile(session, node.visible_idx, Some(node.member_idx + 1), &peers)
+                            .render(self.scene.tile_rects[node.visible_idx], canvas);
                     }
                 }
                 SceneBand::Row { cells } => {
@@ -91,7 +81,7 @@ impl TileGrid<'_> {
                                     self.links,
                                     &node_numbers,
                                 );
-                                self.tile(session, visible_idx, None, &peers, &highlighted)
+                                self.tile(session, visible_idx, None, &peers)
                                     .render(rect, canvas);
                             }
                             SceneCell::NewSession => {
@@ -115,14 +105,11 @@ impl TileGrid<'_> {
         visible_idx: usize,
         node_num: Option<usize>,
         peers: &'b [String],
-        highlighted: &std::collections::HashSet<(&str, &str)>,
     ) -> SessionTile<'b> {
         SessionTile {
             session,
             theme: self.theme,
             selected: visible_idx == self.selected,
-            peer_highlight: highlighted
-                .contains(&(session.agent_id.as_str(), session.session_id.as_str())),
             node_num,
             peers,
             tab_group_badge: tab_group_badge(self.groups, self.factories, self.theme, session),
@@ -276,5 +263,101 @@ mod tests {
             text.contains("⇄ Peers: → snake-c9 (2)"),
             "expected peer label on standalone tile:\n{text}"
         );
+    }
+
+    #[test]
+    fn selecting_a_linked_session_highlights_only_the_arrow_not_its_peer_tile() {
+        use panoptes_dash_protocol::{LinkDirection, SessionEndpoint, SessionGroup, SessionLink};
+        use ratatui::style::Modifier;
+
+        let mut state = sample_dashboard();
+        // Keep two linked sessions and one standalone session so we can select either one
+        // linked session or neither (selecting the standalone session).
+        state.sessions.truncate(3);
+        let ep = |i: usize| SessionEndpoint {
+            agent_id: state.sessions[i].agent_id.clone(),
+            session_id: state.sessions[i].session_id.clone(),
+        };
+        let link = SessionLink {
+            source: ep(0),
+            target: ep(1),
+            direction: LinkDirection::SourceToTarget,
+            message_count: 3,
+            last_message_summary: Some("Sync".into()),
+            last_activity_ms: FIXED_NOW_MS,
+        };
+        state.links = vec![link.clone()];
+        state.groups = vec![SessionGroup {
+            group_id: format!("cluster:{}/{}", ep(0).agent_id, ep(0).session_id),
+            members: vec![ep(0), ep(1)],
+            links: vec![link],
+            last_activity_ms: FIXED_NOW_MS,
+        }];
+
+        let theme = Theme::default();
+        let groups = TabGroupStore::new_in_memory();
+        let factories = FactoryStore::new_in_memory();
+        let render = |selected: usize| {
+            let scene = build_scene(&state, &state.sessions, 2, 160, selected, false);
+            let h = scene.total_height;
+            let buf = render_widget(
+                TileGrid {
+                    scene: &scene,
+                    sessions: &state.sessions,
+                    all_sessions: &state.sessions,
+                    providers: &state.providers,
+                    links: &state.links,
+                    groups: &groups,
+                    factories: &factories,
+                    selected,
+                    scroll_y: 0,
+                    spinner_frame: 0,
+                    now_ms: FIXED_NOW_MS,
+                    theme: &theme,
+                },
+                160,
+                h,
+            );
+            (scene, buf)
+        };
+
+        let (scene_peer_selected, buf_peer_selected) = render(0);
+        let (scene_neither, buf_neither) = render(2);
+        let peer_rect = scene_peer_selected.tile_rects[1];
+        assert_eq!(peer_rect, scene_neither.tile_rects[1]);
+
+        for y in peer_rect.y..(peer_rect.y + peer_rect.height) {
+            for x in peer_rect.x..(peer_rect.x + peer_rect.width) {
+                assert_eq!(
+                    buf_peer_selected[(x, y)],
+                    buf_neither[(x, y)],
+                    "peer tile cell ({x},{y}) changed when its link partner was selected"
+                );
+            }
+        }
+
+        let is_highlighted_arrow = |buf: &Buffer, scene: &DashboardScene| {
+            let cluster_rect = match &scene.bands[0] {
+                SceneBand::Cluster { rect, .. } => *rect,
+                SceneBand::Row { .. } => panic!("expected cluster band"),
+            };
+            let in_tile = |x, y| {
+                [scene.tile_rects[0], scene.tile_rects[1]]
+                    .iter()
+                    .any(|r| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+            };
+            (cluster_rect.y..(cluster_rect.y + cluster_rect.height)).any(|y| {
+                (cluster_rect.x..(cluster_rect.x + cluster_rect.width)).any(|x| {
+                    !in_tile(x, y)
+                        && buf[(x, y)].fg == theme.peer
+                        && buf[(x, y)].modifier.contains(Modifier::BOLD)
+                })
+            })
+        };
+        assert!(is_highlighted_arrow(
+            &buf_peer_selected,
+            &scene_peer_selected
+        ));
+        assert!(!is_highlighted_arrow(&buf_neither, &scene_neither));
     }
 }
