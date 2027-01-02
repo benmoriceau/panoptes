@@ -7,6 +7,7 @@
 
 use crate::display_text::{clean_line_in_place, clean_text_in_place, has_control_chars};
 use crate::provider_support::process::validate_effort_level;
+use crate::provider_support::text::{MAX_TITLE_CHARS, truncate_chars};
 use panoptes_dash_protocol::question::normalize_snapshot_question;
 use panoptes_dash_protocol::title::normalize_snapshot_title;
 use panoptes_dash_protocol::{
@@ -18,20 +19,26 @@ pub(super) fn is_displayable(endpoint: &SessionEndpoint) -> bool {
     !has_control_chars(&endpoint.agent_id) && !has_control_chars(&endpoint.session_id)
 }
 
-/// Normalizes the title and pending question of `session` and cleans its displayed strings,
-/// except `cwd`: see [`clean_cwd`]. A detail left empty stays `Some`, because its presence is
-/// what blocks messages to a session waiting on a prompt.
+/// Normalizes the title and pending question of `session`, cleans its displayed strings
+/// (except `cwd`: see [`clean_cwd`]), and caps names and titles at [`MAX_TITLE_CHARS`]. A
+/// detail left empty stays `Some`, because its presence is what blocks messages to a session
+/// waiting on a prompt.
 pub(super) fn clean_session(session: &mut SessionSnapshot) {
     session.title = normalize_snapshot_title(&session.title, session.cwd.as_deref());
     clean_line_in_place(&mut session.title);
+    truncate_in_place(&mut session.title, MAX_TITLE_CHARS);
     // Before normalizing, which drops the ESC that marks where a sequence starts.
     if let Some(question) = &mut session.pending_question {
         clean_text_in_place(question);
     }
     normalize_snapshot_question(session);
     clean_line_in_place(&mut session.agent_display_name);
+    truncate_in_place(&mut session.agent_display_name, MAX_TITLE_CHARS);
     clean_note(&mut session.status_detail);
     clean_note(&mut session.peer_name);
+    if let Some(peer_name) = &mut session.peer_name {
+        truncate_in_place(peer_name, MAX_TITLE_CHARS);
+    }
     if let Some(usage) = &mut session.usage {
         clean_note(&mut usage.model);
     }
@@ -50,11 +57,14 @@ pub(super) fn clean_links(links: &mut [SessionLink]) {
     }
 }
 
-/// Cleans every message of a transcript.
+/// Cleans every message of a transcript and caps message labels at [`MAX_TITLE_CHARS`].
 pub(super) fn clean_conversation(conversation: &mut SessionConversation) {
     for message in &mut conversation.messages {
         clean_text_in_place(&mut message.content);
         clean_note(&mut message.label);
+        if let Some(label) = &mut message.label {
+            truncate_in_place(label, MAX_TITLE_CHARS);
+        }
     }
 }
 
@@ -63,6 +73,7 @@ pub(super) fn clean_quotas(mut quotas: Vec<ProviderQuota>) -> Vec<ProviderQuota>
     quotas.retain(|quota| !has_control_chars(&quota.agent_id));
     for quota in &mut quotas {
         clean_line_in_place(&mut quota.label);
+        truncate_in_place(&mut quota.label, MAX_TITLE_CHARS);
     }
     quotas
 }
@@ -73,11 +84,20 @@ pub(super) fn clean_models(mut models: Vec<ModelOption>) -> Vec<ModelOption> {
     models.retain(|model| !has_control_chars(&model.id));
     for model in &mut models {
         clean_note(&mut model.display_name);
+        if let Some(display_name) = &mut model.display_name {
+            truncate_in_place(display_name, MAX_TITLE_CHARS);
+        }
         model
             .effort_levels
             .retain(|level| validate_effort_level(level).as_ref() == Ok(level));
     }
     models
+}
+
+fn truncate_in_place(text: &mut String, max_chars: usize) {
+    if text.chars().nth(max_chars).is_some() {
+        *text = truncate_chars(text, max_chars);
+    }
 }
 
 /// Cleans an optional one-line string, such as the receipt or failure reason of an action.
@@ -270,5 +290,137 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(models, vec![option("opus", "Opus")]);
+    }
+
+    #[tokio::test]
+    async fn long_session_names_and_titles_are_truncated_after_cleaning_while_ids_stay_intact() {
+        use crate::provider_support::text::MAX_TITLE_CHARS;
+
+        let long_id = "s".repeat(200);
+        let long_title = format!("\x1b[31m{}\x1b[0m", "t".repeat(300));
+        let long_agent = "a".repeat(300);
+        let long_peer = "p".repeat(300);
+        let mut snap = session("ag", &long_id).title(&long_title).build();
+        snap.agent_display_name = long_agent;
+        snap.peer_name = Some(long_peer);
+
+        let utf8_exact = "é".repeat(MAX_TITLE_CHARS);
+        let utf8_over = "🦀".repeat(MAX_TITLE_CHARS + 5);
+        let mut utf8_snap = session("ag", "utf8").title(&utf8_exact).build();
+        utf8_snap.agent_display_name = utf8_over;
+        utf8_snap.peer_name = Some(utf8_exact.clone());
+
+        let adapter = Arc::new(FakeAdapter::new("ag").with_sessions(vec![snap, utf8_snap]));
+        let state = engine_with(&adapter).tick_once().await;
+
+        let published = state
+            .sessions
+            .iter()
+            .find(|s| s.session_id == long_id)
+            .expect("long_id preserved");
+        assert_eq!(published.title.chars().count(), MAX_TITLE_CHARS);
+        assert!(published.title.ends_with('…'));
+        assert!(published.title.starts_with("ttt"));
+        assert_eq!(
+            published.agent_display_name.chars().count(),
+            MAX_TITLE_CHARS
+        );
+        assert!(published.agent_display_name.ends_with('…'));
+        let peer = published.peer_name.as_deref().unwrap();
+        assert_eq!(peer.chars().count(), MAX_TITLE_CHARS);
+        assert!(peer.ends_with('…'));
+
+        let utf8_pub = state
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "utf8")
+            .unwrap();
+        assert_eq!(utf8_pub.title, utf8_exact);
+        assert_eq!(utf8_pub.peer_name.as_deref(), Some(utf8_exact.as_str()));
+        assert_eq!(utf8_pub.agent_display_name.chars().count(), MAX_TITLE_CHARS);
+        assert!(utf8_pub.agent_display_name.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn long_quota_labels_and_model_display_names_are_truncated_while_model_ids_stay_intact() {
+        use crate::provider_support::text::MAX_TITLE_CHARS;
+
+        let long_model_id = "m".repeat(200);
+        let adapter = Arc::new(
+            FakeAdapter::new("ag")
+                .model_capable()
+                .with_quotas(vec![ProviderQuota {
+                    agent_id: "ag".into(),
+                    label: format!("\x1b[1m{}\x1b[0m", "q".repeat(200)),
+                    session: None,
+                    weekly: None,
+                    updated_at_ms: None,
+                }])
+                .with_models(vec![ModelOption {
+                    id: long_model_id.clone(),
+                    display_name: Some("d".repeat(200)),
+                    effort_levels: vec![],
+                }]),
+        );
+        let mut engine = engine_with(&adapter);
+        let state = engine.refresh_quotas_once().await;
+        assert_eq!(state.quotas[0].label.chars().count(), MAX_TITLE_CHARS);
+        assert!(state.quotas[0].label.ends_with('…'));
+
+        let models = engine
+            .conversation_service()
+            .list_models("ag")
+            .await
+            .unwrap();
+        assert_eq!(models[0].id, long_model_id);
+        let name = models[0].display_name.as_deref().unwrap();
+        assert_eq!(name.chars().count(), MAX_TITLE_CHARS);
+        assert!(name.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn long_conversation_message_labels_are_truncated_while_content_stays_intact() {
+        use crate::provider_support::text::MAX_TITLE_CHARS;
+        use panoptes_dash_protocol::{ConversationMessage, MessageRole, SessionConversation};
+
+        let long_content = "c".repeat(300);
+        let exact_utf8_label = "é".repeat(MAX_TITLE_CHARS);
+        let conversation = SessionConversation {
+            agent_id: "ag".into(),
+            session_id: "s1".into(),
+            messages: vec![
+                ConversationMessage {
+                    role: MessageRole::Tool,
+                    label: Some(format!("\x1b[1m{}\x1b[0m", "l".repeat(300))),
+                    content: long_content.clone(),
+                    timestamp_ms: Some(10),
+                },
+                ConversationMessage {
+                    role: MessageRole::Peer,
+                    label: Some(exact_utf8_label.clone()),
+                    content: "hi".into(),
+                    timestamp_ms: Some(20),
+                },
+            ],
+        };
+        let adapter = Arc::new(
+            FakeAdapter::new("ag")
+                .with_sessions(vec![session("ag", "s1").build()])
+                .with_conversation(conversation),
+        );
+        let loaded = engine_with(&adapter)
+            .conversation_service()
+            .get_conversation("ag", "s1")
+            .await
+            .unwrap();
+        let label0 = loaded.messages[0].label.as_deref().unwrap();
+        assert_eq!(label0.chars().count(), MAX_TITLE_CHARS);
+        assert!(label0.ends_with('…'));
+        assert!(label0.starts_with("lll"));
+        assert_eq!(loaded.messages[0].content, long_content);
+        assert_eq!(
+            loaded.messages[1].label.as_deref(),
+            Some(exact_utf8_label.as_str())
+        );
     }
 }

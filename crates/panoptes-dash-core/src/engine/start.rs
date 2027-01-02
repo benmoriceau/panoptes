@@ -9,6 +9,7 @@ use super::display;
 use crate::adapter::{AdapterError, AdapterRegistry, AgentAdapter, LaunchOptions, ModelChoice};
 use crate::display_text::has_control_chars;
 use crate::error::{SendError, StartSessionError, error_chain};
+use crate::provider_support::text::MAX_TITLE_CHARS;
 use crate::terminal;
 use panoptes_dash_protocol::{StartSessionParams, StartSessionResult};
 use std::sync::Arc;
@@ -77,6 +78,11 @@ fn validate_params(params: &StartSessionParams) -> Result<StartSessionParams, St
                 return Err(StartSessionError::InvalidTitle(
                     "title must not contain control characters".into(),
                 ));
+            }
+            if raw.chars().count() > MAX_TITLE_CHARS {
+                return Err(StartSessionError::InvalidTitle(format!(
+                    "title must be at most {MAX_TITLE_CHARS} characters"
+                )));
             }
             Some(raw.to_string())
         }
@@ -299,6 +305,44 @@ mod tests {
             "{err:?}"
         );
         assert!(adapter.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn overlong_launch_title_is_refused_by_character_count() {
+        use crate::provider_support::text::MAX_TITLE_CHARS;
+
+        let adapter = Arc::new(FakeAdapter::new("ag").start_capable());
+        let engine = engine_with(Arc::clone(&adapter));
+
+        let err = engine
+            .conversation_service()
+            .start_session(
+                "ag",
+                &StartSessionParams {
+                    title: Some("é".repeat(MAX_TITLE_CHARS + 1)),
+                    ..StartSessionParams::default()
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StartSessionError::InvalidTitle(_)), "{err:?}");
+        assert!(adapter.started().is_empty());
+
+        let exact = "é".repeat(MAX_TITLE_CHARS);
+        engine
+            .conversation_service()
+            .start_session(
+                "ag",
+                &StartSessionParams {
+                    title: Some(exact.clone()),
+                    ..StartSessionParams::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(adapter.started()[0].title.as_deref(), Some(exact.as_str()));
     }
 
     #[tokio::test]
