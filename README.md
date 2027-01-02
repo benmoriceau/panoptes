@@ -62,9 +62,12 @@ them working together from one place.
   including tool calls and the messages it exchanged with its peers.
 - **Context, tokens and cost.** Context window usage (`Ctx: 175.8k/1M (18%)`), total tokens
   (`Tok: 3.96M`) and estimated spend in USD (`$4.34`) on each tile, with a total for the
-  dashboard. The bottom border of a tile and the conversation window show the model and its
-  effort level (`claude-opus-5-6 · high`), when the agent reports them. The footer shows what is
-  left of your Claude Code and Antigravity session (5-hour) and weekly quotas (see
+  dashboard. On a tile and in the conversation window, the colour of the context figure shows how
+  full the window is: green below 25%, yellow from 25%, orange from 50% and red from 75%. It is
+  light blue when the context limit is unknown, and grey for a closed session. Orange needs a
+  256-colour terminal. The bottom border of a tile and the conversation window show the model and
+  its effort level (`claude-opus-5-6 · high`), when the agent reports them. The footer shows what
+  is left of your Claude Code and Antigravity session (5-hour) and weekly quotas (see
   [Quota check](#quota-check)).
 - **Act without hunting for the right tab.** Jump to a session's terminal, send it a follow-up
   instruction, start a new session in a chosen folder, or resume a closed one. Works with

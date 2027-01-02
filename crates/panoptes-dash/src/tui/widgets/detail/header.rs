@@ -1,13 +1,16 @@
 //! Metadata block at the top of the detail view.
 
-use crate::format::{format_usage_plain, shorten_home_path};
+use crate::format::{
+    context_percent, format_context_plain, format_tokens_and_cost_plain, shorten_home_path,
+};
 use crate::text::truncate_end;
 use crate::tui::theme::Theme;
 use crate::tui::widgets::model_label::ModelLabel;
 use crate::tui::widgets::session_tile::TabGroupBadge;
 use crate::tui::widgets::status_badge::StatusBadge;
-use panoptes_dash_protocol::SessionSnapshot;
+use crate::tui::widgets::usage_line::context_color;
 use panoptes_dash_protocol::question::QUESTION_DETAIL_LABEL;
+use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -117,9 +120,20 @@ impl Widget for DetailHeader<'_> {
         let width = usize::from(area.width);
         let mut lines = vec![self.status_line(), self.title_line(width)];
         if let Some(u) = &self.session.usage {
+            let pct = context_percent(u.context_tokens, u.context_limit_tokens);
+            let ctx_color = if self.session.status == SessionStatus::Close {
+                t.text_dim
+            } else {
+                context_color(t, pct)
+            };
             let mut spans = vec![
                 Span::styled("Usage: ", t.muted()),
-                Span::styled(format_usage_plain(Some(u)), t.bold(t.success)),
+                Span::styled("Ctx: ", t.bold(t.success)),
+                Span::styled(format_context_plain(u), t.bold(ctx_color)),
+                Span::styled(
+                    format!(" · {}", format_tokens_and_cost_plain(u)),
+                    t.bold(t.success),
+                ),
             ];
             if let Some(label) = ModelLabel::new(self.session, t).text(usize::MAX) {
                 spans.push(Span::styled(format!("  ·  {label}"), t.dim()));
@@ -208,5 +222,60 @@ mod tests {
         };
         let out = buffer_text(&render_widget(header, 120, 4));
         assert!(out.contains("  ·  gemini-4-neon · high"), "got:\n{out}");
+    }
+
+    #[test]
+    fn usage_line_colours_context_by_band_while_keeping_rest_green() {
+        let theme = Theme::default();
+
+        // 80% context -> red context value, green for `Ctx:` and `Tok: ...`.
+        let mut high = sample_sessions()[1].clone();
+        if let Some(u) = &mut high.usage {
+            u.context_tokens = Some(800_000);
+            u.context_limit_tokens = Some(1_000_000);
+        }
+        let buf = render_widget(
+            DetailHeader {
+                session: &high,
+                group: None,
+                peers: &[],
+                message_count: 1,
+                position: ScrollPosition::Live,
+                spinner_frame: 0,
+                theme: &theme,
+            },
+            120,
+            4,
+        );
+        let row2 = buffer_text(&buf).lines().nth(2).unwrap().to_string();
+        let ctx_val_col = u16::try_from(row2.find("800.0k/1M (80%)").unwrap()).unwrap();
+        let tok_col = u16::try_from(row2.find("Tok:").unwrap()).unwrap();
+        assert_eq!(buf[(ctx_val_col, 2)].fg, theme.danger);
+        assert_eq!(buf[(tok_col, 2)].fg, theme.success);
+
+        // Unknown limit -> light blue (`info`) context value, green for `Tok: ...`.
+        let mut unknown = sample_sessions()[1].clone();
+        if let Some(u) = &mut unknown.usage {
+            u.context_tokens = Some(80_000);
+            u.context_limit_tokens = None;
+        }
+        let buf = render_widget(
+            DetailHeader {
+                session: &unknown,
+                group: None,
+                peers: &[],
+                message_count: 1,
+                position: ScrollPosition::Live,
+                spinner_frame: 0,
+                theme: &theme,
+            },
+            120,
+            4,
+        );
+        let row2 = buffer_text(&buf).lines().nth(2).unwrap().to_string();
+        let ctx_val_col = u16::try_from(row2.find("80.0k").unwrap()).unwrap();
+        let tok_col = u16::try_from(row2.find("Tok:").unwrap()).unwrap();
+        assert_eq!(buf[(ctx_val_col, 2)].fg, theme.info);
+        assert_eq!(buf[(tok_col, 2)].fg, theme.success);
     }
 }
