@@ -1,4 +1,4 @@
-//! [`App`]: choosing what a factory or a unit runs on.
+//! [`App`]: choosing what a Factory Manager or a unit runs on.
 
 use super::App;
 use crate::tui::action::Effect;
@@ -26,12 +26,8 @@ impl App {
         let FactoryModalView::ModelPicker(picker) = &modal.view else {
             return Vec::new();
         };
-        picker
-            .agent_id()
-            .map(|agent_id| Effect::LoadModels {
-                agent_id: agent_id.to_string(),
-            })
-            .into_iter()
-            .collect()
+        vec![Effect::LoadModels {
+            agent_id: picker.agent_id().to_string(),
+        }]
     }
 }

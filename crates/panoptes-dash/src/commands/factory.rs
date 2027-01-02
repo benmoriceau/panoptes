@@ -187,18 +187,13 @@ fn run_add_unit(
     groups: &TabGroupStore,
     args: &FactoryAddUnitArgs,
 ) -> Result<()> {
-    // A model belongs to an agent, so the unit keeps this one even if the blueprint's changes.
-    let agent_id = args.agent.clone().or_else(|| {
-        let blueprint = store.blueprint(&args.blueprint)?;
-        args.model.as_ref().map(|_| blueprint.agent_id.clone())
-    });
     let unit = UnitSpec {
         title: args.title.clone(),
         role: args.role.clone(),
         attached_documents: args.docs.iter().map(|p| p.display().to_string()).collect(),
         work_in_sub_unit: args.sub_unit,
-        agent_id,
-        model: args.model.clone(),
+        agent_id: Some(args.agent.clone()),
+        model: Some(args.model.clone()),
         effort: args.effort.clone(),
     };
     let updated = store.add_unit(&args.blueprint, &unit)?;
@@ -354,15 +349,17 @@ pub fn write_factory_detail<W: Write>(
     for unit in &bp.units {
         writeln!(w, "  • {}", unit.title)?;
         writeln!(w, "      role: {}", unit.role.replace('\n', " "))?;
-        writeln!(w, "      runs on: {}", bp.choice_for(unit).label(&[]))?;
+        writeln!(w, "      runs on: {}", unit.runs_on_label(&[]))?;
         writeln!(
             w,
             "      sub-units: {}",
             if unit.work_in_sub_unit {
                 "enabled".to_string()
             } else {
-                let agent_id = bp.choice_for(unit).agent_id;
-                format!("disabled{}", block_note(&agent_id, providers))
+                let note = unit
+                    .choice()
+                    .map_or("", |choice| block_note(&choice.agent_id, providers));
+                format!("disabled{note}")
             }
         )?;
         if !unit.attached_documents.is_empty() {

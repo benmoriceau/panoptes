@@ -819,6 +819,14 @@ fn tui_creates_factory_blueprint_starts_it_and_sends_to_manager() {
     tui.send_text("Backend");
     tui.send_key(Key::Tab);
     tui.send_text("Builds API endpoints");
+    // A unit needs a model: type one for the agent offered.
+    tui.send_key(Key::Tab);
+    tui.send_key(Key::Enter);
+    tui.wait_for_text("What This Unit Runs On", WAIT);
+    tui.send_key(Key::Tab);
+    tui.send_text("sonnet");
+    tui.send_key(Key::Enter);
+    tui.wait_for_text("Claude Code · sonnet", WAIT);
     // Ctrl+S saves unit back into blueprint.
     tui.send_text("\x13");
     tui.wait_for_text("Backend", WAIT);

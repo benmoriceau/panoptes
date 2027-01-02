@@ -235,10 +235,11 @@ An array with one entry per session. The exit status is `1` if any of them faile
 }
 ```
 
-- `model` and `effort` are omitted when not set: the agent's default applies.
-- A unit without an `agent_id` runs on the blueprint's agent, model and effort. One with an `agent_id` uses only its own.
+- The blueprint's own `agent_id`, `model` and `effort` are those of its Manager. Each unit has its own and takes nothing from the blueprint.
+- The Manager's `model`, and any `effort`, are omitted when not set: the agent's default applies.
+- A unit without `agent_id` or `model` comes from an earlier version: `start` refuses the blueprint until every unit has both.
 
-Each entry of `factories` in `show` has the same `cwd`, `agent_id`, `model`, `effort` and `units`, as they were when the factory started, and:
+Each entry of `factories` in `show` has the same `cwd`, `agent_id`, `model`, `effort` and `units`, as they were when the factory started. Here a unit without an `agent_id` runs on the factory's agent, model and effort, and one with an `agent_id` but no `model` on that agent's default. Each entry also has:
 
 - `group` (`string`, the factory's name and tab), `blueprint_name` (`string`), `started` (`bool`) and `created_at_ms` (`u64?`, when it was started from its blueprint, omitted for factories of earlier versions).
 - `unit_sessions`: `{ "unit_title", "agent_id", "session_id", "removed"?, "replaced"? }` for each session that works or has worked as a Unit, so one title can appear several times. `removed` is `true` if the Unit was removed since, `replaced` if a newer session works as the Unit now; both are omitted otherwise. A Unit's current session has neither.

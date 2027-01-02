@@ -1,4 +1,5 @@
-//! Which agent, model and effort level each session of a factory runs on.
+//! Which agent, model and effort level each session of a factory runs on: the Manager on those of
+//! the blueprint, and each unit on its own.
 
 use crate::factories::{
     DefaultFactoryBackend, FactoryBackend, FactoryBlueprint, FactoryError, FactoryInstance,
@@ -72,8 +73,8 @@ pub fn checked_model(
 }
 
 impl UnitSpec {
-    /// The unit's own choice, or `None` if it runs on its factory's.
-    pub fn own_choice(&self) -> Option<AgentChoice> {
+    /// What the unit runs on, or `None` if it has no agent.
+    pub fn choice(&self) -> Option<AgentChoice> {
         let agent_id = self
             .agent_id
             .as_deref()
@@ -84,10 +85,21 @@ impl UnitSpec {
         })
     }
 
+    /// What the unit runs on, or that its agent or model is still to be chosen.
+    pub fn runs_on_label(&self, providers: &[ProviderManifest]) -> String {
+        match self.choice() {
+            None => "(choose an agent and a model)".to_string(),
+            Some(choice) if choice.model.model.is_none() => {
+                format!("{} · (no model)", agent_name(&choice.agent_id, providers))
+            }
+            Some(choice) => choice.label(providers),
+        }
+    }
+
     /// Validates the unit's model and effort, which need an agent of its own.
     pub fn checked_model(&self) -> Result<ModelChoice, FactoryError> {
         let choice = checked_model(self.model.as_deref(), self.effort.as_deref())?;
-        if choice.model.is_some() && self.own_choice().is_none() {
+        if choice.model.is_some() && self.choice().is_none() {
             return Err(FactoryError::InvalidModel("it needs an agent".into()));
         }
         Ok(choice)
@@ -103,20 +115,32 @@ impl FactoryBlueprint {
         }
     }
 
-    /// What `unit` runs on: its own choice, or all of the factory's.
-    pub fn choice_for(&self, unit: &UnitSpec) -> AgentChoice {
-        unit.own_choice().unwrap_or_else(|| self.manager_choice())
+    /// Whether every unit has an agent and a model, which a new factory needs.
+    ///
+    /// # Errors
+    /// [`FactoryError::UnitsWithoutModel`] names the units that do not.
+    pub fn check_models(&self) -> Result<(), FactoryError> {
+        let has_model = |unit: &UnitSpec| unit.choice().is_some_and(|c| c.model.model.is_some());
+        let incomplete = self.units.iter().filter(|unit| !has_model(unit));
+        let units: Vec<_> = incomplete.map(|unit| unit.title.clone()).collect();
+        if units.is_empty() {
+            return Ok(());
+        }
+        Err(FactoryError::UnitsWithoutModel {
+            blueprint: self.name.clone(),
+            units,
+        })
     }
 
     /// One [`subagent_note`] per agent concerned, naming the sessions: the Manager, which never
-    /// has sub-agents, and every unit without them.
+    /// has sub-agents, and every unit that has an agent but no sub-agents.
     pub fn subagent_warnings(&self, providers: &[ProviderManifest]) -> Vec<String> {
         let manager = (FACTORY_MANAGER_TITLE, self.manager_choice());
         let units = self
             .units
             .iter()
             .filter(|unit| !unit.work_in_sub_unit)
-            .map(|unit| (unit.title.as_str(), self.choice_for(unit)));
+            .filter_map(|unit| Some((unit.title.as_str(), unit.choice()?)));
         let mut warnings: Vec<(String, Vec<&str>)> = Vec::new();
         for (title, choice) in std::iter::once(manager).chain(units) {
             let Some(note) = subagent_note(&choice.agent_id, providers) else {
@@ -136,7 +160,7 @@ impl FactoryBlueprint {
     /// The first agent this factory needs that is not among `providers` or cannot be part of a
     /// factory.
     pub fn missing_agent(&self, providers: &[ProviderManifest]) -> Option<String> {
-        let units = self.units.iter().map(|unit| self.choice_for(unit));
+        let units = self.units.iter().filter_map(UnitSpec::choice);
         std::iter::once(self.manager_choice())
             .chain(units)
             .map(|choice| choice.agent_id)
@@ -147,15 +171,22 @@ impl FactoryBlueprint {
             })
     }
 
-    /// A blueprint with the definition `instance` runs on.
+    /// A blueprint with the definition `instance` runs on. Its units without an agent, which come
+    /// from an earlier version, get the agent, model and effort of the factory, as they did then.
     pub fn from_instance(instance: &FactoryInstance) -> Self {
+        let mut units = instance.units.clone();
+        for unit in units.iter_mut().filter(|unit| unit.choice().is_none()) {
+            unit.agent_id = Some(instance.agent_id.clone());
+            unit.model.clone_from(&instance.model);
+            unit.effort.clone_from(&instance.effort);
+        }
         Self {
             name: instance.group.clone(),
             cwd: instance.cwd.clone(),
             agent_id: instance.agent_id.clone(),
             model: instance.model.clone(),
             effort: instance.effort.clone(),
-            units: instance.units.clone(),
+            units,
         }
     }
 }
@@ -183,20 +214,23 @@ impl FactoryStore {
             Some((instance, bound))
         })?;
         let blueprint = FactoryBlueprint::from_instance(instance);
-        let unit = blueprint
+        let known = blueprint
             .units
             .iter()
             .find(|unit| bound.is_for(&unit.title));
-        if let Some(unit) = unit {
-            return Some(DefaultFactoryBackend.unit_launch(&blueprint, unit, None));
-        }
-        // The unit is gone, and with it what it was allowed: nothing is.
-        let bare = UnitSpec {
+        // If the unit is gone, so is what it was allowed: nothing is.
+        let unit = known.cloned().unwrap_or_else(|| UnitSpec {
             title: bound.unit_title.clone(),
-            agent_id: Some(bound.agent_id.clone()),
             ..UnitSpec::default()
+        });
+        // The session keeps its agent, whatever the unit runs on now.
+        let unit = UnitSpec {
+            agent_id: Some(bound.agent_id.clone()),
+            ..unit
         };
-        Some(DefaultFactoryBackend.unit_launch(&blueprint, &bare, None))
+        DefaultFactoryBackend
+            .unit_launch(&blueprint, &unit, None)
+            .ok()
     }
 
     /// The factory whose tab has `session` as its Manager, now or until a new one came: all that is
@@ -263,25 +297,89 @@ mod tests {
     }
 
     #[rstest]
-    #[case::inherits_everything(None, None, None, "alpha · big · high")]
-    #[case::blank_agent_inherits(Some(" "), None, None, "alpha · big · high")]
-    #[case::own_agent_takes_no_model_from_the_factory(
-        Some("beta"),
-        None,
-        None,
-        "beta · (its default)"
-    )]
-    #[case::same_agent_own_default(Some("alpha"), None, None, "alpha · (its default)")]
-    #[case::own_model(Some("alpha"), Some("small"), None, "alpha · small")]
-    #[case::own_model_and_effort(Some("beta"), Some("small"), Some("low"), "beta · small · low")]
-    fn a_unit_runs_on_its_own_choice_or_the_factorys(
+    #[case::no_agent(None, None, None)]
+    #[case::blank_agent(Some(" "), None, None)]
+    #[case::no_model(Some("alpha"), None, None)]
+    #[case::no_effort(Some("alpha"), Some("small"), None)]
+    #[case::complete(Some("beta"), Some("small"), Some("low"))]
+    fn a_unit_takes_nothing_from_its_blueprint(
+        #[case] agent: Option<&str>,
+        #[case] model: Option<&str>,
+        #[case] effort: Option<&str>,
+    ) {
+        let unit = unit(agent, model, effort);
+        let changed = FactoryBlueprint {
+            agent_id: "gamma".into(),
+            model: Some("huge".into()),
+            effort: Some("max".into()),
+            ..blueprint()
+        };
+        let [before, after] = [blueprint(), changed]
+            .map(|factory| DefaultFactoryBackend.unit_launch(&factory, &unit, None));
+        assert_eq!(before, after);
+        match agent.filter(|id| !id.trim().is_empty()) {
+            None => assert_eq!(before, Err(FactoryError::UnitWithoutModel)),
+            Some(agent) => {
+                let launch = before.unwrap();
+                assert_eq!(launch.agent_id, agent);
+                assert_eq!(launch.model_choice(), ModelChoice::new(model, effort));
+            }
+        }
+    }
+
+    #[test]
+    fn a_running_factory_gives_its_choice_to_units_without_an_agent_only() {
+        let mut bp = blueprint();
+        bp.units = vec![
+            unit(None, None, None),
+            unit(Some("beta"), None, None),
+            unit(Some("beta"), Some("small"), None),
+        ];
+        let instance = FactoryInstance::started(&bp, "Acme");
+        let stored = instance.clone();
+        let filled = FactoryBlueprint::from_instance(&instance);
+        assert_eq!(
+            filled.units[0],
+            unit(Some("alpha"), Some("big"), Some("high"))
+        );
+        assert_eq!(filled.units[1..], bp.units[1..]);
+        assert_eq!(instance, stored);
+        assert!(instance.runs_as(&bp));
+    }
+
+    #[test]
+    fn the_units_without_an_agent_or_a_model_are_named() {
+        let mut bp = blueprint();
+        for (title, agent, model) in [
+            ("None", None, None),
+            ("Done", Some("alpha"), Some("big")),
+            ("Agent", Some("alpha"), None),
+        ] {
+            bp.units.push(UnitSpec {
+                title: title.into(),
+                ..unit(agent, model, None)
+            });
+        }
+        let refused = bp.check_models().unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "Units without a model: None, Agent. Every unit of 'Acme' needs an agent and a model"
+        );
+        bp.units = vec![bp.units.remove(1)];
+        assert_eq!(bp.check_models(), Ok(()));
+    }
+
+    #[rstest]
+    #[case::no_agent(None, None, None, "(choose an agent and a model)")]
+    #[case::no_model(Some("alpha"), None, None, "alpha · (no model)")]
+    #[case::complete(Some("alpha"), Some("big"), Some("low"), "alpha · big · low")]
+    fn a_units_label_says_what_is_missing(
         #[case] agent: Option<&str>,
         #[case] model: Option<&str>,
         #[case] effort: Option<&str>,
         #[case] expected: &str,
     ) {
-        let choice = blueprint().choice_for(&unit(agent, model, effort));
-        assert_eq!(choice.label(&[]), expected);
+        assert_eq!(unit(agent, model, effort).runs_on_label(&[]), expected);
     }
 
     #[test]
@@ -370,12 +468,13 @@ mod tests {
                 "whether gone can block sub-agents is checked at start (D)",
             ]
         );
+        // A has no agent yet.
         bp.agent_id = "beta".into();
-        bp.units.truncate(1);
+        bp.units.truncate(2);
         assert_eq!(
             bp.subagent_warnings(&providers),
             [
-                "Beta can't block sub-agents: \"off\" is only a rule in the prompt (Factory Manager, A)"
+                "Beta can't block sub-agents: \"off\" is only a rule in the prompt (Factory Manager, B)"
             ]
         );
     }

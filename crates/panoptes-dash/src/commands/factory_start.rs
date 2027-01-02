@@ -67,6 +67,12 @@ pub async fn run_start(mut runtime: Runtime, args: &FactoryStartArgs) -> Result<
             known.join(", ")
         );
     }
+    blueprint.check_models().map_err(|err| {
+        anyhow!(
+            "{err}; edit those units in the dashboard (press F, then e), or replace them with \
+             `panoptes factory remove-unit` and `add-unit`"
+        )
+    })?;
     let cwd = match &args.cwd {
         Some(cwd) => FactoryStore::validate_cwd(Some(&cwd.display().to_string()))?,
         None => blueprint.cwd.clone(),
@@ -207,7 +213,7 @@ async fn launch_missing(
                 {
                     continue;
                 }
-                backend.unit_launch(blueprint, unit, manager.as_ref())
+                backend.unit_launch(blueprint, unit, manager.as_ref())?
             }
         };
         let created_ms = now_ms();

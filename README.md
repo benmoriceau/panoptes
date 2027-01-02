@@ -185,7 +185,7 @@ panoptes summary clear <group> [--json]
 
 # Create, inspect, start, and message factories (blueprints, restricted Manager, and Units)
 panoptes factory create <name> [--cwd <dir>] [--agent <id>] [--model <model> [--effort <level>]] [--json]
-panoptes factory add-unit <blueprint> --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--agent <id>] [--model <model> [--effort <level>]] [--json]
+panoptes factory add-unit <blueprint> --title "<tile title>" --role "<responsibilities>" --agent <id> --model <model> [--effort <level>] [--doc <path>]... [--sub-unit] [--json]
 panoptes factory remove-unit <blueprint> "<unit title>" [--json]
 panoptes factory list [--json]
 panoptes factory show <blueprint> [--json]
@@ -208,10 +208,17 @@ a model.
 A model belongs to one agent. `restart --all` and `model --all` with a model therefore change nothing and
 exit with status `1` if the matching sessions belong to several agents: choose one with `--agent`.
 
-A factory's Manager and Units run on the agent, model and effort of its blueprint. A Unit with an agent
-of its own takes nothing from the blueprint: what it leaves out is that agent's default. `add-unit
---model` without `--agent` makes the blueprint's current agent the Unit's own. An attached document that
-does not exist is skipped without a warning, and the agent gets no access to its folder.
+The agent, model and effort of a blueprint are those of its Manager. Each Unit has its own agent and
+model, and optionally an effort, and takes nothing from the Manager: without an effort, the agent's
+default applies. `add-unit` needs `--agent` and `--model`. An attached document that does not exist is
+skipped without a warning, and the agent gets no access to its folder.
+
+A blueprint saved by an earlier version can have Units without an agent or a model. You can still edit it,
+but no new factory starts from it: `start` exits with status `1` and names those Units, and the dashboard
+refuses too. Choose what is missing in the dashboard, or remove each of them with `remove-unit` and add it
+again with `add-unit`. Running factories are not affected, and neither is `start-missing`: there, a Unit
+without an agent still runs on its factory's agent, model and effort, and one without a model on its agent's
+default.
 
 A factory keeps the blueprint as it was at its start. Editing, renaming or deleting the blueprint, in the
 dashboard or with `add-unit`, `remove-unit` and `delete`, changes nothing in the factory, not even for
@@ -350,7 +357,7 @@ On the dashboard:
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `n` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
-| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort on the **Runs on** row of the blueprint and of each Unit, and start a factory with its fixed dispatch-only **Factory Manager**). Below each blueprint are the factories started from it, with how many of their sessions are open. `Enter` on a blueprint starts a factory; if it has one already, or a tab has its name, a dialog asks for the **Name** and **Folder** of the new one. `differs from blueprint` means that the two no longer have the same Units, agent or models, because the blueprint was edited or a Unit was added with `+`. `Enter` on a factory starts the sessions it is missing, and on its tab `F` highlights it. A factory is deleted with its tab (`D`). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to that factory only (not to its blueprint), and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
+| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort of the Manager on the blueprint's **Manager** row and those of each Unit on its **Runs on** row, where a Unit needs an agent and a model, and start a factory with its fixed dispatch-only **Factory Manager**). Below each blueprint are the factories started from it, with how many of their sessions are open. `Enter` on a blueprint starts a factory; if it has one already, or a tab has its name, a dialog asks for the **Name** and **Folder** of the new one. A blueprint with Units that lack an agent or a model, from an earlier version, is not started until you choose them. `differs from blueprint` means that the two no longer have the same Units, agent or models, because the blueprint was edited or a Unit was added with `+`. `Enter` on a factory starts the sessions it is missing, and on its tab `F` highlights it. A factory is deleted with its tab (`D`). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to that factory only (not to its blueprint), and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |

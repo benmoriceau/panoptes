@@ -1,4 +1,4 @@
-//! Dialog that chooses the agent, model and effort of a factory or a unit.
+//! Dialog that chooses the agent, model and effort of a Factory Manager or a unit.
 
 use crate::text::truncate_end;
 use crate::tui::keymap::{Placement, SELECT_MODEL, hints};
@@ -55,7 +55,7 @@ impl FactoryModelModal<'_> {
     fn title(&self) -> &'static str {
         match *self.state.back {
             FactoryModalView::UnitEditor { .. } => " ❖ What This Unit Runs On ",
-            _ => " ❖ What This Factory Runs On ",
+            _ => " ❖ What The Manager Runs On ",
         }
     }
 }
@@ -81,18 +81,15 @@ impl Widget for FactoryModelModal<'_> {
             max_rows: MAX_VISIBLE_MODELS,
             theme: t,
         };
-        let shown = self.state.agent_id().is_some();
         let [agent, _, models, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
-            Constraint::Length(if shown { picker.height() } else { 0 }),
+            Constraint::Length(picker.height()),
             Constraint::Length(2),
         ])
         .areas(inner);
         Paragraph::new(self.agent_line(width)).render(agent, buf);
-        if shown {
-            picker.render(models, buf);
-        }
+        picker.render(models, buf);
         Paragraph::new(Text::from(self.footer(width))).render(footer, buf);
     }
 }
@@ -128,14 +125,13 @@ mod tests {
     }
 
     #[test]
-    fn a_new_unit_starts_on_the_blueprints_choice() {
+    fn a_new_unit_starts_on_an_agent_without_a_model() {
         insta::assert_snapshot!(draw(&unit_dialog()));
     }
 
     #[test]
     fn an_agent_offers_its_models_and_levels() {
         let mut state = unit_dialog();
-        state.step_agent(true);
         state.step_field(true);
         state.models_loaded(
             AGENT_ID,

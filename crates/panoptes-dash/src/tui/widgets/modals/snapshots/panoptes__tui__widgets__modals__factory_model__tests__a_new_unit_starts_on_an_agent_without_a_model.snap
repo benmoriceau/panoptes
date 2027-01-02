@@ -5,13 +5,13 @@ expression: draw(&unit_dialog())
 
 
  ╔ ❖ What This Unit Runs On ══════════════════════════════════════════════════╗
- ║▶ Agent:  Same as blueprint: Agent Alpha · (its default)                    ║
+ ║▶ Agent:  Agent Alpha                                                       ║
  ║                                                                            ║
+ ║  Model:  (pick below or type custom model id)                              ║
+ ║  Loading available models…                                                 ║
+ ║  Effort: (pick a model first)                                              ║
  ║                                                                            ║
  ║[Enter] Apply    [Tab] Field    [↓] Select    [Esc] Cancel    [←→] Change   ║
- ║                                                                            ║
- ║                                                                            ║
- ║                                                                            ║
  ║                                                                            ║
  ║                                                                            ║
  ║                                                                            ║

@@ -95,7 +95,10 @@ impl FactoryModalState {
     /// Opens the list view, highlighting `selected_idx`.
     pub fn list(selected_idx: usize) -> Self {
         Self {
-            view: FactoryModalView::List { selected_idx },
+            view: FactoryModalView::List {
+                selected_idx,
+                error: None,
+            },
         }
     }
 
@@ -122,6 +125,8 @@ pub enum FactoryModalView {
     List {
         /// Highlighted index in [`factory_rows`](super::factory_rows).
         selected_idx: usize,
+        /// Why nothing was started, until the next key.
+        error: Option<String>,
     },
     /// Create or edit a factory blueprint.
     BlueprintEditor(Box<BlueprintEditorState>),
@@ -146,7 +151,7 @@ pub enum BlueprintField {
     Name,
     /// Optional working directory input.
     Directory,
-    /// Agent, model and effort of the manager and units.
+    /// Agent, model and effort of the manager.
     RunsOn,
     /// Unit list (add / edit / delete units).
     Units,
@@ -173,7 +178,7 @@ pub struct BlueprintEditorState {
     pub name: TextArea,
     /// Optional working directory input.
     pub cwd: TextArea,
-    /// Agent of the manager, and of units without their own.
+    /// Agent of the manager.
     pub agent_id: String,
     /// Model and effort on that agent.
     pub model: ModelChoice,
@@ -249,16 +254,7 @@ impl BlueprintEditorState {
         }
     }
 
-    /// What the units shown belong to, in the user's words.
-    pub fn owner(&self) -> &'static str {
-        if self.factory.is_some() {
-            "factory"
-        } else {
-            "blueprint"
-        }
-    }
-
-    /// What the factory runs on.
+    /// What the manager runs on.
     pub fn choice(&self) -> AgentChoice {
         AgentChoice {
             agent_id: self.agent_id.clone(),
@@ -266,7 +262,7 @@ impl BlueprintEditorState {
         }
     }
 
-    /// Makes the factory run on `choice`.
+    /// Makes the manager run on `choice`.
     pub fn set_choice(&mut self, choice: AgentChoice) {
         self.agent_id = choice.agent_id;
         self.model = choice.model;
@@ -370,7 +366,7 @@ pub struct UnitEditorState {
     pub selected_doc: usize,
     /// Whether this unit enables sub-agents.
     pub work_in_sub_unit: bool,
-    /// The unit's own agent (`None` = all of the blueprint's choice).
+    /// The unit's own agent (`None` = not chosen yet).
     pub agent_id: Option<String>,
     /// Model and effort on that agent.
     pub model: ModelChoice,
@@ -438,17 +434,15 @@ impl UnitEditorState {
         }
     }
 
-    /// What the unit runs on, or `None` for the blueprint's choice.
+    /// What the unit runs on, or `None` if no agent is chosen yet.
     pub fn choice(&self) -> Option<AgentChoice> {
-        self.to_unit().own_choice()
+        self.to_unit().choice()
     }
 
-    /// Makes the unit run on `choice`, or on the blueprint's.
-    pub fn set_choice(&mut self, choice: Option<AgentChoice>) {
-        (self.agent_id, self.model) = match choice {
-            Some(choice) => (Some(choice.agent_id), choice.model),
-            None => (None, ModelChoice::default()),
-        };
+    /// Makes the unit run on `choice`.
+    pub fn set_choice(&mut self, choice: AgentChoice) {
+        self.agent_id = Some(choice.agent_id);
+        self.model = choice.model;
         self.error = None;
     }
 

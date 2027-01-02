@@ -190,6 +190,8 @@ mod tests {
         UnitSpec {
             title: title.into(),
             role: "r".into(),
+            agent_id: Some("a".into()),
+            model: Some("m".into()),
             ..UnitSpec::default()
         }
     }

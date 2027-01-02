@@ -3,10 +3,10 @@ source: crates/panoptes-dash/src/tui/widgets/modals/factory.rs
 expression: unit
 ---
  ╔ ❖ Edit Factory Unit ═══════════════════════════════════════════════════════╗
- ║▶ Title:      Backend API                                                   ║
+ ║▶ Title:      Frontend UI                                                   ║
  ║                                                                            ║
  ║  Role:       Works                                                         ║
- ║  Runs on:    (blueprint: Agent Alpha · big)                                ║
+ ║  Runs on:    Agent Alpha · (no model)                                      ║
  ║                                                                            ║
  ║  Attach doc: (optional file path; Enter to attach)                         ║
  ║             (no documents attached)                                        ║

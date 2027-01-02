@@ -1,0 +1,25 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/factory.rs
+expression: list
+---
+
+
+
+   ╔ ❖ Factories ═══════════════════════════════════════════════════════════╗
+   ║Saved blueprints (❖), and below each the factories started from it:     ║
+   ║                                                                        ║
+   ║▶ ❖ Acme · 6 units                                                      ║
+   ║                                                                        ║
+   ║Units without a model: Implementor, Knowledge bank, Planner, Reviewer,  ║
+   ║Git maintainer, Doc maintainer. Every unit of 'Acme' needs an agent and ║
+   ║a model                                                                 ║
+   ║                                                                        ║
+   ║[jk/↓↑] Select    [Enter] Start    [n] New    [e] Edit    [D] Del       ║
+   ║                                                                        ║
+   ║                                                                        ║
+   ║                                                                        ║
+   ║                                                                        ║
+   ║                                                                        ║
+   ║                                                                        ║
+   ║                                                                        ║
+   ╚════════════════════════════════════════════════════════════════════════╝

@@ -197,7 +197,7 @@ fn sanitize_loaded_units(raw: Vec<UnitSpec>) -> Vec<UnitSpec> {
         if unit.checked_model().is_err() {
             (unit.model, unit.effort) = (None, None);
         }
-        let Ok(clean) = FactoryStore::validate_unit(&unit) else {
+        let Ok(clean) = FactoryStore::clean_unit(&unit) else {
             continue;
         };
         if seen.insert(clean.title.to_ascii_lowercase()) {

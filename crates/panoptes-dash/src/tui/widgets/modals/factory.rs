@@ -1,7 +1,7 @@
 //! Factory blueprints modal: list saved blueprints, edit a blueprint, and add/edit units.
 
 use crate::factories::FactoryStore;
-use crate::factory_choice::{agent_name, subagent_note};
+use crate::factory_choice::subagent_note;
 use crate::tab_groups::TabGroupStore;
 use crate::text::{display_width, truncate_end, wrap_text_lines};
 use crate::tui::keymap::{FACTORY_BLUEPRINT, FACTORY_LIST, FACTORY_UNIT, Placement, hints};
@@ -27,6 +27,8 @@ const BLUEPRINT_SIZE: (u16, u16) = (78, 24);
 const UNIT_SIZE: (u16, u16) = (78, 24);
 /// Most lines taken by the sub-agent warnings of a blueprint.
 const MAX_WARNING_LINES: usize = 4;
+/// Most lines taken by why a factory was not started.
+const MAX_ERROR_LINES: usize = 6;
 const MIN_AREA: (u16, u16) = (20, 9);
 
 /// Renders the active view of [`FactoryModalState`].
@@ -50,6 +52,7 @@ impl FactoryModal<'_> {
     fn render_list(
         &self,
         selected_idx: usize,
+        error: Option<&str>,
         width: usize,
         height: usize,
     ) -> (String, Vec<Line<'static>>) {
@@ -66,7 +69,13 @@ impl FactoryModal<'_> {
             Line::from(""),
         ];
 
-        let max_rows = height.saturating_sub(5).max(1);
+        let mut error = error.map_or_else(Vec::new, |error| {
+            error_lines(t, error, width, MAX_ERROR_LINES)
+        });
+        if !error.is_empty() {
+            error.push(Line::from(""));
+        }
+        let max_rows = height.saturating_sub(5 + error.len()).max(1);
         if rows.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  No saved factory blueprints yet. Press n to create one.",
@@ -87,6 +96,7 @@ impl FactoryModal<'_> {
         }
 
         lines.push(Line::from(""));
+        lines.extend(error);
         let entries = hints(FACTORY_LIST, Placement::Footer, |_| false);
         lines.push(Line::from(KeyHints::bracketed(&entries, t).spans(width)));
         (" ❖ Factories ".to_string(), lines)
@@ -148,23 +158,14 @@ impl FactoryModal<'_> {
             ),
             self.runs_on_line(
                 bp.focus == BlueprintField::RunsOn,
-                "Runs on: ",
+                "Manager: ",
                 &bp.choice().label(self.providers),
                 width,
             ),
-            Line::from(vec![
-                Span::styled("  Manager: ", t.dim()),
-                Span::styled(
-                    truncate_end(
-                        &format!(
-                            "Fixed dispatch-only Control Plane ({})",
-                            agent_name(&bp.agent_id, self.providers)
-                        ),
-                        width.saturating_sub(11),
-                    ),
-                    t.muted(),
-                ),
-            ]),
+            Line::from(Span::styled(
+                truncate_end("            Fixed dispatch-only Control Plane", width),
+                t.muted(),
+            )),
         ];
         let warnings =
             self.warning_lines(&bp.to_blueprint().subagent_warnings(self.providers), width);
@@ -190,7 +191,13 @@ impl FactoryModal<'_> {
             )),
         ]);
 
-        let unit_rows = height.saturating_sub(11 + warning_rows).max(2);
+        let error = bp.error.as_ref().map_or_else(Vec::new, |error| {
+            error_lines(t, error, width, MAX_ERROR_LINES)
+        });
+        let more_error_rows = error.len().saturating_sub(1);
+        let unit_rows = height
+            .saturating_sub(11 + warning_rows + more_error_rows)
+            .max(2);
         let start = bp.selected_unit.saturating_sub(unit_rows.saturating_sub(1));
         for row_idx in start..bp.unit_row_count().min(start + unit_rows) {
             let selected = bp.focus == BlueprintField::Units && row_idx == bp.selected_unit;
@@ -212,10 +219,8 @@ impl FactoryModal<'_> {
                 } else {
                     ""
                 };
-                let runs_on = u.own_choice().map_or_else(String::new, |choice| {
-                    format!(" · {}", choice.label(self.providers))
-                });
-                format!("    • {}{docs}{sub}{runs_on}", u.title)
+                let runs_on = u.runs_on_label(self.providers);
+                format!("    • {}{docs}{sub} · {runs_on}", u.title)
             } else {
                 "    + Add unit".to_string()
             };
@@ -256,16 +261,13 @@ impl FactoryModal<'_> {
         ]));
 
         lines.push(Line::from(""));
-        if let Some(err) = &bp.error {
-            lines.push(Line::from(Span::styled(
-                truncate_end(err, width),
-                t.bold(t.danger),
-            )));
+        if bp.error.is_some() {
+            lines.extend(error);
         } else {
             let help = match bp.focus {
                 BlueprintField::Name => "Name for the factory blueprint and tab group",
                 BlueprintField::Directory => "Working directory for manager and units",
-                BlueprintField::RunsOn => "Enter: choose the agent, model and effort",
+                BlueprintField::RunsOn => "Enter: choose the Manager's agent, model and effort",
                 BlueprintField::Units => "Enter: add/edit unit · Ctrl+A: add · Ctrl+D: remove",
                 BlueprintField::Actions => "←/→/Space: choose button · Enter: confirm",
             };
@@ -279,12 +281,7 @@ impl FactoryModal<'_> {
         (title.to_string(), lines)
     }
 
-    fn render_unit(
-        &self,
-        bp: &BlueprintEditorState,
-        unit: &UnitEditorState,
-        width: usize,
-    ) -> (String, Vec<Line<'static>>) {
+    fn render_unit(&self, unit: &UnitEditorState, width: usize) -> (String, Vec<Line<'static>>) {
         let t = self.theme;
         let title = if unit.editing_index.is_some() {
             " ❖ Edit Factory Unit "
@@ -313,10 +310,7 @@ impl FactoryModal<'_> {
             self.runs_on_line(
                 unit.focus == UnitField::RunsOn,
                 "Runs on:   ",
-                &unit.choice().map_or_else(
-                    || format!("({}: {})", bp.owner(), bp.choice().label(self.providers)),
-                    |choice| choice.label(self.providers),
-                ),
+                &unit.to_unit().runs_on_label(self.providers),
                 width,
             ),
             Line::from(""),
@@ -377,8 +371,8 @@ impl FactoryModal<'_> {
             ),
         ]));
 
-        let agent_id = unit.agent_id.as_ref().unwrap_or(&bp.agent_id);
         if !unit.work_in_sub_unit
+            && let Some(agent_id) = &unit.agent_id
             && let Some(note) = subagent_note(agent_id, self.providers)
         {
             lines.extend(self.warning_lines(&[note], width));
@@ -462,6 +456,20 @@ impl FactoryModal<'_> {
     }
 }
 
+/// `error`, wrapped to at most `max` lines; the last one ends in `…` if that is not enough.
+pub(super) fn error_lines(t: &Theme, error: &str, width: usize, max: usize) -> Vec<Line<'static>> {
+    let mut lines = wrap_text_lines(error, width);
+    if lines.len() > max {
+        let rest = lines.split_off(max - 1).join(" ");
+        lines.push(truncate_end(&rest, width));
+    }
+    let style = t.bold(t.danger);
+    lines
+        .into_iter()
+        .map(|line| Line::from(Span::styled(line, style)))
+        .collect()
+}
+
 /// One input of a factory dialog: editable if `focused`, else its text or `placeholder`.
 pub(super) fn field_line(
     t: &Theme,
@@ -525,13 +533,12 @@ impl Widget for FactoryModal<'_> {
         let width = usize::from(inner.width);
         let height = usize::from(inner.height);
         let (title, lines) = match &self.state.view {
-            FactoryModalView::List { selected_idx } => {
-                self.render_list(*selected_idx, width, height)
-            }
+            FactoryModalView::List {
+                selected_idx,
+                error,
+            } => self.render_list(*selected_idx, error.as_deref(), width, height),
             FactoryModalView::BlueprintEditor(bp) => self.render_blueprint(bp, width, height),
-            FactoryModalView::UnitEditor { blueprint, unit } => {
-                self.render_unit(blueprint, unit, width)
-            }
+            FactoryModalView::UnitEditor { unit, .. } => self.render_unit(unit, width),
             FactoryModalView::ModelPicker(_) | FactoryModalView::NewFactory(_) => return,
         };
         Popup::new(title, t.bold(t.accent_soft), t.fg(t.accent_soft)).render(popup, buf);
@@ -643,7 +650,7 @@ mod tests {
         let editor = BlueprintEditorState::from_blueprint(&bp);
         let unit = FactoryModalView::UnitEditor {
             blueprint: Box::new(editor.clone()),
-            unit: Box::new(UnitEditorState::from_unit(0, &bp.units[0])),
+            unit: Box::new(UnitEditorState::from_unit(1, &bp.units[1])),
         };
         [FactoryModalView::BlueprintEditor(Box::new(editor)), unit].map(|view| {
             let modal = FactoryModal {
@@ -670,5 +677,61 @@ mod tests {
         let [blueprint, unit] = editors(true);
         insta::assert_snapshot!("blueprint_editor_without_warning", blueprint);
         insta::assert_snapshot!("unit_editor_without_warning", unit);
+    }
+
+    /// Draws the list and the blueprint editor at 80x24, both refusing the blueprint "Acme" whose
+    /// units `titles` have no model.
+    fn refusals(titles: &[String]) -> [String; 2] {
+        let theme = Theme::default();
+        let mut bp = FactoryBlueprint::new("Acme", None);
+        bp.units.extend(titles.iter().map(|title| UnitSpec {
+            title: title.clone(),
+            role: "Works".into(),
+            ..UnitSpec::default()
+        }));
+        let error = Some(bp.check_models().unwrap_err().to_string());
+        let mut store = FactoryStore::new_in_memory();
+        store.save_blueprint(&bp, None).unwrap();
+        let mut editor = BlueprintEditorState::from_blueprint(&bp);
+        editor.error.clone_from(&error);
+        let list = FactoryModalView::List {
+            selected_idx: 0,
+            error,
+        };
+        [list, FactoryModalView::BlueprintEditor(Box::new(editor))].map(|view| {
+            let modal = FactoryModal {
+                state: &FactoryModalState { view },
+                store: &store,
+                tab_groups: &TabGroupStore::new_in_memory(),
+                sessions: &[],
+                providers: &[],
+                theme: &theme,
+            };
+            buffer_text(&render_widget(modal, 80, 24))
+        })
+    }
+
+    #[test]
+    fn a_refused_start_names_every_unit_without_a_model() {
+        let titles = ["Implementor", "Knowledge bank", "Planner", "Reviewer"];
+        let titles = [&titles[..], &["Git maintainer", "Doc maintainer"]].concat();
+        let [list, editor] = refusals(&titles.iter().map(ToString::to_string).collect::<Vec<_>>());
+        insta::assert_snapshot!("list_with_refusal", list);
+        insta::assert_snapshot!("blueprint_editor_with_refusal", editor);
+    }
+
+    #[test]
+    fn a_refusal_that_is_too_long_ends_in_an_ellipsis_and_keeps_the_key_hints() {
+        let titles: Vec<_> = (10..30)
+            .map(|n| format!("Unit {n} {}", "x".repeat(50)))
+            .collect();
+        for (screen, key) in refusals(&titles)
+            .iter()
+            .zip(["[Enter] Start", "[Ctrl+S] Save"])
+        {
+            for shown in ["Unit 10", "Unit 14", "…", key] {
+                assert!(screen.contains(shown), "{shown}: {screen}");
+            }
+        }
     }
 }

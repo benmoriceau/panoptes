@@ -2033,6 +2033,7 @@ fn factory_blueprint_create_save_start_and_message_manager_lifecycle() {
     press(&mut app, key(KeyCode::Tab)); // Role
     type_text(&mut app, "Builds HTTP endpoints");
     press(&mut app, key(KeyCode::Tab)); // RunsOn
+    choose_unit_model(&mut app, "sonnet");
     press(&mut app, key(KeyCode::Tab)); // DocumentInput
     type_text(&mut app, "/docs/api.md");
     press(&mut app, key(KeyCode::Enter)); // attach doc
@@ -2182,6 +2183,14 @@ fn models_loaded(app: &mut App, agent_id: &str, id: &str, levels: &[&str]) {
     handle(app, AppEvent::ModelsLoaded { agent_id, result });
 }
 
+/// From "Runs on" of a unit without an agent: keeps the agent offered and types the model `id`.
+fn choose_unit_model(app: &mut App, id: &str) {
+    press(app, key(KeyCode::Enter));
+    press(app, key(KeyCode::Tab));
+    type_text(app, id);
+    press(app, key(KeyCode::Enter));
+}
+
 fn model_load(agent_id: &str) -> [Effect; 1] {
     [Effect::LoadModels {
         agent_id: agent_id.into(),
@@ -2214,12 +2223,10 @@ fn factory_editors_choose_what_the_manager_and_each_unit_run_on() {
     press(&mut app, key(KeyCode::Tab));
     type_text(&mut app, "Builds");
     press(&mut app, key(KeyCode::Tab));
-    assert_eq!(press(&mut app, key(KeyCode::Enter)), []);
     assert_eq!(
-        press(&mut app, key(KeyCode::Left)),
+        press(&mut app, key(KeyCode::Enter)),
         model_load("claude-code")
     );
-    assert_eq!(press(&mut app, key(KeyCode::Right)), []);
     assert_eq!(press(&mut app, key(KeyCode::Right)), model_load(AGENT_ID));
     models_loaded(&mut app, "claude-code", "opus", &["low", "high"]);
     models_loaded(&mut app, AGENT_ID, "alpha-1", &[]);
@@ -2249,6 +2256,30 @@ fn factory_editors_choose_what_the_manager_and_each_unit_run_on() {
 }
 
 #[test]
+fn a_unit_without_a_model_is_not_saved_in_its_blueprint() {
+    let mut app = factory_ready_app();
+    press(&mut app, key(KeyCode::Char('F')));
+    press(&mut app, key(KeyCode::Char('n')));
+    type_text(&mut app, "Acme");
+    press(&mut app, ctrl('a'));
+    type_text(&mut app, "API");
+    press(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "Builds");
+    assert_eq!(press(&mut app, ctrl('s')), []);
+
+    let Modal::Factory(modal) = &app.modal else {
+        panic!("dialog closed");
+    };
+    let crate::tui::state::FactoryModalView::UnitEditor { blueprint, unit } = &modal.view else {
+        panic!("unit editor left");
+    };
+    assert!(blueprint.units.is_empty());
+    let refused = crate::factories::FactoryError::UnitWithoutModel.to_string();
+    assert_eq!(unit.error, Some(refused));
+    assert!(app.factories.blueprints().is_empty());
+}
+
+#[test]
 fn the_subagent_warning_follows_the_checkbox_and_the_agent_and_shows_at_start() {
     const WARNING: &str = "can't block sub-agents";
     let mut app = factory_ready_app();
@@ -2257,6 +2288,7 @@ fn the_subagent_warning_follows_the_checkbox_and_the_agent_and_shows_at_start() 
         title: "API".into(),
         role: "Builds".into(),
         agent_id: Some(AGENT_ID.into()),
+        model: Some("big".into()),
         ..Default::default()
     });
     app.factories.save_blueprint(&bp, None).unwrap();
@@ -2277,10 +2309,12 @@ fn the_subagent_warning_follows_the_checkbox_and_the_agent_and_shows_at_start() 
     press(&mut app, key(KeyCode::Char(' ')));
     assert!(shown(&mut app));
 
-    // "Same as blueprint" is the entry before the first agent, and Claude Code blocks them.
+    // Claude Code, the entry before the first agent, blocks them.
     act(&mut app, Action::OpenFactoryModelPicker);
     press(&mut app, key(KeyCode::BackTab));
     press(&mut app, key(KeyCode::Left));
+    press(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "sonnet");
     press(&mut app, key(KeyCode::Enter));
     assert!(!shown(&mut app));
 
@@ -2380,6 +2414,90 @@ fn leaving_the_factory_model_dialog_keeps_the_saved_choice() {
     }
 }
 
+/// The blueprint "Acme" on claude-code, opus and high, whose unit "API" has no agent of its own.
+fn blueprint_from_an_earlier_version() -> crate::factories::FactoryBlueprint {
+    crate::factories::FactoryBlueprint {
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        units: vec![crate::factories::UnitSpec {
+            title: "API".into(),
+            role: "r".into(),
+            ..Default::default()
+        }],
+        ..crate::factories::FactoryBlueprint::new("Acme", None)
+    }
+}
+
+#[test]
+fn a_blueprint_with_a_unit_without_a_model_is_saved_but_not_started() {
+    const REFUSED: &str =
+        "Units without a model: API. Every unit of 'Acme' needs an agent and a model";
+    let mut app = factory_ready_app();
+    let blueprint = blueprint_from_an_earlier_version();
+    app.factories.save_blueprint(&blueprint, None).unwrap();
+    press(&mut app, key(KeyCode::Char('F')));
+    assert_eq!(press(&mut app, key(KeyCode::Enter)), []);
+    assert_eq!(notice_text(&app), REFUSED);
+    let shown = |app: &mut App| crate::tui::test_support::render_screen(app, 160, 30);
+    // In the list, and at the start of the footer's notice.
+    let screen = shown(&mut app);
+    assert!(
+        screen.contains("without a model: API. Every unit of"),
+        "{screen}"
+    );
+    assert!(
+        screen.lines().last().unwrap().contains("model: API"),
+        "{screen}"
+    );
+    // The next key clears it from the list.
+    press(&mut app, key(KeyCode::Down));
+    assert!(!shown(&mut app).contains("Every unit of 'Acme' needs"));
+
+    press(&mut app, key(KeyCode::Char('e')));
+    press(&mut app, ctrl('u'));
+    type_text(&mut app, "Acme");
+    let effects = press(&mut app, ctrl('r'));
+    assert!(matches!(&effects[..], [Effect::SaveFactories(_)]));
+    let Modal::Factory(modal) = &app.modal else {
+        panic!("dialog closed");
+    };
+    let crate::tui::state::FactoryModalView::BlueprintEditor(editor) = &modal.view else {
+        panic!("blueprint editor left");
+    };
+    assert_eq!(editor.error.as_deref(), Some(REFUSED));
+    assert_eq!(app.factories.blueprint("Acme"), Some(&blueprint));
+    assert!(app.factories.instance("Acme").is_none());
+    assert!(app.tab_groups.groups().is_empty());
+}
+
+#[test]
+fn a_running_factory_still_starts_a_unit_without_an_agent_on_its_managers_choice() {
+    let mut app = factory_ready_app();
+    let blueprint = blueprint_from_an_earlier_version();
+    app.factories.create_factory(&blueprint, "Acme", None, 0);
+    app.tab_groups.create_group("Acme").unwrap();
+    let launched: Vec<_> = app
+        .start_missing("Acme")
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::StartSession {
+                agent_id, params, ..
+            } => Some((agent_id, params.model, params.effort)),
+            _ => None,
+        })
+        .collect();
+    let choice = (
+        "claude-code".to_string(),
+        Some("opus".to_string()),
+        Some("high".to_string()),
+    );
+    assert_eq!(launched, [choice.clone(), choice]);
+    assert_eq!(
+        app.factories.instance("Acme").unwrap().units,
+        blueprint.units
+    );
+}
+
 #[test]
 fn factory_refuses_starting_empty_blueprint() {
     let mut app = factory_ready_app();
@@ -2458,7 +2576,7 @@ fn a_second_factory_from_one_blueprint_gets_its_own_tab_folder_and_sessions() {
     assert!(matches!(
         &app.modal,
         Modal::Factory(modal)
-            if modal.view == crate::tui::state::FactoryModalView::List { selected_idx: 2 }
+            if *modal == crate::tui::state::FactoryModalState::list(2)
     ));
     act(&mut app, Action::StartBlueprint("Acme".into()));
     assert_eq!(new_factory_dialog(&app).unwrap().0, "Acme 3");
@@ -2644,14 +2762,22 @@ fn plus_on_factory_tab_adds_a_unit_to_that_factory_only() {
 
     press(&mut app, key(KeyCode::Char('+')));
     let screen = crate::tui::test_support::render_screen(&mut app, 100, 30);
-    assert!(screen.contains("(factory: Claude Code"), "{screen}");
+    assert!(screen.contains("(choose an agent and a model)"), "{screen}");
     // A title that is taken is refused, and can be corrected.
     type_text(&mut app, "ui");
     press(&mut app, key(KeyCode::Tab));
     type_text(&mut app, "Runs tests");
+    // So is a unit without a model.
+    assert_eq!(press(&mut app, ctrl('s')), []);
+    let screen = crate::tui::test_support::render_screen(&mut app, 100, 30);
+    assert!(screen.contains("needs an agent and a model"), "{screen}");
+    assert_eq!(app.factories.instance("Acme").unwrap().units.len(), 2);
+    press(&mut app, key(KeyCode::Tab));
+    choose_unit_model(&mut app, "sonnet");
     assert_eq!(press(&mut app, ctrl('s')), []);
     let screen = crate::tui::test_support::render_screen(&mut app, 100, 30);
     assert!(screen.contains("Unit 'UI' already exists"), "{screen}");
+    press(&mut app, key(KeyCode::BackTab));
     press(&mut app, key(KeyCode::BackTab));
     press(&mut app, ctrl('u'));
     type_text(&mut app, "QA");
@@ -2667,8 +2793,17 @@ fn plus_on_factory_tab_adds_a_unit_to_that_factory_only() {
 
     press(&mut app, key(KeyCode::Char('F')));
     let effects = press(&mut app, key(KeyCode::Enter));
-    assert!(
-        launched_titles(&effects).contains(&"Acme: QA"),
+    let launched = effects.iter().find_map(|effect| match effect {
+        Effect::StartSession {
+            agent_id, params, ..
+        } if params.title.as_deref() == Some("Acme: QA") => {
+            Some((agent_id.as_str(), params.model.as_deref(), &params.effort))
+        }
+        _ => None,
+    });
+    assert_eq!(
+        launched,
+        Some(("claude-code", Some("sonnet"), &None)),
         "{effects:?}"
     );
 }
@@ -2843,6 +2978,8 @@ fn run_two_units(app: &mut App, agent: &str, ui_sub_agents: bool) {
         title: title.into(),
         role: "r".into(),
         work_in_sub_unit,
+        agent_id: Some(agent.into()),
+        model: Some("big".into()),
         ..Default::default()
     };
     let blueprint = crate::factories::FactoryBlueprint {
@@ -2902,7 +3039,7 @@ fn an_edited_blueprint_leaves_its_factory_and_later_launches_as_they_were() {
     let Some(Effect::StartSession { params, .. }) = effects.last() else {
         panic!("{effects:?}");
     };
-    assert_eq!(params.model, None);
+    assert_eq!(params.model.as_deref(), Some("big"));
     assert_eq!(params.allow_subagents, Some(false));
     assert!(params.context_files.is_empty());
     assert!(!params.prompt.as_ref().unwrap().contains("new"));

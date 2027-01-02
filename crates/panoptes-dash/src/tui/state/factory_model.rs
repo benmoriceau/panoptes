@@ -1,7 +1,7 @@
-//! State of the dialog that chooses what a factory, or one of its units, runs on.
+//! State of the dialog that chooses what a Factory Manager or a unit runs on.
 
 use super::{FactoryModalView, ModelPickerState};
-use crate::factories::FactoryError;
+use crate::factories::{DEFAULT_FACTORY_AGENT_ID, FactoryError};
 use crate::factory_choice::{AgentChoice, checked_model};
 use crate::tui::keymap::EditCommand;
 use panoptes_dash_protocol::ProviderManifest;
@@ -21,8 +21,8 @@ pub enum FactoryModelField {
 /// One agent to choose from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentEntry {
-    /// Provider `agent_id`, or `None` for "same as the blueprint".
-    pub agent_id: Option<String>,
+    /// Provider `agent_id`.
+    pub agent_id: String,
     /// What the dialog shows.
     pub label: String,
 }
@@ -46,52 +46,48 @@ pub struct FactoryModelState {
 
 impl FactoryModelState {
     /// The dialog for the editor `back`, offering `providers` and the agent already chosen even
-    /// if it is not one of them. `None` if `back` is not an editor.
+    /// if it is not one of them. A unit without an agent starts on the default one, or else on the
+    /// first provider. `None` if `back` is not an editor.
     pub fn open(back: FactoryModalView, providers: &[ProviderManifest]) -> Option<Self> {
-        let (current, inherited) = match &back {
-            FactoryModalView::BlueprintEditor(bp) => (Some(bp.choice()), None),
-            FactoryModalView::UnitEditor { blueprint, unit } => {
-                let inherited = blueprint.choice().label(providers);
-                let label = format!("Same as {}: {inherited}", blueprint.owner());
-                (unit.choice(), Some(label))
-            }
+        let (current, no_model) = match &back {
+            FactoryModalView::BlueprintEditor(bp) => (Some(bp.choice()), "(the agent's default)"),
+            FactoryModalView::UnitEditor { unit, .. } => (unit.choice(), "(choose a model)"),
             FactoryModalView::List { .. }
             | FactoryModalView::ModelPicker(_)
             | FactoryModalView::NewFactory(_) => return None,
         };
-        let mut agents: Vec<AgentEntry> = inherited
-            .map(|label| AgentEntry {
-                agent_id: None,
-                label,
-            })
-            .into_iter()
-            .chain(providers.iter().map(|provider| AgentEntry {
-                agent_id: Some(provider.agent_id.clone()),
+        let mut agents: Vec<AgentEntry> = providers
+            .iter()
+            .map(|provider| AgentEntry {
+                agent_id: provider.agent_id.clone(),
                 label: provider.display_name.clone(),
-            }))
+            })
             .collect();
-        let chosen = current.as_ref().map(|choice| choice.agent_id.clone());
-        let agent = match agents.iter().position(|entry| entry.agent_id == chosen) {
+        let wanted = current
+            .as_ref()
+            .map_or(DEFAULT_FACTORY_AGENT_ID, |choice| &choice.agent_id);
+        let agent = match agents.iter().position(|entry| entry.agent_id == wanted) {
             Some(index) => index,
+            None if current.is_none() && !agents.is_empty() => 0,
             None => {
                 agents.push(AgentEntry {
-                    label: chosen.clone().unwrap_or_default(),
-                    agent_id: chosen,
+                    agent_id: wanted.to_string(),
+                    label: wanted.to_string(),
                 });
                 agents.len() - 1
             }
         };
-        let mut picker = empty_picker();
+        let focus = if current.is_some() {
+            FactoryModelField::Model
+        } else {
+            FactoryModelField::Agent
+        };
+        let mut picker = ModelPickerState::new(Some(no_model));
         if let Some(choice) = current {
             // Kept as typed text until the model list arrives.
             picker.insert(choice.model.model.as_deref().unwrap_or_default());
             picker.effort = choice.model.effort;
         }
-        let focus = if agents[agent].agent_id.is_some() {
-            FactoryModelField::Model
-        } else {
-            FactoryModelField::Agent
-        };
         Some(Self {
             agents,
             agent,
@@ -102,9 +98,9 @@ impl FactoryModelState {
         })
     }
 
-    /// The chosen agent, or `None` for "same as the blueprint".
-    pub fn agent_id(&self) -> Option<&str> {
-        self.agents[self.agent].agent_id.as_deref()
+    /// The chosen agent.
+    pub fn agent_id(&self) -> &str {
+        &self.agents[self.agent].agent_id
     }
 
     /// Chooses the next (or previous) agent, wrapping around, and forgets the model and effort.
@@ -115,7 +111,7 @@ impl FactoryModelState {
             return false;
         }
         self.agent = (self.agent + if forward { 1 } else { count - 1 }) % count;
-        self.picker = empty_picker();
+        self.picker = ModelPickerState::new(self.picker.no_choice);
         self.error = None;
         true
     }
@@ -127,7 +123,7 @@ impl FactoryModelState {
         agent_id: &str,
         models: Vec<panoptes_dash_protocol::ModelOption>,
     ) {
-        if self.agent_id() != Some(agent_id) || self.picker.models.is_some() {
+        if self.agent_id() != agent_id || self.picker.models.is_some() {
             return;
         }
         let typed = self.picker.typed().map(str::to_string);
@@ -136,11 +132,10 @@ impl FactoryModelState {
         }
     }
 
-    /// Moves the focus to the next (or previous) field; "same as the blueprint" has only one.
+    /// Moves the focus to the next (or previous) field.
     pub fn step_field(&mut self, forward: bool) {
         use FactoryModelField::{Agent, Effort, Model};
         self.focus = match (self.focus, forward) {
-            _ if self.agent_id().is_none() => Agent,
             (Agent, true) | (Effort, false) => Model,
             (Model, true) | (Agent, false) => Effort,
             (Effort, true) | (Model, false) => Agent,
@@ -150,24 +145,23 @@ impl FactoryModelState {
     /// The editor with the choice made here.
     ///
     /// # Errors
-    /// A malformed model or effort.
+    /// A malformed model or effort, or a unit without a model.
     pub fn confirmed(&self) -> Result<FactoryModalView, FactoryError> {
         let chosen = self.picker.choice();
         let model = checked_model(chosen.model.as_deref(), chosen.effort.as_deref())?;
-        let choice = self.agent_id().map(|agent_id| AgentChoice {
-            agent_id: agent_id.to_string(),
+        let choice = AgentChoice {
+            agent_id: self.agent_id().to_string(),
             model,
-        });
+        };
         let mut view = (*self.back).clone();
-        match (&mut view, choice) {
-            (FactoryModalView::BlueprintEditor(bp), Some(choice)) => bp.set_choice(choice),
-            (FactoryModalView::UnitEditor { unit, .. }, choice) => unit.set_choice(choice),
+        match &mut view {
+            FactoryModalView::BlueprintEditor(bp) => bp.set_choice(choice),
+            FactoryModalView::UnitEditor { .. } if choice.model.model.is_none() => {
+                return Err(FactoryError::UnitWithoutModel);
+            }
+            FactoryModalView::UnitEditor { unit, .. } => unit.set_choice(choice),
             _ => {}
         }
         Ok(view)
     }
-}
-
-fn empty_picker() -> ModelPickerState {
-    ModelPickerState::new(Some("(the agent's default)"))
 }
