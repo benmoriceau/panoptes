@@ -4,6 +4,7 @@
 //! a highlight, scrolling), and returns an [`Action`] for anything the app must decide.
 
 mod assign_tab_group;
+mod blueprint_file;
 mod composer;
 mod confirm_delete;
 mod confirm_delete_tab_group;

@@ -54,7 +54,8 @@ impl FactoryModelState {
             FactoryModalView::UnitEditor { unit, .. } => (unit.choice(), "(choose a model)"),
             FactoryModalView::List { .. }
             | FactoryModalView::ModelPicker(_)
-            | FactoryModalView::NewFactory(_) => return None,
+            | FactoryModalView::NewFactory(_)
+            | FactoryModalView::BlueprintFile(_) => return None,
         };
         let mut agents: Vec<AgentEntry> = providers
             .iter()

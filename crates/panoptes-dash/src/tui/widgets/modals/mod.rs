@@ -1,6 +1,7 @@
 //! Dialogs drawn over the dashboard.
 
 pub mod assign_tab_group;
+pub mod blueprint_file;
 pub mod confirm_delete;
 pub mod confirm_delete_tab_group;
 pub mod factory;
@@ -12,6 +13,7 @@ pub mod restart_session;
 pub mod select_model;
 
 pub use assign_tab_group::AssignTabGroupModal;
+pub use blueprint_file::BlueprintFileModal;
 pub use confirm_delete::ConfirmDeleteModal;
 pub use confirm_delete_tab_group::ConfirmDeleteTabGroupModal;
 pub use factory::FactoryModal;

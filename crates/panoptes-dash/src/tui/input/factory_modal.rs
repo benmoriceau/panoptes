@@ -3,14 +3,14 @@
 use super::factory_model::FactoryDialogOutcome;
 use super::paste_into;
 use crate::factories::{FactoryStore, UnitSpec};
-use crate::tui::action::Action;
+use crate::tui::action::{Action, FactoryRowAction};
 use crate::tui::keymap::{
     BlueprintEditorCommand, EditCommand, FACTORY_BLUEPRINT, FACTORY_LIST, FACTORY_UNIT,
     FactoryListCommand, UnitEditorCommand, resolve, typed_char,
 };
 use crate::tui::state::{
-    BlueprintActionButton, BlueprintEditorState, BlueprintField, FactoryModalState,
-    FactoryModalView, FactoryRow, UnitEditorState, UnitField,
+    BlueprintActionButton, BlueprintEditorState, BlueprintField, BlueprintFileState,
+    FactoryModalState, FactoryModalView, FactoryRow, UnitEditorState, UnitField,
 };
 use crossterm::event::KeyEvent;
 
@@ -55,10 +55,34 @@ impl FactoryModalState {
                             )))
                         }
                         Some(FactoryRow::Factory(..)) => {
-                            Transition::Action(Action::ExplainFactoryRow { delete: false })
+                            Transition::Action(Action::ExplainFactoryRow(FactoryRowAction::Edit))
                         }
                         None => Transition::None,
                     },
+                    Some(FactoryListCommand::ExportBlueprint) => match row {
+                        Some(FactoryRow::Blueprint(bp)) => {
+                            let back = FactoryModalView::List {
+                                selected_idx: *selected_idx,
+                                error: None,
+                            };
+                            Transition::ToView(FactoryModalView::BlueprintFile(Box::new(
+                                BlueprintFileState::export(&bp.name, default_cwd, back),
+                            )))
+                        }
+                        Some(FactoryRow::Factory(..)) => {
+                            Transition::Action(Action::ExplainFactoryRow(FactoryRowAction::Export))
+                        }
+                        None => Transition::None,
+                    },
+                    Some(FactoryListCommand::ImportBlueprint) => {
+                        let back = FactoryModalView::List {
+                            selected_idx: *selected_idx,
+                            error: None,
+                        };
+                        Transition::ToView(FactoryModalView::BlueprintFile(Box::new(
+                            BlueprintFileState::import(back),
+                        )))
+                    }
                     Some(FactoryListCommand::Start) => match row {
                         Some(FactoryRow::Blueprint(bp)) => {
                             Transition::Action(Action::StartBlueprint(bp.name.clone()))
@@ -73,7 +97,7 @@ impl FactoryModalState {
                             Transition::Action(Action::DeleteFactoryBlueprint(bp.name.clone()))
                         }
                         Some(FactoryRow::Factory(..)) => {
-                            Transition::Action(Action::ExplainFactoryRow { delete: true })
+                            Transition::Action(Action::ExplainFactoryRow(FactoryRowAction::Delete))
                         }
                         None => Transition::None,
                     },
@@ -390,6 +414,11 @@ impl FactoryModalState {
                 FactoryDialogOutcome::Stay(None) => Transition::None,
                 FactoryDialogOutcome::Leave(view) => Transition::ToView(view),
             },
+            FactoryModalView::BlueprintFile(dialog) => match dialog.handle_key(key) {
+                FactoryDialogOutcome::Stay(Some(action)) => Transition::Action(action),
+                FactoryDialogOutcome::Stay(None) => Transition::None,
+                FactoryDialogOutcome::Leave(view) => Transition::ToView(view),
+            },
         };
 
         match transition {
@@ -408,6 +437,7 @@ impl FactoryModalState {
             FactoryModalView::List { .. } => {}
             FactoryModalView::ModelPicker(picker) => picker.paste(text),
             FactoryModalView::NewFactory(dialog) => dialog.paste(text),
+            FactoryModalView::BlueprintFile(dialog) => dialog.paste(text),
             FactoryModalView::BlueprintEditor(bp) => match bp.focus {
                 BlueprintField::Name => paste_into(&mut bp.name, &mut bp.error, "Name", text),
                 BlueprintField::Directory => paste_into(&mut bp.cwd, &mut bp.error, "Folder", text),

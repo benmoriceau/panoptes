@@ -1001,6 +1001,10 @@ pub enum FactoryListCommand {
     NewBlueprint,
     /// Edit the highlighted blueprint.
     EditBlueprint,
+    /// Export the highlighted blueprint as JSON.
+    ExportBlueprint,
+    /// Import a blueprint from a JSON file.
+    ImportBlueprint,
     /// Delete the highlighted blueprint.
     DeleteBlueprint,
     /// Close the modal.
@@ -1020,6 +1024,8 @@ pub static FACTORY_LIST: &[Binding<FactoryListCommand>] = {
             .tone(HintTone::Primary),
         Binding::new(&[K::ch('n')], C::NewBlueprint).hint("New"),
         Binding::new(&[K::ch('e')], C::EditBlueprint).hint("Edit"),
+        Binding::new(&[K::ch('E')], C::ExportBlueprint).hint("Export"),
+        Binding::new(&[K::ch('I')], C::ImportBlueprint).hint("Import"),
         Binding::new(
             &[
                 K::ch('D'),
@@ -1058,6 +1064,54 @@ pub static NEW_FACTORY: &[Binding<NewFactoryCommand>] = {
     &[
         Binding::new(&[K::key(KeyCode::Enter)], C::Start)
             .hint("Start")
+            .tone(HintTone::Primary),
+        Binding::new(
+            &[
+                K::key(KeyCode::Tab),
+                K::key(KeyCode::BackTab),
+                K::key(KeyCode::Up),
+                K::key(KeyCode::Down),
+            ],
+            C::SwitchField,
+        )
+        .hint("Field")
+        .show_keys(1),
+        Binding::new(&[K::key(KeyCode::Esc)], C::Back).hint("Back"),
+        Binding::new(&[K::key(KeyCode::Backspace)], C::Edit(E::DeleteBack)),
+        Binding::new(&[K::key(KeyCode::Delete)], C::Edit(E::DeleteForward)),
+        Binding::new(&[K::key(KeyCode::Left)], C::Edit(E::Left)),
+        Binding::new(&[K::key(KeyCode::Right)], C::Edit(E::Right)),
+        Binding::new(
+            &[K::key(KeyCode::Home), K::ctrl('a')],
+            C::Edit(E::LineStart),
+        ),
+        Binding::new(&[K::key(KeyCode::End), K::ctrl('e')], C::Edit(E::LineEnd)),
+        Binding::new(&[K::ctrl('u')], C::Edit(E::Clear)),
+        Binding::new(&[K::ctrl('w')], C::Edit(E::DeleteWord)),
+    ]
+};
+
+/// Commands of the dialog that exports or imports a blueprint JSON file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlueprintFileCommand {
+    /// Submit the export or import.
+    Submit,
+    /// Focus the other input (import only).
+    SwitchField,
+    /// Return to the factory list.
+    Back,
+    /// Edit the focused input.
+    Edit(EditCommand),
+}
+
+/// Bindings of the blueprint export/import dialog.
+pub static BLUEPRINT_FILE: &[Binding<BlueprintFileCommand>] = {
+    use BlueprintFileCommand as C;
+    use EditCommand as E;
+    use KeySpec as K;
+    &[
+        Binding::new(&[K::key(KeyCode::Enter)], C::Submit)
+            .toggle_hint("Import", "Export")
             .tone(HintTone::Primary),
         Binding::new(
             &[
@@ -1331,6 +1385,7 @@ mod tests {
     fn factory_tables_are_unambiguous() {
         assert_unambiguous(FACTORY_LIST);
         assert_unambiguous(NEW_FACTORY);
+        assert_unambiguous(BLUEPRINT_FILE);
         assert_unambiguous(FACTORY_BLUEPRINT);
         assert_unambiguous(FACTORY_UNIT);
     }

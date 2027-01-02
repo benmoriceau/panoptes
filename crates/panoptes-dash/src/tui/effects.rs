@@ -5,7 +5,7 @@
 
 use super::action::{AppEvent, Effect};
 use crate::changes::SharedStore;
-use crate::factories::FactoryStore;
+use crate::factories::{FactoryStore, export_blueprint, read_blueprint};
 use crate::group_summaries::{GroupSummaryStore, delete_group_file};
 use crate::pending::resolved_folder;
 use crate::session_titles::SessionTitleStore;
@@ -277,6 +277,37 @@ impl EffectRunner {
             }
             Effect::ReloadFactories(path) => {
                 let _ = self.factories.send(StoreJob::Reload(path));
+            }
+            Effect::ExportBlueprint {
+                ticket,
+                blueprint,
+                folder,
+            } => {
+                let name = blueprint.name.clone();
+                let results = self.results.clone();
+                self.actions.spawn_blocking(move || {
+                    let home = dirs::home_dir();
+                    let result = export_blueprint(&blueprint, &folder, false, home.as_deref())
+                        .map_err(|err| err.to_string());
+                    let _ = results.send(AppEvent::BlueprintExported {
+                        ticket,
+                        blueprint: name,
+                        result,
+                    });
+                });
+            }
+            Effect::ReadBlueprint { ticket, file, name } => {
+                let results = self.results.clone();
+                tokio::task::spawn_blocking(move || {
+                    let home = dirs::home_dir();
+                    let result =
+                        read_blueprint(&file, home.as_deref()).map_err(|err| err.to_string());
+                    let _ = results.send(AppEvent::BlueprintRead {
+                        ticket,
+                        name,
+                        result,
+                    });
+                });
             }
             Effect::SaveSessionTitles(store) => {
                 self.actions.spawn_blocking(move || {
@@ -763,6 +794,49 @@ mod tests {
         match h.results.recv().await.unwrap() {
             AppEvent::GroupSummariesLoaded(loaded) => {
                 assert!(loaded.get("Backend").is_none());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn export_and_read_blueprint_run_in_background() {
+        let dir = TempDir::new().unwrap();
+        let bp = crate::factories::FactoryBlueprint::new("Acme", Some("/tmp/acme".into()));
+        let mut h = harness(StubConversations::default());
+
+        h.runner.run(Effect::ExportBlueprint {
+            ticket: 11,
+            blueprint: Box::new(bp.clone()),
+            folder: dir.path().to_path_buf(),
+        });
+        let exported = match h.results.recv().await.unwrap() {
+            AppEvent::BlueprintExported {
+                ticket,
+                blueprint,
+                result,
+            } => {
+                assert_eq!(ticket, 11);
+                assert_eq!(blueprint, "Acme");
+                result.unwrap()
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+
+        h.runner.run(Effect::ReadBlueprint {
+            ticket: 12,
+            file: exported,
+            name: Some("Acme 2".into()),
+        });
+        match h.results.recv().await.unwrap() {
+            AppEvent::BlueprintRead {
+                ticket,
+                name,
+                result,
+            } => {
+                assert_eq!(ticket, 12);
+                assert_eq!(name.as_deref(), Some("Acme 2"));
+                assert_eq!(result.unwrap(), bp);
             }
             other => panic!("unexpected {other:?}"),
         }

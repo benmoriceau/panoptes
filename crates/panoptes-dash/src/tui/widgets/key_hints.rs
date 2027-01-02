@@ -112,6 +112,49 @@ impl<'a> KeyHints<'a> {
             spans
         }
     }
+
+    /// Packs hints across up to `max_lines` lines of `max_width` columns without breaking an entry.
+    pub fn wrapped_lines(&self, max_width: usize, max_lines: usize) -> Vec<Line<'static>> {
+        if max_lines == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut rest = self.entries;
+        while !rest.is_empty() && out.len() < max_lines {
+            let mut spans = vec![Span::raw(self.prefix.to_string())];
+            let mut used = display_width(self.prefix);
+            let mut taken = 0;
+            for entry in rest {
+                let (keys, label) = self.parts(entry);
+                let sep = if taken == 0 { "" } else { self.separator };
+                let needed = display_width(sep) + display_width(&keys) + display_width(&label);
+                if used + needed > max_width {
+                    break;
+                }
+                if taken > 0 {
+                    spans.push(Span::raw(sep.to_string()));
+                }
+                if self.dimmed {
+                    spans.push(Span::styled(keys, self.theme.muted()));
+                    spans.push(Span::styled(label, self.theme.muted()));
+                } else {
+                    spans.push(Span::styled(keys, self.theme.hint_key_style(entry.tone)));
+                    spans.push(Span::raw(label));
+                }
+                used += needed;
+                taken += 1;
+            }
+            if taken == 0 {
+                break;
+            }
+            if self.dimmed {
+                spans[0] = Span::styled(self.prefix.to_string(), self.theme.muted());
+            }
+            out.push(Line::from(spans));
+            rest = &rest[taken..];
+        }
+        out
+    }
 }
 
 impl Widget for KeyHints<'_> {
@@ -169,5 +212,28 @@ mod tests {
         let spans = KeyHints::inline(&entries, &theme).spans(80);
         assert_eq!(spans[1].style.fg, Some(theme.danger));
         assert_eq!(spans[4].style.fg, Some(theme.accent));
+    }
+
+    #[test]
+    fn wrapped_lines_splits_overflowing_entries_across_two_lines() {
+        use crate::tui::keymap::FACTORY_LIST;
+
+        let theme = Theme::default();
+        let entries = hints(FACTORY_LIST, Placement::Footer, |_| false);
+        let lines = KeyHints::bracketed(&entries, &theme).wrapped_lines(72, 2);
+        assert_eq!(lines.len(), 2);
+        let joined: String = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for hint in ["[E] Export", "[I] Import", "[Esc] Close"] {
+            assert!(joined.contains(hint), "missing {hint} in:\n{joined}");
+        }
     }
 }
