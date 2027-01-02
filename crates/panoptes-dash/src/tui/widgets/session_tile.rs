@@ -98,7 +98,7 @@ impl SessionTile<'_> {
     fn block(&self, width: u16) -> (Block<'static>, Option<TabGroupBadge<'_>>) {
         let t = self.theme;
         let title = self.title();
-        let status_color = t.status_color(self.session.status);
+        let status_color = t.session_status_color(self.session);
         let border_style = if self.selected {
             t.bold(status_color)
         } else {
@@ -132,7 +132,7 @@ impl SessionTile<'_> {
 
     fn status_line(&self, fallback: Option<TabGroupBadge<'_>>, width: usize) -> Line<'static> {
         let t = self.theme;
-        let badge = StatusBadge::new(self.session.status, self.spinner_frame, t).span();
+        let badge = StatusBadge::new(self.session, self.spinner_frame, t).span();
         let mut used = display_width(badge.content.as_ref());
         let mut spans = vec![badge];
         if let Some(badge) = fallback {
@@ -295,20 +295,28 @@ mod tests {
     }
 
     #[rstest]
-    #[case::waiting(SessionStatus::WaitingForInput)]
-    #[case::working(SessionStatus::Working)]
-    #[case::idle(SessionStatus::Idle)]
-    #[case::closed(SessionStatus::Close)]
-    #[case::unknown(SessionStatus::Unknown)]
-    fn border_always_uses_status_colour(#[case] status: SessionStatus) {
+    #[case::waiting(SessionStatus::WaitingForInput, None)]
+    #[case::working(SessionStatus::Working, None)]
+    #[case::waiting_on_command(
+        SessionStatus::Working,
+        Some(panoptes_dash_protocol::WaitingKind::Command)
+    )]
+    #[case::idle(SessionStatus::Idle, None)]
+    #[case::closed(SessionStatus::Close, None)]
+    #[case::unknown(SessionStatus::Unknown, None)]
+    fn border_always_uses_status_colour(
+        #[case] status: SessionStatus,
+        #[case] waiting_kind: Option<panoptes_dash_protocol::WaitingKind>,
+    ) {
         use ratatui::style::Modifier;
 
         let theme = Theme::default();
         let session = SessionSnapshot {
             status,
+            waiting_kind,
             ..sample_sessions()[0].clone()
         };
-        let expected_fg = theme.status_color(status);
+        let expected_fg = theme.session_status_color(&session);
         let (w, h) = (60u16, 9u16);
 
         for selected in [false, true] {
@@ -455,5 +463,18 @@ mod tests {
         };
         let text = buffer_text(&render_widget(tile(&session, &theme), 60, 9));
         assert!(text.contains("◆ waiting for input · ? Which database should I use?"));
+    }
+
+    #[test]
+    fn renders_waiting_on_command_tile() {
+        let theme = Theme::default();
+        let session = SessionSnapshot {
+            status: SessionStatus::Working,
+            status_detail: Some("shell command".into()),
+            waiting_kind: Some(panoptes_dash_protocol::WaitingKind::Command),
+            ..sample_sessions()[1].clone()
+        };
+        let buf = render_widget(tile(&session, &theme), 60, 9);
+        insta::assert_snapshot!("session_tile_WaitingOnCommand", buffer_text(&buf));
     }
 }

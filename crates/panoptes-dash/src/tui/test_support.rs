@@ -61,6 +61,7 @@ impl SessionBuilder {
             title: "Untitled session".into(),
             status: SessionStatus::Idle,
             status_detail: None,
+            waiting_kind: None,
             pending_question: None,
             cwd: None,
             pid: None,
@@ -95,6 +96,12 @@ impl SessionBuilder {
     /// Sets the status detail.
     pub fn detail(mut self, detail: &str) -> Self {
         self.0.status_detail = Some(detail.into());
+        self
+    }
+
+    /// Sets the waiting kind.
+    pub fn waiting_kind(mut self, kind: panoptes_dash_protocol::WaitingKind) -> Self {
+        self.0.waiting_kind = Some(kind);
         self
     }
 

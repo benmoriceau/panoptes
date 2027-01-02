@@ -139,7 +139,7 @@ mod tests {
     fn f_cycles_filters_and_the_close_filter_shows_closed() {
         let mut app = app();
         app.view.hide_closed = true;
-        for _ in 0..5 {
+        for _ in 0..6 {
             press(&mut app, key(KeyCode::Char('f')));
         }
         assert_eq!(app.view.filter, StatusFilter::Close);

@@ -4,7 +4,7 @@ use super::composer::MessageComposer;
 use super::conversation::{ConversationView, Transcript};
 use super::header::{DetailHeader, ScrollPosition};
 use crate::factories::FactoryStore;
-use crate::format::ClockZone;
+use crate::format::{ClockZone, StatusKind};
 use crate::tab_groups::TabGroupStore;
 use crate::text::truncate_end;
 use crate::tui::keymap::{COMPOSER, DETAIL, DetailCommand, Placement, hints};
@@ -150,7 +150,7 @@ impl Widget for DetailModal<'_> {
         if let (Some(area), Some(composer)) = (sections.composer, &self.detail.composer) {
             MessageComposer {
                 composer,
-                status: session.status,
+                kind: StatusKind::of_session(session),
                 theme: t,
             }
             .render(area, buf);

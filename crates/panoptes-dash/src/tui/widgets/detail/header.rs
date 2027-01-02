@@ -74,7 +74,7 @@ impl DetailHeader<'_> {
         };
         let pid = s.pid.map_or_else(|| "-".to_string(), |p| p.to_string());
         Line::from(vec![
-            StatusBadge::new(s.status, self.spinner_frame, t).span(),
+            StatusBadge::new(s, self.spinner_frame, t).span(),
             Span::styled(detail, t.dim()),
             Span::raw(SEP),
             group,

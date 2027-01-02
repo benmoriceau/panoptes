@@ -37,7 +37,7 @@ impl ConfirmDeleteModal<'_> {
         let agent = format!(
             "Agent:  {}{peer} · {}",
             s.agent_display_name,
-            s.status.as_str()
+            s.status_label()
         );
         let id_prefix = "ID:     ";
         let id = fit_session_id(&s.session_id, width.saturating_sub(id_prefix.len()));
@@ -119,5 +119,21 @@ mod tests {
             theme: &theme,
         };
         assert_eq!(buffer_text(&render_widget(modal, 11, 6)).trim(), "");
+    }
+
+    #[test]
+    fn renders_waiting_on_command_status_label() {
+        use panoptes_dash_protocol::{SessionStatus, WaitingKind};
+
+        let theme = Theme::default();
+        let mut session = sample_sessions()[1].clone();
+        session.status = SessionStatus::Working;
+        session.waiting_kind = Some(WaitingKind::Command);
+        let modal = ConfirmDeleteModal {
+            session: &session,
+            theme: &theme,
+        };
+        let rendered = buffer_text(&render_widget(modal, 80, 16));
+        assert!(rendered.contains("· waiting on command"), "{rendered}");
     }
 }

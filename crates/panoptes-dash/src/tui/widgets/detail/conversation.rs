@@ -358,7 +358,7 @@ impl ConversationView<'_> {
         let t = self.theme;
         let s = self.session;
         let name = &s.agent_display_name;
-        let kind = StatusKind::of(s.status);
+        let kind = StatusKind::of_session(s);
         let style = t.status_kind(kind);
         let (text, bold) = match kind {
             StatusKind::Working => (
@@ -366,6 +366,10 @@ impl ConversationView<'_> {
                     "{} {name} is currently working…",
                     spinner(self.spinner_frame)
                 ),
+                true,
+            ),
+            StatusKind::WaitingOnCommand => (
+                format!("{} {name} is waiting on a command", style.icon),
                 true,
             ),
             StatusKind::WaitingForInput => {
@@ -610,5 +614,16 @@ mod tests {
             1
         );
         assert_eq!(cache.builds(), 0);
+    }
+
+    #[test]
+    fn waiting_on_command_status_line_uses_command_icon_and_text() {
+        let mut session = sample_sessions()[1].clone();
+        session.status = panoptes_dash_protocol::SessionStatus::Working;
+        session.waiting_kind = Some(panoptes_dash_protocol::WaitingKind::Command);
+        session.status_detail = Some("shell command".into());
+        let rows: Vec<TranscriptRow> = Vec::new();
+        let out = render(Transcript::Rows(&rows), &session, 0, 1);
+        assert_eq!(out, "◷ Agent Alpha is waiting on a command\n");
     }
 }
