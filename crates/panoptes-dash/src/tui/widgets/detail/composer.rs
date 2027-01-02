@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
 
 /// Narrowest wrap width of the composer text.
-const MIN_WIDTH: usize = 4;
+pub(crate) const MIN_WIDTH: usize = 4;
 
 /// Narrowest text width inside the composer box.
 const MIN_BOX_TEXT_WIDTH: usize = 8;
@@ -80,17 +80,21 @@ pub fn composer_rows(text: &str, cursor: usize, width: usize) -> ComposerRows {
             col = 0;
             continue;
         }
-        let w = char_width(ch);
+        let (shown, w) = if ch == '\t' {
+            (' ', 1)
+        } else {
+            (ch, char_width(ch))
+        };
         if col > 0 && col + w > width {
             rows.push(std::mem::take(&mut row));
             col = 0;
         }
         if at_cursor {
-            row.cursor = Some(ch.to_string());
+            row.cursor = Some(shown.to_string());
             cursor_row = rows.len();
             cursor_placed = true;
         } else {
-            row.push(ch);
+            row.push(shown);
         }
         col += w;
     }
@@ -287,12 +291,25 @@ mod tests {
         assert_eq!(joined(&rows), vec!["日本語", "テキス", "ト "]);
     }
 
+    #[test]
+    fn tabs_render_as_one_column_space_and_keep_cursor_visible() {
+        let on_tab = composer_rows("a\tb", 1, 20);
+        assert_eq!(on_tab.rows[0].before, "a");
+        assert_eq!(on_tab.rows[0].cursor.as_deref(), Some(" "));
+        assert_eq!(on_tab.rows[0].after, "b");
+
+        let wrapped = composer_rows("ab\tcd", 5, 4);
+        assert_eq!(joined(&wrapped), vec!["ab c", "d "]);
+        assert!(joined(&wrapped).iter().all(|r| !r.contains('\t')));
+    }
+
     proptest! {
         #[test]
-        fn rows_never_exceed_the_width(text in "[a-z日本 \n]{0,60}", width in 4usize..30, cursor in 0usize..70) {
+        fn rows_never_exceed_the_width(text in "[a-z日本 \t\n]{0,60}", width in 4usize..30, cursor in 0usize..70) {
             let count = text.chars().count();
             let rows = composer_rows(&text, cursor.min(count), width);
             for row in joined(&rows) {
+                prop_assert!(!row.contains('\t'), "raw tab in {row:?}");
                 prop_assert!(display_width(&row) <= width, "{row:?} wider than {width}");
             }
             prop_assert!(rows.cursor_row < rows.rows.len());

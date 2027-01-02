@@ -1,0 +1,28 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/factory.rs
+expression: out
+---
+ ╔ ❖ Add Factory Unit ════════════════════════════════════════════════════════╗
+ ║  Title:      Implementor                                                   ║
+ ║╭▶ Role: 1019/2000 ────────────────────────────────────────────────────────╮║
+ ║│l modules.                                                                │║
+ ║│Paragraph 12: implement, verify, and keep every invariant intact across al│║
+ ║│l modules.                                                                │║
+ ║╰──────────────────────────────────────────────────────────────────── ↑ 21 ╯║
+ ║  Runs on:    Agent Alpha · (no model)                                      ║
+ ║                                                                            ║
+ ║  Attach doc: (optional file path; Enter to attach)                         ║
+ ║    📄 /docs/spec-1.md                                                      ║
+ ║    📄 /docs/spec-2.md                                                      ║
+ ║    📄 /docs/spec-3.md                                                      ║
+ ║    📄 /docs/spec-4.md                                                      ║
+ ║    … (+2 more)                                                             ║
+ ║                                                                            ║
+ ║  [ ] Work in sub-unit (enable sub-agents in session)                       ║
+ ║    ! Agent Alpha can't block sub-agents: "off" is only a rule in the prompt║
+ ║                                                                            ║
+ ║   [ Save Unit ]                                                            ║
+ ║Role is limited to 2000 characters: 340 were not pasted when pasting a very ║
+ ║long specification                                                          ║
+ ║[Ctrl+S] Save Unit    [Tab] Field    [Esc] Cancel                           ║
+ ╚════════════════════════════════════════════════════════════════════════════╝

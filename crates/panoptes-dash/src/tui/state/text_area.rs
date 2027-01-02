@@ -1,8 +1,9 @@
 //! The one text editor of the dashboard: single-line (tab group name) or multi-line (message
 //! composer), with a character cursor and a length limit.
 
-use crate::text::byte_index_for_char;
+use crate::text::{byte_index_for_char, char_width};
 use crate::tui::keymap::EditCommand;
+use crate::tui::widgets::detail::composer::MIN_WIDTH as MIN_WRAP_WIDTH;
 
 /// What kind of text a [`TextArea`] holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,15 @@ impl TextMode {
                 .collect(),
         }
     }
+}
+
+/// Outcome of inserting text into a [`TextArea`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsertOutcome {
+    /// Characters inserted.
+    pub inserted: usize,
+    /// Valid characters dropped because the length limit was reached.
+    pub dropped: usize,
 }
 
 /// Editable text with a cursor measured in characters and a maximum length.
@@ -80,20 +90,40 @@ impl TextArea {
         self.chars
     }
 
+    /// Maximum number of characters this editor accepts.
+    pub fn max_chars(&self) -> usize {
+        self.max_chars
+    }
+
     /// Changes whenever the text or the cursor changes.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// Inserts `raw` at the cursor in a single string insertion, after removing what the mode
-    /// cannot hold (see [`TextMode`]) and truncating it to the room left under the length
-    /// limit. Returns the number of characters inserted.
+    /// Inserts `raw` at the cursor after normalizing for [`TextMode`] and truncating to the room
+    /// left under the length limit. Returns how many characters were inserted.
     pub fn insert_str(&mut self, raw: &str) -> usize {
-        let room = self.max_chars.saturating_sub(self.chars);
-        if room == 0 || raw.is_empty() {
-            return 0;
+        self.insert_str_checked(raw).inserted
+    }
+
+    /// Like [`Self::insert_str`], also reporting how many normalized characters were dropped
+    /// because the length limit was reached.
+    pub fn insert_str_checked(&mut self, raw: &str) -> InsertOutcome {
+        if raw.is_empty() {
+            return InsertOutcome {
+                inserted: 0,
+                dropped: 0,
+            };
         }
         let normalized = self.mode.normalize(raw);
+        let total = normalized.chars().count();
+        let room = self.max_chars.saturating_sub(self.chars);
+        if room == 0 {
+            return InsertOutcome {
+                inserted: 0,
+                dropped: total,
+            };
+        }
         let accepted = match normalized.char_indices().nth(room) {
             Some((end, _)) => &normalized[..end],
             None => normalized.as_str(),
@@ -106,7 +136,10 @@ impl TextArea {
             self.chars += inserted;
             self.touch();
         }
-        inserted
+        InsertOutcome {
+            inserted,
+            dropped: total - inserted,
+        }
     }
 
     /// The character just before the cursor.
@@ -239,6 +272,88 @@ impl TextArea {
         }
     }
 
+    /// Moves the cursor up or down by one displayed row when wrapped to `width` columns
+    /// (matching [`composer_rows`](crate::tui::widgets::detail::composer::composer_rows)).
+    pub fn move_vertical_wrapped(&mut self, up: bool, width: usize) {
+        let width = width.max(MIN_WRAP_WIDTH);
+        let mut rows: Vec<Vec<(usize, usize)>> = Vec::new();
+        let mut row: Vec<(usize, usize)> = Vec::new();
+        let mut col = 0usize;
+        let mut cursor_row = 0usize;
+        let mut cursor_col = 0usize;
+        let mut cursor_placed = false;
+
+        for (idx, ch) in self.text.chars().enumerate() {
+            let at_cursor = idx == self.cursor;
+            if ch == '\n' {
+                if at_cursor {
+                    if col >= width {
+                        rows.push(std::mem::take(&mut row));
+                        col = 0;
+                    }
+                    cursor_row = rows.len();
+                    cursor_col = col;
+                    cursor_placed = true;
+                }
+                row.push((idx, col));
+                rows.push(std::mem::take(&mut row));
+                col = 0;
+                continue;
+            }
+            let w = if ch == '\t' { 1 } else { char_width(ch) };
+            if col > 0 && col + w > width {
+                rows.push(std::mem::take(&mut row));
+                col = 0;
+            }
+            if at_cursor {
+                cursor_row = rows.len();
+                cursor_col = col;
+                cursor_placed = true;
+            }
+            row.push((idx, col));
+            col += w;
+        }
+
+        if !cursor_placed {
+            if col >= width {
+                rows.push(std::mem::take(&mut row));
+                col = 0;
+            }
+            cursor_row = rows.len();
+            cursor_col = col;
+            row.push((self.chars, col));
+        } else if col < width {
+            row.push((self.chars, col));
+        }
+        rows.push(row);
+
+        let target_row = if up {
+            let Some(prev) = cursor_row.checked_sub(1) else {
+                self.cursor = 0;
+                self.touch();
+                return;
+            };
+            prev
+        } else {
+            let next = cursor_row + 1;
+            if next >= rows.len() {
+                self.cursor = self.chars;
+                self.touch();
+                return;
+            }
+            next
+        };
+
+        if let Some(&(idx, _)) = rows[target_row]
+            .iter()
+            .rfind(|&&(_, c)| c <= cursor_col)
+            .or_else(|| rows[target_row].first())
+        {
+            self.cursor = idx;
+        }
+        self.touch();
+    }
+
     /// Moves to the same column of the previous/next line (clamped to its length), or to the
     /// start/end of the text from the first/last line.
     fn move_vertical(&mut self, up: bool) {
@@ -303,6 +418,43 @@ mod tests {
         assert_eq!(e.text(), "abcde");
         assert_eq!(e.insert_str("x"), 0);
         assert_eq!(e.char_count(), 5);
+    }
+
+    #[test]
+    fn insert_str_checked_reports_dropped_characters() {
+        let mut e = TextArea::single_line(5);
+        assert_eq!(
+            e.insert_str_checked("abc"),
+            InsertOutcome {
+                inserted: 3,
+                dropped: 0,
+            }
+        );
+        // Exactly at the limit: nothing dropped.
+        assert_eq!(
+            e.insert_str_checked("de"),
+            InsertOutcome {
+                inserted: 2,
+                dropped: 0,
+            }
+        );
+        // Into a full field: valid chars are reported dropped; stripped controls are not.
+        assert_eq!(
+            e.insert_str_checked("fg\n\th"),
+            InsertOutcome {
+                inserted: 0,
+                dropped: 3,
+            }
+        );
+
+        let mut e2 = TextArea::multi_line(5);
+        assert_eq!(
+            e2.insert_str_checked("ééééééé"),
+            InsertOutcome {
+                inserted: 5,
+                dropped: 2,
+            }
+        );
     }
 
     #[test]
@@ -388,6 +540,42 @@ mod tests {
         assert_eq!(e.apply(command), changed);
         assert_eq!((e.text(), e.cursor()), (expected_text, expected_cursor));
         assert_eq!(e.char_count(), expected_text.chars().count());
+    }
+
+    #[test]
+    fn move_vertical_wrapped_steps_by_displayed_row() {
+        // "abcdefghij" at width 4 wraps into "abcd", "efgh", "ij".
+        let mut e = editor("abcdefghij", 9);
+        e.move_vertical_wrapped(true, 4);
+        assert_eq!(e.cursor(), 5);
+        e.move_vertical_wrapped(true, 4);
+        assert_eq!(e.cursor(), 1);
+        e.move_vertical_wrapped(true, 4);
+        assert_eq!(e.cursor(), 0);
+        e.move_vertical_wrapped(false, 4);
+        assert_eq!(e.cursor(), 4);
+        e.move_vertical_wrapped(false, 4);
+        assert_eq!(e.cursor(), 8);
+        e.move_vertical_wrapped(false, 4);
+        assert_eq!(e.cursor(), 10);
+
+        // Wide characters at width 6 wrap into "日本語", "テキス", "ト".
+        let mut wide = editor("日本語テキスト", 4);
+        wide.move_vertical_wrapped(true, 6);
+        assert_eq!(wide.cursor(), 1);
+        wide.move_vertical_wrapped(false, 6);
+        assert_eq!(wide.cursor(), 4);
+        wide.move_vertical_wrapped(false, 6);
+        assert_eq!(wide.cursor(), 7);
+
+        // Tabs count as 1 column (matching composer_rows) while stored text keeps '\t'.
+        let mut tabbed = editor("a\tb\ncd", 5);
+        tabbed.move_vertical_wrapped(true, 10);
+        assert_eq!(tabbed.cursor(), 1);
+        assert_eq!(tabbed.text(), "a\tb\ncd");
+        let mut wrapped_tab = editor("ab\tcd", 5);
+        wrapped_tab.move_vertical_wrapped(true, 4);
+        assert_eq!(wrapped_tab.cursor(), 1);
     }
 
     #[test]

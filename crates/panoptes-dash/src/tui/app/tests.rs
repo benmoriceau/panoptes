@@ -3280,3 +3280,77 @@ fn only_a_successful_model_change_ends_the_launch_record(#[case] live: bool) {
     assert!(matches!(&effects[..], [Effect::SaveFactories(_)]));
     assert!(app.factories.launched_model(&target).is_none());
 }
+
+#[test]
+fn unit_editor_role_moves_by_displayed_row_and_saves_multiline_unchanged() {
+    use crate::tui::layout;
+    use crate::tui::state::{FactoryModalView, UnitField};
+    use ratatui::layout::Rect;
+
+    let mut app = factory_ready_app();
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Char('n')));
+    type_text(&mut app, "Acme");
+    // Open Add Unit (Ctrl+A).
+    press(&mut app, ctrl('a'));
+    type_text(&mut app, "Implementor");
+    press(&mut app, key(KeyCode::Tab));
+
+    // Type one long paragraph (no newlines) that wraps across 3 displayed rows at width 74.
+    let paragraph = format!("{}{}{}", "a".repeat(74), "b".repeat(74), "cccc");
+    app.handle_event(AppEvent::Paste(paragraph.clone()), 1);
+
+    // Lay out once so the unit editor records the role box's wrap width (74).
+    layout::update(&mut app, Rect::new(0, 0, 80, 24));
+
+    let role_cursor = |app: &App| {
+        let Modal::Factory(modal) = &app.modal else {
+            panic!("factory modal closed");
+        };
+        let FactoryModalView::UnitEditor { unit, .. } = &modal.view else {
+            panic!("unit editor closed");
+        };
+        (unit.focus, unit.role.cursor(), unit.role_wrap_width)
+    };
+    assert_eq!(role_cursor(&app), (UnitField::Role, 152, Some(74)));
+
+    // Up moves one displayed row up (row 2 col 4 -> row 1 col 4 = 78), not to 0.
+    press(&mut app, key(KeyCode::Up));
+    assert_eq!(role_cursor(&app).1, 78);
+    // Up again -> row 0 col 4 = 4.
+    press(&mut app, key(KeyCode::Up));
+    assert_eq!(role_cursor(&app).1, 4);
+    // Down -> back to row 1 col 4 = 78, then row 2 col 4 = 152.
+    press(&mut app, key(KeyCode::Down));
+    assert_eq!(role_cursor(&app).1, 78);
+    press(&mut app, key(KeyCode::Down));
+    assert_eq!(role_cursor(&app).1, 152);
+
+    // Enter and Ctrl+J add newlines; Tab / Shift+Tab still leave the field.
+    press(&mut app, key(KeyCode::Enter));
+    type_text(&mut app, "Line 2");
+    press(&mut app, ctrl('j'));
+    type_text(&mut app, "Line 3");
+    press(&mut app, key(KeyCode::Tab));
+    assert_eq!(role_cursor(&app).0, UnitField::RunsOn);
+    press(&mut app, key(KeyCode::BackTab));
+    assert_eq!(role_cursor(&app).0, UnitField::Role);
+
+    // Pick an agent/model on the unit and save it; role keeps exact newlines.
+    if let Modal::Factory(modal) = &mut app.modal
+        && let FactoryModalView::UnitEditor { unit, .. } = &mut modal.view
+    {
+        unit.agent_id = Some(AGENT_ID.into());
+        unit.model.model = Some("opus".into());
+    }
+    press(&mut app, ctrl('s'));
+    let Modal::Factory(modal) = &app.modal else {
+        panic!("expected blueprint editor");
+    };
+    let FactoryModalView::BlueprintEditor(bp) = &modal.view else {
+        panic!("expected blueprint editor");
+    };
+    let expected_role = format!("{paragraph}\nLine 2\nLine 3");
+    assert_eq!(bp.units.len(), 1);
+    assert_eq!(bp.units[0].role, expected_role);
+}

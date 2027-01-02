@@ -1,5 +1,6 @@
 //! Keys and paste of the "new tab group" dialog.
 
+use super::paste_into;
 use crate::tui::action::Action;
 use crate::tui::keymap::{EditCommand, NEW_TAB_GROUP, NewTabGroupCommand, resolve, typed_char};
 use crate::tui::state::{NewTabGroupField, NewTabGroupState};
@@ -66,9 +67,16 @@ impl NewTabGroupState {
     }
 
     /// Inserts pasted text into the focused text field, without control characters (newlines
-    /// included). Ignored while a toggle or provider selector has focus.
+    /// included), reporting how many characters were dropped if the length limit was exceeded.
+    /// Ignored while a toggle or provider selector has focus.
     pub fn paste(&mut self, text: &str) {
-        self.insert(text);
+        match self.focus {
+            NewTabGroupField::Name => paste_into(&mut self.editor, &mut self.error, "Name", text),
+            NewTabGroupField::Directory => {
+                paste_into(&mut self.cwd, &mut self.error, "Folder", text)
+            }
+            NewTabGroupField::ControlPlane | NewTabGroupField::Agent => {}
+        }
     }
 
     fn insert(&mut self, text: &str) {
@@ -183,6 +191,36 @@ mod tests {
         let mut dialog = NewTabGroupState::new(None, providers(), None);
         dialog.paste("Core\tTeam\n");
         assert_eq!(dialog.editor.text(), "CoreTeam");
+        assert_eq!(dialog.error, None);
+    }
+
+    #[test]
+    fn paste_reports_dropped_characters_over_and_at_limit() {
+        let mut dialog = NewTabGroupState::new(None, providers(), None);
+        // Exact limit: no error.
+        dialog.paste(&"a".repeat(MAX_TAB_GROUP_NAME_CHARS));
+        assert_eq!(dialog.editor.char_count(), MAX_TAB_GROUP_NAME_CHARS);
+        assert_eq!(dialog.error, None);
+
+        // Typing at the limit sets no error.
+        type_into(&mut dialog, "x");
+        assert_eq!(dialog.error, None);
+
+        // Pasting into a full field sets the error.
+        dialog.paste("more");
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some("Name is limited to 32 characters: 4 were not pasted")
+        );
+
+        // Over-limit paste from empty keeps the error instead of clearing it.
+        let mut d2 = NewTabGroupState::new(None, providers(), None);
+        d2.paste(&"b".repeat(MAX_TAB_GROUP_NAME_CHARS + 7));
+        assert_eq!(d2.editor.char_count(), MAX_TAB_GROUP_NAME_CHARS);
+        assert_eq!(
+            d2.error.as_deref(),
+            Some("Name is limited to 32 characters: 7 were not pasted")
+        );
     }
 
     #[test]

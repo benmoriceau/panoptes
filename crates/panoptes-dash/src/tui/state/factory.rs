@@ -374,6 +374,8 @@ pub struct UnitEditorState {
     pub focus: UnitField,
     /// Validation error from the last save/attach attempt.
     pub error: Option<String>,
+    /// Wrap width of the role box from the last layout pass (`None` before first layout).
+    pub role_wrap_width: Option<usize>,
 }
 
 impl Default for UnitEditorState {
@@ -397,6 +399,7 @@ impl UnitEditorState {
             model: ModelChoice::default(),
             focus: UnitField::Title,
             error: None,
+            role_wrap_width: None,
         }
     }
 
@@ -418,6 +421,7 @@ impl UnitEditorState {
             model: ModelChoice::new(unit.model.as_deref(), unit.effort.as_deref()),
             focus: UnitField::Title,
             error: None,
+            role_wrap_width: None,
         }
     }
 

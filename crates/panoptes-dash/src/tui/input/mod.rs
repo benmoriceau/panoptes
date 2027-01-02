@@ -21,8 +21,29 @@ mod select_model;
 use super::action::Action;
 use super::app::App;
 use super::keymap::{GLOBAL, resolve};
-use super::state::{Modal, factory_rows};
+use super::state::{Modal, TextArea, factory_rows};
 use crossterm::event::KeyEvent;
+
+/// Pastes `text` into `editor`. Reports dropped characters in `error` when the limit is
+/// exceeded; otherwise clears `error` when anything was inserted.
+pub(super) fn paste_into(
+    editor: &mut TextArea,
+    error: &mut Option<String>,
+    field_label: &str,
+    text: &str,
+) {
+    let outcome = editor.insert_str_checked(text);
+    if outcome.dropped > 0 {
+        let limit = editor.max_chars();
+        let verb = if outcome.dropped == 1 { "was" } else { "were" };
+        *error = Some(format!(
+            "{field_label} is limited to {limit} characters: {} {verb} not pasted",
+            outcome.dropped
+        ));
+    } else if outcome.inserted > 0 {
+        *error = None;
+    }
+}
 
 impl App {
     /// Routes a key to the focused component: `Ctrl+C` quits from anywhere; otherwise the

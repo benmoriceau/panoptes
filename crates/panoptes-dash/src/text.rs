@@ -27,7 +27,7 @@ pub fn byte_index_for_char(s: &str, char_idx: usize) -> usize {
 }
 
 /// Longest prefix of `text` whose width does not exceed `max_width`, with its width.
-fn take_prefix(text: &str, max_width: usize) -> (String, usize) {
+pub(crate) fn take_prefix(text: &str, max_width: usize) -> (String, usize) {
     let mut out = String::new();
     let mut used = 0;
     for ch in text.chars() {
@@ -41,8 +41,8 @@ fn take_prefix(text: &str, max_width: usize) -> (String, usize) {
     (out, used)
 }
 
-/// Longest suffix of `text` whose width does not exceed `max_width`.
-fn take_suffix(text: &str, max_width: usize) -> String {
+/// Longest suffix of `text` whose width does not exceed `max_width`, with its width.
+pub(crate) fn take_suffix(text: &str, max_width: usize) -> (String, usize) {
     let mut chars = Vec::new();
     let mut used = 0;
     for ch in text.chars().rev() {
@@ -53,7 +53,7 @@ fn take_suffix(text: &str, max_width: usize) -> String {
         used += w;
         chars.push(ch);
     }
-    chars.into_iter().rev().collect()
+    (chars.into_iter().rev().collect(), used)
 }
 
 /// Shortens `text` to at most `max_width` columns, ending with `…` when it had to be cut.
@@ -69,6 +69,18 @@ pub fn truncate_end(text: &str, max_width: usize) -> String {
     out
 }
 
+/// Shortens `text` to at most `max_width` columns, starting with `…` when it had to be cut.
+pub fn truncate_start(text: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if display_width(text) <= max_width {
+        return text.to_string();
+    }
+    let (tail, _) = take_suffix(text, max_width - 1);
+    format!("{ELLIPSIS}{tail}")
+}
+
 /// Fits a session id into `max_width` columns, eliding the middle (`abcd…wxyz`) when there is
 /// room for a meaningful head and tail, otherwise truncating the end.
 pub fn fit_session_id(id: &str, max_width: usize) -> String {
@@ -78,7 +90,7 @@ pub fn fit_session_id(id: &str, max_width: usize) -> String {
     let head_width = (max_width - 1) / 2;
     let tail_width = max_width - 1 - head_width;
     let (head, _) = take_prefix(id, head_width);
-    let tail = take_suffix(id, tail_width);
+    let (tail, _) = take_suffix(id, tail_width);
     format!("{head}{ELLIPSIS}{tail}")
 }
 
@@ -245,6 +257,17 @@ mod tests {
     }
 
     #[rstest]
+    #[case::zero_width("hello", 0, "")]
+    #[case::only_ellipsis("hello", 1, "…")]
+    #[case::fits("hello", 5, "hello")]
+    #[case::multibyte("hello wörld", 5, "…örld")]
+    #[case::cjk_does_not_split_a_wide_char("日本語テキスト", 6, "…スト")]
+    #[case::emoji("🔗🔗🔗", 4, "…🔗")]
+    fn truncate_start_cases(#[case] text: &str, #[case] width: usize, #[case] expected: &str) {
+        assert_eq!(truncate_start(text, width), expected);
+    }
+
+    #[rstest]
     #[case::fits("short-id", 12, "short-id")]
     #[case::too_narrow_for_middle_elision("abcdefghijkl", 8, "abcdefg…")]
     #[case::middle_elision("0123456789abcdef", 11, "01234…bcdef")]
@@ -310,6 +333,12 @@ mod tests {
         #[test]
         fn truncate_end_never_exceeds_width(text in mixed_text(), width in 0usize..40) {
             let out = truncate_end(&text, width);
+            prop_assert!(display_width(&out) <= width, "{out:?} wider than {width}");
+        }
+
+        #[test]
+        fn truncate_start_never_exceeds_width(text in mixed_text(), width in 0usize..40) {
+            let out = truncate_start(&text, width);
             prop_assert!(display_width(&out) <= width, "{out:?} wider than {width}");
         }
 

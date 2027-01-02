@@ -1,0 +1,42 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/factory.rs
+expression: "render_unit_screen(&unit, &[], 120, 40)"
+---
+
+
+                     ╔ ❖ Add Factory Unit ════════════════════════════════════════════════════════╗
+                     ║  Title:      Implementor                                                   ║
+                     ║╭▶ Role: 1019/2000 ────────────────────────────────────────────────────────╮║
+                     ║│l modules.                                                                │║
+                     ║│Paragraph 04: implement, verify, and keep every invariant intact across al│║
+                     ║│l modules.                                                                │║
+                     ║│Paragraph 05: implement, verify, and keep every invariant intact across al│║
+                     ║│l modules.                                                                │║
+                     ║│Paragraph 06: implement, verify, and keep every invariant intact across al│║
+                     ║│l modules.                                                                │║
+                     ║│Paragraph 07: implement, verify, and keep every invariant intact across al│║
+                     ║│l modules.                                                                │║
+                     ║│Paragraph 08: implement, verify, and keep every invariant intact across al│║
+                     ║│l modules.                                                                │║
+                     ║│Paragraph 09: implement, verify, and keep every invariant intact across al│║
+                     ║│l modules.                                                                │║
+                     ║│Paragraph 10: implement, verify, and keep every invariant intact across al│║
+                     ║│l modules.                                                                │║
+                     ║│Paragraph 11: implement, verify, and keep every invariant intact across al│║
+                     ║│l modules.                                                                │║
+                     ║│Paragraph 12: implement, verify, and keep every invariant intact across al│║
+                     ║│l modules.                                                                │║
+                     ║╰───────────────────────────────────────────────────────────────────── ↑ 5 ╯║
+                     ║  Runs on:    claude-code · opus                                            ║
+                     ║                                                                            ║
+                     ║  Attach doc: (optional file path; Enter to attach)                         ║
+                     ║             (no documents attached)                                        ║
+                     ║                                                                            ║
+                     ║  [ ] Work in sub-unit (enable sub-agents in session)                       ║
+                     ║    ! whether claude-code can block sub-agents is checked at start          ║
+                     ║                                                                            ║
+                     ║   [ Save Unit ]                                                            ║
+                     ║                                                                            ║
+                     ║Responsibilities (Ctrl+J for newline)                                       ║
+                     ║[Ctrl+S] Save Unit    [Tab] Field    [Esc] Cancel                           ║
+                     ╚════════════════════════════════════════════════════════════════════════════╝
