@@ -98,11 +98,10 @@ impl SessionTile<'_> {
     fn block(&self, width: u16) -> (Block<'static>, Option<TabGroupBadge<'_>>) {
         let t = self.theme;
         let title = self.title();
-        let status_color = t.session_status_color(self.session);
         let border_style = if self.selected {
-            t.bold(status_color)
+            t.bold(t.accent)
         } else {
-            t.fg(status_color)
+            t.fg(t.session_status_color(self.session))
         };
         let title_style = t.bold(if self.selected { t.accent } else { t.text_dim });
         let avail_top = usize::from(width).saturating_sub(2 + display_width(&title) + 1);
@@ -304,7 +303,7 @@ mod tests {
     #[case::idle(SessionStatus::Idle, None)]
     #[case::closed(SessionStatus::Close, None)]
     #[case::unknown(SessionStatus::Unknown, None)]
-    fn border_always_uses_status_colour(
+    fn border_uses_accent_when_selected_and_status_colour_otherwise(
         #[case] status: SessionStatus,
         #[case] waiting_kind: Option<panoptes_dash_protocol::WaitingKind>,
     ) {
@@ -316,10 +315,14 @@ mod tests {
             waiting_kind,
             ..sample_sessions()[0].clone()
         };
-        let expected_fg = theme.session_status_color(&session);
         let (w, h) = (60u16, 9u16);
 
         for selected in [false, true] {
+            let expected_fg = if selected {
+                theme.accent
+            } else {
+                theme.session_status_color(&session)
+            };
             let widget = SessionTile {
                 selected,
                 ..tile(&session, &theme)
