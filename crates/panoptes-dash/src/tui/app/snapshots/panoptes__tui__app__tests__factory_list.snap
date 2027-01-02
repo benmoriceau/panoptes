@@ -17,7 +17,7 @@ expression: "crate::tui::test_support::render_screen(&mut app, 80, 24)"
 ┃Ct║[I] Import    [D] Del    [Esc] Close                                    ║  ┃
 ┃/t║                                                                        ║  ┃
 ┃  ║                                                                        ║  ┃
-┗━━║                                                                        ║━━┛
+┗━━║                                                                        ║o ┛
 ╭ A║                                                                        ║] ╮
 │⠋ ║                                                                        ║  │
 │Sn║                                                                        ║  │

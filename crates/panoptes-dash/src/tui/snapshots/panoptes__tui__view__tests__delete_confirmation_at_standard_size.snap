@@ -17,7 +17,7 @@ expression: rendered
 ┃Ctx: 175.8k/1M (18%) • Tok║                                                                ║M • $5.46                 │
 ┃/tmp/minesweeper • pid:750║Agent:  Agent Alpha (minesweeper-b0) · waiting for input        ║w                         │
 ┃                          ║Title:  Build minesweeper CLI game                              ║                          │
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━║ID:     b9df1f32-01ad-4527-a43c-b00097219f1e                    ║──────────────────────────╯
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━║ID:     b9df1f32-01ad-4527-a43c-b00097219f1e                    ║────────── demo-model-pro ╯
 ╭ Agent Alpha ─────────────║                                                                ║──────────────────────────╮
 │● idle                    ║Non-destructive: files and running processes stay untouched.    ║                          │
 │Audit security rules      ║Hidden for this dashboard run only.                             ║                          │
@@ -26,7 +26,7 @@ expression: rendered
 │Ctx: 61.0k/1M (6%) • Tok: ╚════════════════════════════════════════════════════════════════╝M • $11.57                │
 │/tmp/audit • pid:80001 • just now                         ││/tmp/roblox • closed • 1h ago                             │
 │                                                          ││                                                          │
-╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+╰────────────────────────────────────────── demo-model-pro ╯╰────────────────────────────────────────── demo-model-pro ╯
 ╭ New Session ─────────────────────────────────────────────╮
 │                             │                            │
 │                           ──┼──                          │

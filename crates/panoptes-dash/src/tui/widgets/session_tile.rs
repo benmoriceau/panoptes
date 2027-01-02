@@ -1,5 +1,6 @@
 //! One session tile: bordered card with status, title, id, usage and location.
 
+use super::model_label::ModelLabel;
 use super::status_badge::StatusBadge;
 use super::usage_line::UsageLine;
 use crate::factories::FactoryStore;
@@ -125,6 +126,9 @@ impl SessionTile<'_> {
             } else {
                 fallback = Some(badge);
             }
+        }
+        if let Some(label) = ModelLabel::new(self.session, t).border_span(width) {
+            block = block.title_bottom(Line::from(label).right_aligned());
         }
         (block, fallback)
     }
@@ -328,6 +332,12 @@ mod tests {
                 ..tile(&session, &theme)
             };
             let title_end = 1 + u16::try_from(display_width(&widget.title())).unwrap();
+            let label_w = ModelLabel::new(&session, &theme)
+                .border_span(w)
+                .map_or(0, |s| {
+                    u16::try_from(display_width(s.content.as_ref())).unwrap()
+                });
+            let label_start = (w - 1).saturating_sub(label_w);
             let buf = render_widget(widget, w, h);
 
             let check_border = |x: u16, y: u16| {
@@ -350,8 +360,23 @@ mod tests {
                 check_border(0, y);
                 check_border(w - 1, y);
             }
-            for x in 0..w {
+            for x in 0..label_start {
                 check_border(x, h - 1);
+            }
+            check_border(w - 1, h - 1);
+
+            let expected_label_fg = if status == SessionStatus::Close {
+                theme.text_muted
+            } else {
+                theme.text_dim
+            };
+            for x in label_start..(w - 1) {
+                assert_eq!(
+                    buf[(x, h - 1)].fg,
+                    expected_label_fg,
+                    "bottom label ({x},{}) for {status:?} selected={selected}",
+                    h - 1
+                );
             }
 
             let expected_title_fg = if selected {
@@ -479,5 +504,50 @@ mod tests {
         };
         let buf = render_widget(tile(&session, &theme), 60, 9);
         insta::assert_snapshot!("session_tile_WaitingOnCommand", buffer_text(&buf));
+    }
+
+    #[rstest]
+    #[case::claude_style("claude-opus-5-6", Some("high"), false, SessionStatus::Idle, 50, 8)]
+    #[case::antigravity_style(
+        "gemini-4-neon-high",
+        Some("high"),
+        false,
+        SessionStatus::Working,
+        50,
+        8
+    )]
+    #[case::selected("claude-opus-5-6", Some("xhigh"), true, SessionStatus::Idle, 50, 8)]
+    #[case::closed("claude-opus-5-6", Some("medium"), false, SessionStatus::Close, 50, 8)]
+    #[case::narrow_18("claude-opus-5-6", Some("high"), false, SessionStatus::Idle, 18, 8)]
+    #[case::smallest_height("claude-opus-5-6", Some("high"), false, SessionStatus::Idle, 50, 6)]
+    fn renders_model_and_effort_on_bottom_border(
+        #[case] model: &str,
+        #[case] effort: Option<&str>,
+        #[case] selected: bool,
+        #[case] status: SessionStatus,
+        #[case] width: u16,
+        #[case] height: u16,
+    ) {
+        let theme = Theme::default();
+        let mut session = sample_sessions()[2].clone();
+        session.status = status;
+        if let Some(usage) = &mut session.usage {
+            usage.model = Some(model.into());
+            usage.effort = effort.map(str::to_string);
+        }
+        let buf = render_widget(
+            SessionTile {
+                selected,
+                ..tile(&session, &theme)
+            },
+            width,
+            height,
+        );
+        let name = format!(
+            "model_label_{model}_{}_{width}x{height}{}",
+            effort.unwrap_or("none"),
+            if selected { "_selected" } else { "" }
+        );
+        insta::assert_snapshot!(name, buffer_text(&buf));
     }
 }

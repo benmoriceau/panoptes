@@ -3,6 +3,7 @@
 use crate::format::{format_usage_plain, shorten_home_path};
 use crate::text::truncate_end;
 use crate::tui::theme::Theme;
+use crate::tui::widgets::model_label::ModelLabel;
 use crate::tui::widgets::session_tile::TabGroupBadge;
 use crate::tui::widgets::status_badge::StatusBadge;
 use panoptes_dash_protocol::SessionSnapshot;
@@ -120,8 +121,8 @@ impl Widget for DetailHeader<'_> {
                 Span::styled("Usage: ", t.muted()),
                 Span::styled(format_usage_plain(Some(u)), t.bold(t.success)),
             ];
-            if let Some(model) = &u.model {
-                spans.push(Span::styled(format!("  ·  {model}"), t.dim()));
+            if let Some(label) = ModelLabel::new(self.session, t).text(usize::MAX) {
+                spans.push(Span::styled(format!("  ·  {label}"), t.dim()));
             }
             lines.push(Line::from(spans));
         }
@@ -186,5 +187,26 @@ mod tests {
         let out = buffer_text(&render_widget(header, 120, 4));
         assert!(out.contains("Group: none"));
         assert!(out.contains("3 msgs · [Line 4/20]"));
+    }
+
+    #[test]
+    fn usage_line_includes_effort_and_deduplicates_slug_suffix() {
+        let theme = Theme::default();
+        let mut session = sample_sessions()[1].clone();
+        if let Some(u) = &mut session.usage {
+            u.model = Some("gemini-4-neon-high".into());
+            u.effort = Some("high".into());
+        }
+        let header = DetailHeader {
+            session: &session,
+            group: None,
+            peers: &[],
+            message_count: 1,
+            position: ScrollPosition::Live,
+            spinner_frame: 0,
+            theme: &theme,
+        };
+        let out = buffer_text(&render_widget(header, 120, 4));
+        assert!(out.contains("  ·  gemini-4-neon · high"), "got:\n{out}");
     }
 }
