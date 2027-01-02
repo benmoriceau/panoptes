@@ -93,6 +93,7 @@ Regardless of track, verify every wire mapping against [`../PROTOCOL.md`](../PRO
   - Set `pid: None` whenever `status == SessionStatus::Close`.
 - **`SessionStatus` & `status_detail` contract** (critical for safe sending):
   - Map native states to `WaitingForInput`, `Working`, `Idle`, or `Close`.
+  - If a working session only waits for a shell command, also set `waiting_kind: Some(WaitingKind::Command)` (see `docs/PROTOCOL.md` §2.2.1). The built-in providers wait 10 s for a command that the turn waits on.
   - In [`crates/panoptes-dash-core/src/terminal/message.rs`](../../crates/panoptes-dash-core/src/terminal/message.rs), `ensure_sendable` blocks typing on `WaitingForInput` **only when `status_detail` is `Some(...)`**.
   - Therefore: if the target agent's state means *"blocked on an approval/permission dialog"*, map it to `SessionStatus::WaitingForInput` **and populate `status_detail`** (e.g. `Some("permission prompt".into())`). If it simply means *"idle and ready for your next prompt"*, map it to `SessionStatus::Idle` (or leave `status_detail: None`).
 - **`SessionConversation`**:
@@ -389,6 +390,7 @@ impl PluginHandler for MyPlugin {
             title: "Example task".into(),
             status: SessionStatus::Working,
             status_detail: None,
+            waiting_kind: None,
             pending_question: None,
             cwd: Some("/path/to/repo".into()),
             pid: None,

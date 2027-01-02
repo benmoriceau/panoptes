@@ -40,8 +40,9 @@ BIN="$(command -v panoptes || true)"
 ```
 
 Useful `panoptes list --json` queries:
-- Counts & status breakdown: `.counts` (`waiting_for_input`, `working`, `idle`, `close`)
+- Counts & status breakdown: `.counts` (`waiting_for_input`, `working`, `waiting_on_command`, which is part of `working`, `idle`, `close`)
 - Sessions blocked on user confirmation or waiting for an answer: `.sessions[]` where `status == "waiting for input"` (check `status_detail`, e.g. `"permission prompt"`, and `pending_question` for unanswered questions)
+- Sessions that only wait for a shell command (no user action needed): `.sessions[]` where `waiting_kind == "command"`. Their `status` is `"working"`, they can be sent messages, and `list` prints them as `waiting on command`
 - Open vs closed sessions: filter `status != "close"`
 - Completeness: `list` exits `0` even when a provider fails or needs longer than 10 s. Check `.errors` (e.g. `"claude-code: still loading sessions"`), or the table's last line (`The list is incomplete: no answer from ...`), before concluding that a session does not exist. `show`, `send`, `resume`, `restart`, `model` and `title` print such errors as `warning: ...` on stderr
 
@@ -210,7 +211,7 @@ For full JSON field definitions and enum values, read [references/schema.md](./r
 
 - **Never run bare `panoptes` without a subcommand** from an agent shell tool: bare `panoptes` enters full-screen `ratatui` alternate-screen raw mode and blocks waiting for keyboard input. Always use `list`, `show`, `send`, `start`, `resume`, `restart`, or `model`.
 - **Account quotas are dashboard-only**: the interactive dashboard checks the user's remaining Claude Code and Antigravity quotas every 30 s, using the user's Claude Code OAuth token; `panoptes --no-quota` turns that off. Subcommands accept `--no-quota` but never check quotas, so `list --json` has no `.quotas`.
-- **Exact status strings**: serialized `status` values are lowercase (`"waiting for input"`, `"working"`, `"idle"`, `"close"`).
+- **Exact status strings**: serialized `status` values are lowercase (`"waiting for input"`, `"working"`, `"idle"`, `"close"`). `waiting on command` is not one of them: it is `"working"` with `"waiting_kind": "command"`.
 - **Prefix ambiguity in `show` / `send` / `resume`**: if a short ID prefix matches multiple sessions, pass more characters of `session_id` (the error lists the matches).
 - **No server**: there is no `serve` subcommand, HTTP API, `--port`, `--no-server`, `--allow-api-send` or `--allow-origin` flag any more; they are usage errors. Use the CLI subcommands.
 - **Logs**: subcommands log warnings to stderr (`PANOPTES_LOG=debug` for more, or `--log-file <path>`); the dashboard logs to `panoptes.log` in `~/Library/Caches/panoptes/` (macOS) or `~/.local/state/panoptes/` (Linux).
