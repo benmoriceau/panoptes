@@ -1101,3 +1101,114 @@ fn cli_factory_whoami_tells_a_session_its_unit_and_its_manager() {
     }
     running.into_iter().for_each(|session| session.stop());
 }
+
+#[test]
+fn cli_factory_export_delete_and_import_preserves_blueprint() {
+    let rig = SimRig::new();
+    let cwd = rig.project_dir().display().to_string();
+    let export_dir = rig.fixture().home().join("exports");
+    fs::create_dir(&export_dir).unwrap();
+    let export_arg = export_dir.display().to_string();
+
+    json_stdout(rig.panoptes_cmd().args([
+        "factory", "create", "Acme", "--cwd", &cwd, "--model", "opus", "--effort", "high", "--json",
+    ]));
+    json_stdout(
+        rig.panoptes_cmd()
+            .args([
+                "factory",
+                "add-unit",
+                "Acme",
+                "--title",
+                "Implementor",
+                "--role",
+                "Implement features.\n\tKeep tests green.",
+                "--doc",
+                "/docs/spec.md",
+                "--sub-unit",
+                "--effort",
+                "medium",
+                "--json",
+            ])
+            .args(ON_CLAUDE),
+    );
+    json_stdout(
+        rig.panoptes_cmd()
+            .args([
+                "factory",
+                "add-unit",
+                "Acme",
+                "--title",
+                "Reviewer",
+                "--role",
+                "Review diffs.",
+                "--json",
+            ])
+            .args(ON_CLAUDE),
+    );
+
+    let before = json_stdout(
+        rig.panoptes_cmd()
+            .args(["factory", "show", "Acme", "--json"]),
+    );
+
+    // Export succeeds and reports the written path.
+    let exported =
+        json_stdout(
+            rig.panoptes_cmd()
+                .args(["factory", "export", "Acme", &export_arg, "--json"]),
+        );
+    let file_path = exported["path"].as_str().unwrap().to_string();
+    assert_eq!(exported["blueprint"], "Acme");
+    assert!(std::path::Path::new(&file_path).is_file());
+
+    // Second export without --force fails with the --force hint; with --force succeeds.
+    rig.panoptes_cmd()
+        .args(["factory", "export", "Acme", &export_arg])
+        .assert()
+        .code(1)
+        .stderr(contains("already exists"))
+        .stderr(contains("pass --force to overwrite"));
+    rig.panoptes_cmd()
+        .args(["factory", "export", "Acme", &export_arg, "--force"])
+        .assert()
+        .success()
+        .stdout(contains(&file_path));
+
+    // Importing while the name is taken fails; --name succeeds.
+    rig.panoptes_cmd()
+        .args(["factory", "import", &file_path])
+        .assert()
+        .code(1)
+        .stderr(contains("already exists"));
+    let renamed = json_stdout(rig.panoptes_cmd().args([
+        "factory",
+        "import",
+        &file_path,
+        "--name",
+        "Acme Copy",
+        "--json",
+    ]));
+    assert_eq!(renamed["name"], "Acme Copy");
+
+    // Delete original, confirm show fails, import it back, and verify identical blueprint.
+    rig.panoptes_cmd()
+        .args(["factory", "delete", "Acme"])
+        .assert()
+        .success();
+    rig.panoptes_cmd()
+        .args(["factory", "show", "Acme"])
+        .assert()
+        .code(1);
+
+    rig.panoptes_cmd()
+        .args(["factory", "import", &file_path])
+        .assert()
+        .success()
+        .stdout(contains("Imported factory blueprint 'Acme'"));
+    let after = json_stdout(
+        rig.panoptes_cmd()
+            .args(["factory", "show", "Acme", "--json"]),
+    );
+    assert_eq!(after["blueprint"], before["blueprint"]);
+}

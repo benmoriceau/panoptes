@@ -4,12 +4,16 @@ use crate::bootstrap::Runtime;
 use crate::changes::SharedStore;
 use crate::cli::{
     FactoryAction, FactoryAddUnitArgs, FactoryArgs, FactoryAskArgs, FactoryCreateArgs,
-    FactoryDeleteArgs, FactoryListArgs, FactoryRemoveUnitArgs, FactoryShowArgs,
+    FactoryDeleteArgs, FactoryExportArgs, FactoryImportArgs, FactoryListArgs,
+    FactoryRemoveUnitArgs, FactoryShowArgs,
 };
 use crate::commands::{
     factory_start, factory_whoami, poll_sessions, print_warnings, write_json, write_stdout,
 };
-use crate::factories::{FactoryBlueprint, FactoryError, FactoryInstance, FactoryStore, UnitSpec};
+use crate::factories::{
+    FactoryBlueprint, FactoryError, FactoryInstance, FactoryStore, TransferError, UnitSpec,
+    export_blueprint, read_blueprint,
+};
 use crate::tab_groups::TabGroupStore;
 use anyhow::{Context, Result, bail};
 use panoptes_dash_core::adapter::AdapterRegistry;
@@ -36,6 +40,13 @@ pub struct FactoryListEntry {
     pub blueprint: FactoryBlueprint,
     /// Names of the factories started from it.
     pub factories: Vec<String>,
+}
+
+/// JSON output returned by `panoptes factory export --json`.
+#[derive(Debug, Clone, Serialize)]
+struct FactoryExportOutput {
+    path: std::path::PathBuf,
+    blueprint: String,
 }
 
 /// The saved factories and tabs. Adds what could not be read to `warnings`.
@@ -108,6 +119,8 @@ pub fn run_offline(args: &FactoryArgs) -> Result<()> {
         FactoryAction::AddUnit(add) => run_add_unit(&mut store, &groups, add),
         FactoryAction::RemoveUnit(rem) => run_remove_unit(&mut store, &groups, rem),
         FactoryAction::Delete(del) => run_delete(&mut store, del),
+        FactoryAction::Export(export) => run_export(&store, export),
+        FactoryAction::Import(import) => run_import(&mut store, import),
         FactoryAction::Start(_)
         | FactoryAction::StartMissing(_)
         | FactoryAction::Ask(_)
@@ -257,6 +270,52 @@ fn run_delete(store: &mut FactoryStore, args: &FactoryDeleteArgs) -> Result<()> 
         write_stdout(|w| write_json(w, &deleted))
     } else {
         write_stdout(|w| writeln!(w, "Deleted factory blueprint '{}'", deleted.name))
+    }
+}
+
+fn run_export(store: &FactoryStore, args: &FactoryExportArgs) -> Result<()> {
+    let blueprint =
+        store
+            .blueprint(&args.blueprint)
+            .ok_or_else(|| FactoryError::UnknownBlueprint {
+                name: args.blueprint.clone(),
+            })?;
+    let home = dirs::home_dir();
+    let path = match export_blueprint(blueprint, &args.folder, args.force, home.as_deref()) {
+        Ok(path) => path,
+        Err(TransferError::AlreadyExists { path }) => {
+            bail!(
+                "File already exists: {} (pass --force to overwrite)",
+                path.display()
+            );
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if args.json {
+        write_stdout(|w| {
+            write_json(
+                w,
+                &FactoryExportOutput {
+                    path,
+                    blueprint: blueprint.name.clone(),
+                },
+            )
+        })
+    } else {
+        write_stdout(|w| writeln!(w, "{}", path.display()))
+    }
+}
+
+fn run_import(store: &mut FactoryStore, args: &FactoryImportArgs) -> Result<()> {
+    let home = dirs::home_dir();
+    let decoded = read_blueprint(&args.file, home.as_deref())?;
+    let saved = store.import_blueprint(&decoded, args.name.as_deref())?;
+    store.save()?;
+    print_warnings(&saved.subagent_warnings(&builtin_providers()));
+    if args.json {
+        write_stdout(|w| write_json(w, &saved))
+    } else {
+        write_stdout(|w| writeln!(w, "Imported factory blueprint '{}'", saved.name))
     }
 }
 

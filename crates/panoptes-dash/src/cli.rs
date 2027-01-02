@@ -458,6 +458,10 @@ pub enum FactoryAction {
     RemoveUnit(FactoryRemoveUnitArgs),
     /// Delete a saved factory blueprint
     Delete(FactoryDeleteArgs),
+    /// Export a saved factory blueprint to a JSON file in a folder
+    Export(FactoryExportArgs),
+    /// Import a factory blueprint from an exported JSON file
+    Import(FactoryImportArgs),
     /// Start a new factory from a blueprint (launches its Factory Manager and all defined units)
     Start(FactoryStartArgs),
     /// Start the sessions that a running factory is missing, from its own definition
@@ -568,6 +572,39 @@ pub struct FactoryDeleteArgs {
     pub name: String,
 
     /// Output the deleted blueprint as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryExportArgs {
+    /// Factory blueprint name
+    pub blueprint: String,
+
+    /// Existing folder to write `<blueprint>.blueprint.json` into
+    #[arg(value_name = "FOLDER")]
+    pub folder: PathBuf,
+
+    /// Overwrite an existing file at the destination path
+    #[arg(long)]
+    pub force: bool,
+
+    /// Output the written path and blueprint name as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct FactoryImportArgs {
+    /// Path to an exported `.blueprint.json` file
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+
+    /// Save the imported blueprint under a different name
+    #[arg(long, value_name = "BLUEPRINT")]
+    pub name: Option<String>,
+
+    /// Output the imported blueprint as JSON
     #[arg(long)]
     pub json: bool,
 }
@@ -927,6 +964,27 @@ mod tests {
             })
         })
     )]
+    #[case::factory_export(
+        &["factory", "export", "Acme", "/tmp/exports", "--force", "--json"],
+        Command::Factory(FactoryArgs {
+            action: FactoryAction::Export(FactoryExportArgs {
+                blueprint: "Acme".into(),
+                folder: PathBuf::from("/tmp/exports"),
+                force: true,
+                json: true,
+            })
+        })
+    )]
+    #[case::factory_import(
+        &["factory", "import", "/tmp/exports/Acme.blueprint.json", "--name", "Copy", "--json"],
+        Command::Factory(FactoryArgs {
+            action: FactoryAction::Import(FactoryImportArgs {
+                file: PathBuf::from("/tmp/exports/Acme.blueprint.json"),
+                name: Some("Copy".into()),
+                json: true,
+            })
+        })
+    )]
     #[case::factory_whoami(
         &["factory", "whoami", "Acme 2", "--json"],
         Command::Factory(FactoryArgs {
@@ -971,6 +1029,8 @@ mod tests {
     #[case::unit_without_an_agent(&["factory", "add-unit", "Acme", "--title", "T", "--role", "r", "--model", "m"])]
     #[case::unit_without_a_model(&["factory", "add-unit", "Acme", "--title", "T", "--role", "r", "--agent", "a"])]
     #[case::unit_without_either(&["factory", "add-unit", "Acme", "--title", "T", "--role", "r"])]
+    #[case::export_without_folder(&["factory", "export", "Acme"])]
+    #[case::import_without_file(&["factory", "import"])]
     fn rejects_invalid_command_line(#[case] args: &[&str]) {
         assert!(try_parse(args).is_err(), "{args:?} should not parse");
     }
