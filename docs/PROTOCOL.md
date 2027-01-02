@@ -366,6 +366,8 @@ sequenceDiagram
         Plug-->>Core: "{ok: true, launch?: ...}"
         Core->>Plug: "agent.set_model {session_id, model, effort?} (3s timeout)"
         Plug-->>Core: "{ok: true, detail?: ...}"
+        Core->>Plug: "agent.set_title {session_id, title} (3s timeout)"
+        Plug-->>Core: "{ok: true, detail?: ...}"
     end
 
     Core->>Plug: "agent.shutdown (250ms timeout)"
@@ -386,6 +388,7 @@ sequenceDiagram
 | `agent.restart_session` | `5 s` | Only invoked if `supports_restart_session` is `true`, for a session from the plugin's own poll that is not waiting for input. |
 | `agent.list_models` | `1500 ms` | On-demand when a model is being chosen, or for `model --list`. |
 | `agent.set_model` | `3 s` | Only invoked if `supports_model_selection` is `true`, for an open session from the plugin's own poll that is not waiting for input. |
+| `agent.set_title` | `3 s` | Only invoked if `supports_set_title` is `true`, for a session from the plugin's own poll. |
 | `agent.shutdown` | `250 ms` RPC + `250 ms` exit wait | The core closes the plugin's `stdin` after the RPC. Process is killed (`SIGKILL`) if it does not exit in time; `kill_on_drop(true)` also cleans up on drop. |
 
 The dashboard waits up to `850 ms` per refresh for `agent.list_sessions` and `agent.list_links` together. An answer that needs longer (but stays within the timeouts above) is used when it arrives.
@@ -408,6 +411,7 @@ All method string constants live in `panoptes_dash_protocol::methods`.
 | `agent.restart_session` | `supports_restart_session` | Required `{"session_id": string, "model"?: string, "effort"?: string, "allow_subagents"?: bool, "context_files"?: string[]}` | `RestartSessionResult` | Mapped to `RestartSessionError::Unsupported`. |
 | `agent.list_models` | Always allowed | None | `{"models": ModelOption[]}` | Treated as no models (`[]`). |
 | `agent.set_model` | `supports_model_selection` | Required `{"session_id": string, "model": string, "effort"?: string}` | `SetModelResult` | Mapped to `SetModelError::Unsupported`. |
+| `agent.set_title` | `supports_set_title` | Required `{"session_id": string, "title": string}` | `SetTitleResult` | Mapped to `SetTitleError::Unsupported`. |
 | `agent.shutdown` | Always called | None | `{"ok": true}` | Ignored; host still closes `stdin`, waits `250 ms`, then kills process. |
 
 Behavioral rules:
