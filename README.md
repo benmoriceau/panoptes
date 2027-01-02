@@ -185,7 +185,7 @@ panoptes summary clear <group> [--json]
 
 # Create, inspect, start, and message factories (blueprints, restricted Manager, and Units)
 panoptes factory create <name> [--cwd <dir>] [--agent <id>] [--model <model> [--effort <level>]] [--json]
-panoptes factory add-unit <blueprint> --title "<tile title>" --role "<responsibilities>" [--doc <path>]... [--sub-unit] [--agent <id>] [--model <model> [--effort <level>]] [--json]
+panoptes factory add-unit <blueprint> --title "<tile title>" --role "<responsibilities>" --agent <id> --model <model> [--effort <level>] [--doc <path>]... [--sub-unit] [--json]
 panoptes factory remove-unit <blueprint> "<unit title>" [--json]
 panoptes factory list [--json]
 panoptes factory show <blueprint> [--json]
@@ -208,10 +208,10 @@ a model.
 A model belongs to one agent. `restart --all` and `model --all` with a model therefore change nothing and
 exit with status `1` if the matching sessions belong to several agents: choose one with `--agent`.
 
-A factory's Manager and Units run on the agent, model and effort of its blueprint. A Unit with an agent
-of its own takes nothing from the blueprint: what it leaves out is that agent's default. `add-unit
---model` without `--agent` makes the blueprint's current agent the Unit's own. An attached document that
-does not exist is skipped without a warning, and the agent gets no access to its folder.
+The agent, model and effort of a blueprint are those of its Manager. Each Unit has its own agent and
+model, and optionally an effort, and takes nothing from the Manager: without an effort, its model's
+default applies. `add-unit` needs `--agent` and `--model`. An attached document that does not exist is
+skipped without a warning, and the agent gets no access to its folder.
 
 A factory keeps the blueprint as it was at its start. Editing, renaming or deleting the blueprint, in the
 dashboard or with `add-unit`, `remove-unit` and `delete`, changes nothing in the factory, not even for

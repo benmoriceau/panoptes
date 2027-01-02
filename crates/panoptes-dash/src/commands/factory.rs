@@ -187,18 +187,13 @@ fn run_add_unit(
     groups: &TabGroupStore,
     args: &FactoryAddUnitArgs,
 ) -> Result<()> {
-    // A model belongs to an agent, so the unit keeps this one even if the blueprint's changes.
-    let agent_id = args.agent.clone().or_else(|| {
-        let blueprint = store.blueprint(&args.blueprint)?;
-        args.model.as_ref().map(|_| blueprint.agent_id.clone())
-    });
     let unit = UnitSpec {
         title: args.title.clone(),
         role: args.role.clone(),
         attached_documents: args.docs.iter().map(|p| p.display().to_string()).collect(),
         work_in_sub_unit: args.sub_unit,
-        agent_id,
-        model: args.model.clone(),
+        agent_id: Some(args.agent.clone()),
+        model: Some(args.model.clone()),
         effort: args.effort.clone(),
     };
     let updated = store.add_unit(&args.blueprint, &unit)?;

@@ -528,16 +528,16 @@ pub struct FactoryAddUnitArgs {
     #[arg(long = "doc", value_name = "PATH")]
     pub docs: Vec<PathBuf>,
 
-    /// Agent for this unit alone (default: the blueprint's agent, model and effort)
+    /// Agent this unit runs on
     #[arg(long, value_name = "AGENT")]
-    pub agent: Option<String>,
+    pub agent: String,
 
-    /// Model for this unit alone, on the blueprint's agent unless --agent is given
+    /// Model this unit runs on (see `panoptes model --list <AGENT_ID>`)
     #[arg(long, value_name = "MODEL")]
-    pub model: Option<String>,
+    pub model: String,
 
-    /// Effort level for that model (see `panoptes model --list <AGENT_ID>`)
-    #[arg(long, value_name = "LEVEL", requires = "model")]
+    /// Effort level for that model (default: the model's own)
+    #[arg(long, value_name = "LEVEL")]
     pub effort: Option<String>,
 
     /// Enable sub-agents (`work in sub-unit`) for this unit's session
@@ -897,6 +897,8 @@ mod tests {
             "--doc",
             "/docs/a.md",
             "--sub-unit",
+            "--agent",
+            "a",
             "--model",
             "m",
         ],
@@ -906,8 +908,8 @@ mod tests {
                 title: "Backend API".into(),
                 role: "Builds endpoints".into(),
                 docs: vec![PathBuf::from("/docs/a.md")],
-                agent: None,
-                model: Some("m".into()),
+                agent: "a".into(),
+                model: "m".into(),
                 effort: None,
                 sub_unit: true,
                 json: false,
@@ -966,6 +968,9 @@ mod tests {
     #[case::provider_dir_missing_eq(&["--provider-dir", "agent-a"])]
     #[case::provider_dir_empty_id(&["--provider-dir", "=/tmp/a"])]
     #[case::provider_dir_empty_path(&["--provider-dir", "agent-a="])]
+    #[case::unit_without_an_agent(&["factory", "add-unit", "Acme", "--title", "T", "--role", "r", "--model", "m"])]
+    #[case::unit_without_a_model(&["factory", "add-unit", "Acme", "--title", "T", "--role", "r", "--agent", "a"])]
+    #[case::unit_without_either(&["factory", "add-unit", "Acme", "--title", "T", "--role", "r"])]
     fn rejects_invalid_command_line(#[case] args: &[&str]) {
         assert!(try_parse(args).is_err(), "{args:?} should not parse");
     }

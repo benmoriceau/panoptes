@@ -575,7 +575,8 @@ impl FactoryStore {
         Ok(saved)
     }
 
-    /// Adds a unit to an existing blueprint, enforcing unique unit titles.
+    /// Adds a unit, with an agent and a model, to an existing blueprint, enforcing unique unit
+    /// titles. The units already in it may lack them.
     pub fn add_unit(
         &mut self,
         blueprint_name: &str,
@@ -586,7 +587,7 @@ impl FactoryStore {
                 name: blueprint_name.to_string(),
             }
         })?;
-        bp.units.push(unit.clone());
+        bp.units.push(Self::validate_unit(unit)?);
         let original = bp.name.clone();
         self.save_blueprint(&bp, Some(&original))
     }
@@ -817,6 +818,10 @@ mod tests {
             store.add_factory_unit("Acme", &incomplete),
             Err(FactoryError::UnitWithoutModel)
         );
+        assert_eq!(
+            store.add_unit("Acme", &incomplete),
+            Err(FactoryError::UnitWithoutModel)
+        );
         store.save().unwrap();
         let (loaded, _) = FactoryStore::load_from_path(path);
         let kept = [
@@ -849,16 +854,21 @@ mod tests {
             })
         );
 
-        // Duplicate unit title rejected.
+        // A unit can join one from an earlier version, which has no model; not with its title.
+        let complete = |title: &str, role: &str| UnitSpec {
+            agent_id: Some("a".into()),
+            model: Some("m".into()),
+            ..unit(title, role)
+        };
         assert_eq!(
-            store.add_unit("acme", &unit("backend", "Other")),
+            store.add_unit("acme", &complete("backend", "Other")),
             Err(FactoryError::DuplicateUnitTitle {
                 existing: "Backend".into()
             })
         );
 
         store
-            .add_unit("acme", &unit("Frontend", "UI components"))
+            .add_unit("acme", &complete("Frontend", "UI components"))
             .unwrap();
         assert_eq!(store.blueprint("Acme").unwrap().units.len(), 2);
 

@@ -16,6 +16,9 @@ use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// What a unit that is added needs besides its title and role.
+const ON_CLAUDE: [&str; 4] = ["--agent", "claude-code", "--model", "sonnet"];
+
 fn config_dir(rig: &SimRig) -> PathBuf {
     if cfg!(target_os = "macos") {
         rig.fixture()
@@ -94,19 +97,23 @@ fn cli_factory_blueprint_crud_and_refusals() {
         .failure()
         .stderr(contains("no units"));
 
-    let updated = json_stdout(rig.panoptes_cmd().args([
-        "factory",
-        "add-unit",
-        "Acme",
-        "--title",
-        "Backend API",
-        "--role",
-        "Builds HTTP routes",
-        "--doc",
-        "/docs/api.md",
-        "--sub-unit",
-        "--json",
-    ]));
+    let updated = json_stdout(
+        rig.panoptes_cmd()
+            .args([
+                "factory",
+                "add-unit",
+                "Acme",
+                "--title",
+                "Backend API",
+                "--role",
+                "Builds HTTP routes",
+                "--doc",
+                "/docs/api.md",
+                "--sub-unit",
+                "--json",
+            ])
+            .args(ON_CLAUDE),
+    );
     assert_eq!(updated["units"].as_array().unwrap().len(), 1);
     assert_eq!(updated["units"][0]["work_in_sub_unit"], true);
 
@@ -150,14 +157,18 @@ fn cli_factory_start_passes_each_sessions_model_and_effort() {
         "factory", "create", "Web", "--cwd", &cwd, "--model", "sonnet", "--effort", "medium",
         "--json",
     ]));
-    json_stdout(rig.panoptes_cmd().args(add).args(["Same", "--json"]));
-    let updated = json_stdout(
+    json_stdout(
         rig.panoptes_cmd()
             .args(add)
-            .args(["Own", "--model", "opus", "--json"]),
+            .args(["Same", "--effort", "medium", "--json"])
+            .args(ON_CLAUDE),
     );
-    assert_eq!(updated["units"][0].get("agent_id"), None);
-    assert_eq!(updated["units"][1]["agent_id"], "claude-code");
+    let own = ["Own", "--agent", "claude-code", "--model", "opus", "--json"];
+    let updated = json_stdout(rig.panoptes_cmd().args(add).args(own));
+    for (unit, model) in [(0, "sonnet"), (1, "opus")] {
+        assert_eq!(updated["units"][unit]["agent_id"], "claude-code");
+        assert_eq!(updated["units"][unit]["model"], model);
+    }
     rig.panoptes_cmd()
         .args(["factory", "show", "Web"])
         .assert()
@@ -189,7 +200,13 @@ fn cli_factory_warns_when_an_agent_cannot_block_subagents() {
     const WARNING: &str = "warning: Antigravity can't block sub-agents";
     let rig = SimRig::new();
     let run = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
-    let agy = ["--agent", "antigravity", "--json"];
+    let agy = [
+        "--agent",
+        "antigravity",
+        "--model",
+        "gemini-4-neon",
+        "--json",
+    ];
 
     let created = run(&[&["create", "Agy"], &agy[..]].concat())
         .success()
@@ -197,14 +214,16 @@ fn cli_factory_warns_when_an_agent_cannot_block_subagents() {
     serde_json::from_slice::<serde_json::Value>(&created.get_output().stdout).unwrap();
     let unit = ["add-unit", "Claude", "--role", "r", "--title"];
     run(&["create", "Claude"]).success().stderr("");
-    run(&[&unit[..], &["Own"]].concat()).success().stderr("");
+    run(&[&unit[..], &["Own"], &ON_CLAUDE].concat())
+        .success()
+        .stderr("");
     run(&[&unit[..], &["Agy"], &agy[..]].concat())
         .success()
         .stderr(contains(WARNING).and(contains("(Agy)")));
     run(&[&unit[..], &["Free", "--sub-unit"], &agy[..]].concat())
         .success()
         .stderr("");
-    run(&[&unit[..], &["Plugin", "--agent", "other"]].concat())
+    run(&[&unit[..], &["Plugin", "--agent", "other", "--model", "m"]].concat())
         .success()
         .stderr(contains("is checked at start (Plugin)"));
     run(&["show", "Claude"]).success().stdout(
@@ -212,7 +231,8 @@ fn cli_factory_warns_when_an_agent_cannot_block_subagents() {
             .and(contains("sub-units: disabled (prompt rule only)"))
             .and(contains("sub-units: disabled (checked at start)")),
     );
-    run(&["add-unit", "Agy", "--title", "Unit", "--role", "r"]).success();
+    let add = ["add-unit", "Agy", "--title", "Unit", "--role", "r"];
+    run(&[&add[..], &ON_CLAUDE].concat()).success();
     // The simulated machine has no `agy`, so the command would wait for its sessions in vain.
     let mut start = rig
         .panoptes_std_cmd()
@@ -239,13 +259,48 @@ fn cli_factory_refuses_bad_choices_and_starts_nothing_with_an_unknown_agent() {
 
     run(&["create", "Web"]).success();
     run(&[
-        "add-unit", "Web", "--title", "A", "--role", "r", "--agent", "nope",
+        "add-unit", "Web", "--title", "A", "--role", "r", "--agent", "nope", "--model", "m",
     ])
     .success();
     run(&["start", "Web"])
         .failure()
         .stderr(contains("provider 'nope' is not available"));
     assert!(!rig.terminal().state_dir().join("spawned.pids").exists());
+}
+
+#[test]
+fn cli_factory_add_unit_needs_an_agent_and_a_model() {
+    let rig = SimRig::new();
+    // Its unit "API" comes from an earlier version: it has no agent and no model.
+    write_factory_named_unlike_its_blueprint(&rig);
+    let file = config_dir(&rig).join("factories.json");
+    let before = fs::read(&file).unwrap();
+    let add = |args: &[&str]| {
+        let unit = ["add-unit", "Panoptes", "--title", "QA", "--role", "Tests"];
+        let mut cmd = rig.panoptes_cmd();
+        cmd.arg("factory").args(unit).args(args).assert()
+    };
+    for (args, missing) in [
+        (&["--model", "sonnet"][..], "--agent <AGENT>"),
+        (&["--agent", "claude-code"], "--model <MODEL>"),
+        (&[], "--agent <AGENT>\n  --model <MODEL>"),
+    ] {
+        let listed = format!("were not provided:\n  {missing}\n\n");
+        add(args).code(2).stderr(contains(listed));
+    }
+    for (agent, model) in [("", "sonnet"), ("claude-code", " ")] {
+        add(&["--agent", agent, "--model", model])
+            .code(1)
+            .stderr(contains("agent"));
+    }
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    add(&ON_CLAUDE).success();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let units = saved["blueprints"][0]["units"].as_array().unwrap();
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[0].get("agent_id"), None);
+    assert_eq!(units[1]["model"], "sonnet");
 }
 
 #[test]
@@ -273,6 +328,7 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
             "--doc",
             &spec_file.display().to_string(),
         ])
+        .args(ON_CLAUDE)
         .assert()
         .success();
     rig.panoptes_cmd()
@@ -286,6 +342,7 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
             "Researches using sub-units",
             "--sub-unit",
         ])
+        .args(ON_CLAUDE)
         .assert()
         .success();
 
@@ -300,12 +357,13 @@ fn cli_factory_start_launches_manager_and_units_with_expected_claude_flags() {
     let args_list = wait_for_args_logs(&rig, &pids, Duration::from_secs(15));
 
     // Without a choice, the agent keeps its own defaults.
-    assert!(
-        !args_list
-            .iter()
-            .flatten()
-            .any(|arg| arg.starts_with("--model") || arg.starts_with("--effort"))
-    );
+    for args in &args_list {
+        let is_manager = args.iter().any(|a| a == "--name=Web: Factory Manager");
+        let model = args.iter().find(|arg| arg.starts_with("--model"));
+        let expected = (!is_manager).then_some("--model=sonnet");
+        assert_eq!(model.map(String::as_str), expected, "{args:?}");
+        assert!(!args.iter().any(|arg| arg.starts_with("--effort")));
+    }
 
     let mgr_args = args_list
         .iter()
@@ -590,7 +648,8 @@ fn cli_factory_start_binds_its_sessions_so_start_missing_launches_nothing() {
     let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
     let model = ["--model", "opus", "--effort", "high"];
     factory(&[&["create", "Acme", "--cwd", &cwd][..], &model].concat()).success();
-    factory(&["add-unit", "Acme", "--title", "API", "--role", "Builds"]).success();
+    let unit = ["add-unit", "Acme", "--title", "API", "--role", "Builds"];
+    factory(&[&unit[..], &["--agent", "claude-code"], &model].concat()).success();
 
     let first = json_stdout(
         rig.panoptes_cmd()
@@ -640,7 +699,8 @@ fn cli_of_two_starts_at_once_only_one_gets_the_name() {
     let cwd = rig.project_dir().display().to_string();
     let run = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
     run(&["create", "Web", "--cwd", &cwd]).success();
-    run(&["add-unit", "Web", "--title", "API", "--role", "r"]).success();
+    let unit = ["add-unit", "Web", "--title", "API", "--role", "r"];
+    run(&[&unit[..], &ON_CLAUDE].concat()).success();
     let start = || {
         rig.panoptes_std_cmd()
             .args(["factory", "start", "Web", "--json"])
@@ -679,7 +739,8 @@ fn cli_two_factories_from_one_blueprint_have_their_own_sessions() {
     };
     assert_eq!(summaries(), 1);
     factory(&["create", "Acme", "--cwd", &cwd]).success();
-    factory(&["add-unit", "Acme", "--title", "API", "--role", "Builds"]).success();
+    let unit = ["add-unit", "Acme", "--title", "API", "--role", "Builds"];
+    factory(&[&unit[..], &ON_CLAUDE].concat()).success();
     factory(&["start-missing", "Acme"])
         .failure()
         .stderr(contains("is a blueprint without a factory"));
@@ -786,7 +847,8 @@ fn cli_start_missing_uses_the_definition_the_factory_started_with() {
     write_factory_named_unlike_its_blueprint(&rig);
     let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
     let kept = "Its factories keep the version they started with: Panoptes 2";
-    factory(&["add-unit", "Panoptes", "--title", "QA", "--role", "Tests"])
+    let unit = ["add-unit", "Panoptes", "--title", "QA", "--role", "Tests"];
+    factory(&[&unit[..], &ON_CLAUDE].concat())
         .success()
         .stderr(contains(kept));
     factory(&["remove-unit", "Panoptes", "API"])
@@ -850,7 +912,8 @@ fn cli_resume_keeps_the_block_of_sessions_that_a_later_start_replaced() {
     let cwd = rig.project_dir().display().to_string();
     let factory = |args: &[&str]| rig.panoptes_cmd().arg("factory").args(args).assert();
     factory(&["create", "Acme", "--cwd", &cwd]).success();
-    factory(&["add-unit", "Acme", "--title", "API", "--role", "Builds"]).success();
+    let unit = ["add-unit", "Acme", "--title", "API", "--role", "Builds"];
+    factory(&[&unit[..], &ON_CLAUDE].concat()).success();
     let start = |command: &str| -> Vec<String> {
         let started = json_stdout(
             rig.panoptes_cmd()
@@ -909,9 +972,10 @@ fn cli_blueprint_commands_leave_a_running_factory_as_it_is() {
         serde_json::from_slice::<serde_json::Value>(&text).unwrap()["instances"].clone()
     };
     let before = instances();
+    let unit = ["add-unit", "Acme", "--title", "QA", "--role", "Tests"];
     for args in [
         &["create", "Acme"][..],
-        &["add-unit", "Acme", "--title", "QA", "--role", "Tests"],
+        &[&unit[..], &ON_CLAUDE].concat(),
         &["remove-unit", "Acme", "QA"],
         &["delete", "Acme"],
     ] {
