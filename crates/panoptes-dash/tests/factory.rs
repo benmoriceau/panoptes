@@ -131,6 +131,27 @@ fn cli_factory_blueprint_crud_and_refusals() {
         .stdout(contains("sub-units: enabled"))
         .stdout(contains("/docs/api.md"));
 
+    let multiline = "First responsibility.\n\nSecond responsibility.";
+    json_stdout(
+        rig.panoptes_cmd()
+            .args([
+                "factory", "add-unit", "Acme", "--title", "Reviewer", "--role", multiline, "--json",
+            ])
+            .args(ON_CLAUDE),
+    );
+    rig.panoptes_cmd()
+        .args(["factory", "show", "Acme"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "      role:\n        First responsibility.\n\n        Second responsibility.\n",
+        ));
+    let shown = json_stdout(
+        rig.panoptes_cmd()
+            .args(["factory", "show", "Acme", "--json"]),
+    );
+    assert_eq!(shown["blueprint"]["units"][1]["role"], multiline);
+
     rig.panoptes_cmd()
         .args(["factory", "remove-unit", "Acme", "Backend API"])
         .assert()

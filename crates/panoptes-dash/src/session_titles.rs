@@ -4,6 +4,7 @@
 //! any coding agent (built-in or 3rd-party plugin) can set a concise functional role title (at
 //! most 5 words) that survives restarts and updates live across all providers.
 
+use panoptes_dash_core::provider_support::text::{MAX_TITLE_CHARS, truncate_chars};
 use panoptes_dash_core::state_file::{StateFile, StateFileError};
 use panoptes_dash_protocol::title::validate_session_title;
 use panoptes_dash_protocol::{SessionEndpoint, SessionSnapshot};
@@ -75,7 +76,13 @@ impl SessionTitleStore {
         };
         let titles = titles
             .into_iter()
-            .filter_map(|(k, v)| validate_session_title(&v).ok().map(|clean| (k, clean)))
+            .filter_map(|(k, v)| {
+                if v.chars().any(char::is_control) {
+                    return None;
+                }
+                let cut = truncate_chars(&v, MAX_TITLE_CHARS);
+                validate_session_title(&cut).ok().map(|clean| (k, clean))
+            })
             .collect();
         let store = Self {
             titles,
@@ -260,5 +267,20 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(reloaded.get("claude-code", "s-1"), None);
         assert_eq!(reloaded.get("claude-code", "s-2"), Some("Fix bug"));
+    }
+
+    #[test]
+    fn saved_titles_over_limit_load_truncated_instead_of_dropped() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("titles.json");
+        let overlong = "é".repeat(150);
+        let json = format!(r#"{{"version": 1, "titles": {{"claude-code/s-1": "{overlong}"}}}}"#);
+        fs::write(&path, json).unwrap();
+
+        let (reloaded, warning) = SessionTitleStore::load_from_path(path);
+        assert!(warning.is_none());
+        let loaded = reloaded.get("claude-code", "s-1").expect("title kept");
+        assert_eq!(loaded.chars().count(), MAX_TITLE_CHARS);
+        assert!(loaded.ends_with('…'));
     }
 }
