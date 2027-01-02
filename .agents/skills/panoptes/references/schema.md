@@ -32,8 +32,8 @@ Note: `errors` is omitted when empty. An entry that starts with a provider's `ag
 | :--- | :--- | :--- |
 | `session_id` | `string` | Agent session identifier |
 | `agent_id` | `string` | Provider ID (e.g. `"agent-alpha"`, `"my-plugin"`) |
-| `agent_display_name` | `string` | Human-readable agent name |
-| `title` | `string` | Resolved task title / summary |
+| `agent_display_name` | `string` | Human-readable agent name (at most 128 characters) |
+| `title` | `string` | Resolved task title / summary (at most 128 characters) |
 | `status` | `string` | Exact enum string: `"waiting for input"`, `"working"`, `"idle"`, or `"close"` |
 | `status_detail` | `string?` | Optional blocker/activity detail (e.g. `"permission prompt"`, `"shell command"`, `"process exited"`) |
 | `pending_question` | `string?` | Optional pending question the agent asked the user (via a question tool or a plain-text reply without requiring tool output) |
@@ -41,7 +41,7 @@ Note: `errors` is omitted when empty. An entry that starts with a provider's `ag
 | `pid` | `u32?` | Live OS process ID (omitted when closed) |
 | `started_at_ms` | `u64?` | Epoch milliseconds when session started |
 | `updated_at_ms` | `u64` | Epoch milliseconds of last activity |
-| `peer_name` | `string?` | Short peer handle (e.g. `"worker-b0"`) |
+| `peer_name` | `string?` | Short peer handle (e.g. `"worker-b0"`), at most 128 characters |
 | `group_id` | `string?` | Communication cluster ID if linked to peer sessions: `"cluster:<agent_id>/<session_id>"` of the cluster's smallest member (stable while membership is unchanged) |
 | `usage` | `SessionUsage?` | Context size, cumulative tokens, cost, and model |
 | `metadata` | `object` | Provider-specific metadata (`kind`, `entrypoint`, `surface`, `version`, `git_branch`, `project_id`, `agent_name`, `parent_session_id`, `subagent_count`, `subagent_cost_usd`) |
@@ -104,7 +104,7 @@ Note: `errors` is omitted when empty. An entry that starts with a provider's `ag
 ```
 
 - `role`: `"user"`, `"assistant"`, `"tool"`, `"peer"`, or `"system"`.
-- `label`: optional badge (`"Bash"`, `"error"`, `"to <short-id>"`, `"from <short-id>"`, `"stderr"`). Only `panoptes`-protocol peer messages use `role: "peer"`.
+- `label`: optional badge (`"Bash"`, `"error"`, `"to <short-id>"`, `"from <short-id>"`, `"stderr"`), at most 128 characters. Only `panoptes`-protocol peer messages use `role: "peer"`.
 
 ## `ProviderManifest` (`list --json` → `.providers[]`)
 
