@@ -179,12 +179,9 @@ pub fn context_percent(context_tokens: Option<u64>, limit_tokens: Option<u64>) -
     }
 }
 
-/// One-line plain-text usage summary: `Ctx: 175.8k/1M (18%) · Tok: 3.96M · $4.34`.
-pub fn format_usage_plain(usage: Option<&SessionUsage>) -> String {
-    let Some(u) = usage else {
-        return "Ctx: - · Tok: - · $-".to_string();
-    };
-    let ctx_str = match (u.context_tokens, u.context_limit_tokens) {
+/// Plain-text context usage: `175.8k/1M (18%)`, `50.0k`, `-/200k`, or `-`.
+pub fn format_context_plain(usage: &SessionUsage) -> String {
+    match (usage.context_tokens, usage.context_limit_tokens) {
         (Some(c), Some(lim)) if lim > 0 => {
             let pct = context_percent(Some(c), Some(lim)).unwrap_or(0);
             format!("{}/{} ({pct}%)", format_tokens(c), format_limit_tokens(lim))
@@ -192,13 +189,29 @@ pub fn format_usage_plain(usage: Option<&SessionUsage>) -> String {
         (Some(c), _) => format_tokens(c),
         (None, Some(lim)) => format!("-/{}", format_limit_tokens(lim)),
         (None, None) => "-".to_string(),
-    };
-    let tok_str = format_tokens(u.total_tokens);
-    let cost_str = u
+    }
+}
+
+/// Plain-text token and cost part of a usage summary: `Tok: 3.96M · $4.34`.
+pub fn format_tokens_and_cost_plain(usage: &SessionUsage) -> String {
+    let tok_str = format_tokens(usage.total_tokens);
+    let cost_str = usage
         .cost_usd
         .map(format_usd)
         .unwrap_or_else(|| "$-".to_string());
-    format!("Ctx: {ctx_str} · Tok: {tok_str} · {cost_str}")
+    format!("Tok: {tok_str} · {cost_str}")
+}
+
+/// One-line plain-text usage summary: `Ctx: 175.8k/1M (18%) · Tok: 3.96M · $4.34`.
+pub fn format_usage_plain(usage: Option<&SessionUsage>) -> String {
+    let Some(u) = usage else {
+        return "Ctx: - · Tok: - · $-".to_string();
+    };
+    format!(
+        "Ctx: {} · {}",
+        format_context_plain(u),
+        format_tokens_and_cost_plain(u)
+    )
 }
 
 /// Formats how long ago `updated_ms` was relative to `now_ms` (`just now`, `25s ago`, `3h ago`…).

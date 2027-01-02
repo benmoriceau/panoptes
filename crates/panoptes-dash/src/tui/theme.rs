@@ -60,11 +60,13 @@ pub struct Theme {
     pub error: Color,
     /// Warnings and medium usage.
     pub warning: Color,
+    /// Elevated usage (50–74% context).
+    pub caution: Color,
     /// Cross-session peer highlights.
     pub peer: Color,
     /// System events in a transcript.
     pub system: Color,
-    /// Neutral informational values (context usage below thresholds).
+    /// Neutral informational values (context usage when the limit is unknown).
     pub info: Color,
     /// Assistant turns in a transcript.
     pub assistant: Color,
@@ -92,6 +94,7 @@ impl Default for Theme {
             danger: Color::LightRed,
             error: Color::Red,
             warning: Color::Yellow,
+            caution: Color::Indexed(208),
             peer: Color::LightMagenta,
             system: Color::Magenta,
             info: Color::LightBlue,
@@ -286,5 +289,12 @@ mod tests {
         let theme = Theme::default();
         assert_eq!(theme.tab_group_color(0), theme.tab_group_color(5));
         assert_eq!(theme.cluster_color(1), theme.cluster_color(4));
+    }
+
+    #[test]
+    fn context_band_colors_are_distinct() {
+        let t = Theme::default();
+        let colors = std::collections::HashSet::from([t.success, t.warning, t.caution, t.danger]);
+        assert_eq!(colors.len(), 4);
     }
 }

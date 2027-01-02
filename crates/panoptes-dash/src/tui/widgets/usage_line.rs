@@ -1,23 +1,31 @@
 //! One-line context / token / cost summary of a session, degrading gracefully with width.
 
 use crate::format::{context_percent, format_limit_tokens, format_tokens, format_usd};
-use crate::text::{display_width, truncate_end};
+use crate::text::{char_width, display_width, truncate_end};
 use crate::tui::theme::Theme;
 use panoptes_dash_protocol::{SessionSnapshot, SessionStatus, SessionUsage};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Color;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 
-/// Context usage (percent) from which the context figure turns `danger`.
-const CONTEXT_DANGER_PCT: u64 = 85;
-/// Context usage (percent) from which the context figure turns `warning`.
-const CONTEXT_WARNING_PCT: u64 = 65;
 /// Cost (USD) from which the cost turns `danger`.
 const COST_DANGER_USD: f64 = 20.0;
 /// Cost (USD) from which the cost turns `warning`.
 const COST_WARNING_USD: f64 = 5.0;
+
+/// Colour for a rounded context-window percentage: 0–24% green, 25–49% yellow, 50–74% orange,
+/// 75%+ red; unknown limit stays `info`.
+pub fn context_color(theme: &Theme, percent: Option<u64>) -> Color {
+    match percent {
+        Some(0..25) => theme.success,
+        Some(25..50) => theme.warning,
+        Some(50..75) => theme.caution,
+        Some(_) => theme.danger,
+        None => theme.info,
+    }
+}
 
 /// `Ctx: 175.8k/1M (18%) • Tok: 3.96M • $4.34`, shortened tier by tier to fit the width.
 #[derive(Debug, Clone, Copy)]
@@ -105,8 +113,14 @@ impl<'a> UsageLine<'a> {
             }
         }
 
-        let ultra = truncate_end(&format!("{}•{tok}•{cost}", ctx.short), width);
-        Line::from(Span::styled(ultra, self.theme.fg(cost_color)))
+        let parts = [
+            (ctx.short.as_str(), self.theme.fg(ctx_color)),
+            ("•", muted),
+            (tok.as_str(), self.theme.fg(tok_color)),
+            ("•", muted),
+            (cost.as_str(), self.theme.fg(cost_color)),
+        ];
+        Line::from(truncate_spans(&parts, width))
     }
 
     /// Colours of the context, token and cost figures.
@@ -115,11 +129,7 @@ impl<'a> UsageLine<'a> {
         if self.session.status == SessionStatus::Close {
             return (t.text_dim, t.text_dim, t.text_dim);
         }
-        let ctx = match pct {
-            Some(p) if p >= CONTEXT_DANGER_PCT => t.danger,
-            Some(p) if p >= CONTEXT_WARNING_PCT => t.warning,
-            _ => t.info,
-        };
+        let ctx = context_color(t, pct);
         let cost = match u.cost_usd {
             Some(c) if c >= COST_DANGER_USD => t.danger,
             Some(c) if c >= COST_WARNING_USD => t.warning,
@@ -128,6 +138,44 @@ impl<'a> UsageLine<'a> {
         };
         (ctx, t.text, cost)
     }
+}
+
+/// Truncates styled spans to `width` display columns, matching [`truncate_end`] text while
+/// preserving each span's style.
+fn truncate_spans(parts: &[(&str, Style)], width: usize) -> Vec<Span<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let total: usize = parts.iter().map(|(s, _)| display_width(s)).sum();
+    if total <= width {
+        return parts
+            .iter()
+            .map(|(s, style)| Span::styled((*s).to_string(), *style))
+            .collect();
+    }
+    let mut budget = width - 1;
+    let mut out = Vec::with_capacity(parts.len());
+    for &(text, style) in parts {
+        let w = display_width(text);
+        if w <= budget {
+            out.push(Span::styled(text.to_string(), style));
+            budget -= w;
+            continue;
+        }
+        let mut kept = String::new();
+        for ch in text.chars() {
+            let cw = char_width(ch);
+            if cw > budget {
+                break;
+            }
+            kept.push(ch);
+            budget -= cw;
+        }
+        kept.push('…');
+        out.push(Span::styled(kept, style));
+        break;
+    }
+    out
 }
 
 impl Widget for UsageLine<'_> {
@@ -179,6 +227,35 @@ mod tests {
         assert_eq!(text(&UsageLine::new(&s, &theme).line(width)), expected);
     }
 
+    #[rstest]
+    #[case::zero(Some(0), |t: &Theme| t.success)]
+    #[case::top_green(Some(24), |t: &Theme| t.success)]
+    #[case::start_yellow(Some(25), |t: &Theme| t.warning)]
+    #[case::top_yellow(Some(49), |t: &Theme| t.warning)]
+    #[case::start_orange(Some(50), |t: &Theme| t.caution)]
+    #[case::top_orange(Some(74), |t: &Theme| t.caution)]
+    #[case::start_red(Some(75), |t: &Theme| t.danger)]
+    #[case::full_red(Some(100), |t: &Theme| t.danger)]
+    #[case::over_full_red(Some(130), |t: &Theme| t.danger)]
+    #[case::unknown_limit(None, |t: &Theme| t.info)]
+    fn context_color_bands(#[case] pct: Option<u64>, #[case] expected: fn(&Theme) -> Color) {
+        let theme = Theme::default();
+        assert_eq!(context_color(&theme, pct), expected(&theme));
+    }
+
+    #[test]
+    fn rounded_percent_drives_context_color() {
+        let theme = Theme::default();
+        // 24.6% rounds half-up to 25% and must be yellow to match the shown number.
+        let s = session(
+            Some(usage(246_000, 1_000_000, 500_000, 1.0)),
+            SessionStatus::Idle,
+        );
+        let line = UsageLine::new(&s, &theme).line(50);
+        assert!(text(&line).contains("(25%)"));
+        assert_eq!(line.spans[1].style.fg, Some(theme.warning));
+    }
+
     #[test]
     fn high_usage_and_cost_are_danger_coloured() {
         let theme = Theme::default();
@@ -193,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn medium_usage_and_cost_are_warning_coloured() {
+    fn medium_usage_and_cost_use_caution_and_warning_colours() {
         let theme = Theme::default();
         let s = session(
             Some(usage(700_000, 1_000_000, 2_000_000, 6.0)),
@@ -201,7 +278,7 @@ mod tests {
         );
         let line = UsageLine::new(&s, &theme).line(36);
         assert!(text(&line).contains("700.0k/1M") && !text(&line).contains("70%"));
-        assert_eq!(line.spans[1].style.fg, Some(theme.warning));
+        assert_eq!(line.spans[1].style.fg, Some(theme.caution));
         assert_eq!(line.spans[5].style.fg, Some(theme.warning));
     }
 
@@ -218,14 +295,23 @@ mod tests {
     }
 
     #[test]
-    fn ultra_compact_fallback_fits_the_width() {
+    fn ultra_compact_fallback_fits_the_width_and_colours_context_and_cost_separately() {
         let theme = Theme::default();
+        // 10% context (green) with $25 cost (red).
         let s = session(
-            Some(usage(700_000, 1_000_000, 2_000_000, 6.0)),
+            Some(usage(100_000, 1_000_000, 2_000_000, 25.0)),
             SessionStatus::Idle,
         );
-        let out = text(&UsageLine::new(&s, &theme).line(20));
+        let line = UsageLine::new(&s, &theme).line(20);
+        let out = text(&line);
         assert!(!out.starts_with("C:"));
         assert!(display_width(&out) <= 20);
+        assert_eq!(line.spans[0].style.fg, Some(theme.success));
+        assert_eq!(line.spans.last().unwrap().style.fg, Some(theme.danger));
+
+        // Truncated ultra-compact keeps the context colour and fits within the narrower width.
+        let narrow = UsageLine::new(&s, &theme).line(14);
+        assert!(display_width(&text(&narrow)) <= 14);
+        assert_eq!(narrow.spans[0].style.fg, Some(theme.success));
     }
 }
