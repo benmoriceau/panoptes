@@ -426,6 +426,7 @@ fn snapshot(id: &str, title: &str, status: SessionStatus, updated_at_ms: u64) ->
         title: title.to_string(),
         status,
         status_detail: None,
+        waiting_kind: None,
         pending_question: None,
         cwd: None,
         pid: Some(std::process::id()),

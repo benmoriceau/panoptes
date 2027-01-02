@@ -151,6 +151,7 @@ impl PluginHandler for MyAgent {
             title: "Fix the login bug".into(),
             status: SessionStatus::Working,
             status_detail: None,
+            waiting_kind: None,
             pending_question: None,
             cwd: Some("/src/app".into()),
             pid: None,
@@ -202,8 +203,9 @@ All types are in [`src/lib.rs`][lib]. Field-by-field tables are in
 | Type | What it carries |
 |---|---|
 | `ProviderManifest` | `agent_id`, `display_name`, `protocol_version` and the `supports_*` flags |
-| `SessionSnapshot` | One session: `session_id`, `agent_id`, `title`, `status`, `status_detail`, `cwd`, `pid`, timestamps, `peer_name`, `usage`, free-form `metadata` |
+| `SessionSnapshot` | One session: `session_id`, `agent_id`, `title`, `status`, `status_detail`, `waiting_kind`, `cwd`, `pid`, timestamps, `peer_name`, `usage`, free-form `metadata` |
 | `SessionStatus` | `waiting for input`, `working`, `idle`, `close`, plus `unknown` for values from newer agents |
+| `WaitingKind` | What a session waits on: `command` for a `working` session; `approval` and `choice` (reserved) for one `waiting for input`; `unknown` for values from newer agents |
 | `SessionUsage` | Context tokens and limit, cumulative tokens (input, output, cache), `model`, estimated `cost_usd` |
 | `SessionEndpoint`, `SessionLink`, `LinkDirection` | Who talked to whom (`agent_id` + `session_id`), in which direction, how often, and when |
 | `SessionConversation`, `ConversationMessage`, `MessageRole` | A transcript as `user` / `assistant` / `tool` / `peer` / `system` messages |
@@ -292,7 +294,7 @@ impl AgentAdapter for ClaudeAdapter {
 | Method | Claude Code (`claude-code`) | Antigravity (`antigravity`) |
 |---|---|---|
 | **Where sessions come from** | `~/.claude/sessions/<pid>.json` (one file per running process) and `~/.claude/projects/<project>/<session>.jsonl` transcripts, read incrementally | `~/.gemini/{antigravity,antigravity-cli,antigravity-ide}/`: `conversation_summaries.db` (read-only, via `sqlite3` or `python3`), `annotations/*.pbtxt`, `presence/*.lock` locks checked with `lsof`/`ps`, `daemon/hub_*.json`, and `brain/<id>/…/transcript.jsonl` |
-| `poll_sessions`: **status** | From the pid file's `status`: `busy`/`working`/`running` → `working`; `shell` → `working` ("shell command"); `waiting`/`blocked`/`input_needed` → `waiting for input` (detail from `waitingFor`); unanswered `AskUserQuestion` → `waiting for input` ("question prompt") + `pending_question`; idle with a trailing plain-text question (`panoptes_dash_protocol::question::extract_pending_question`) → `waiting for input` + `pending_question`; otherwise `idle`; dead process → `close` ("process exited") | Last transcript step `WAITING`/`PENDING` → `waiting for input` ("confirm `<tool>`"), `ask_question` → `waiting for input` ("question prompt") + `pending_question`, `exit_plan_mode` → `waiting for input` ("plan approval"); a busy or cancelling run, or a `RUNNING`/`GENERATING` step → `working`; idle with a trailing plain-text question (`extract_pending_question`) → `waiting for input` + `pending_question`; otherwise `idle`; no held presence lock or live IDE hub → `close` |
+| `poll_sessions`: **status** | From the pid file's `status`: `busy`/`working`/`running` → `working`; `shell` → `working` ("shell command", `waiting_kind: command`), and so is a busy session whose unanswered tool calls are all `Bash` once the oldest has run for 10 s; `waiting`/`blocked`/`input_needed` → `waiting for input` (detail from `waitingFor`); unanswered `AskUserQuestion` → `waiting for input` ("question prompt") + `pending_question`; idle with a trailing plain-text question (`panoptes_dash_protocol::question::extract_pending_question`) → `waiting for input` + `pending_question`; otherwise `idle`; dead process → `close` ("process exited") | Last transcript step `WAITING`/`PENDING` → `waiting for input` ("confirm `<tool>`"), `ask_question` → `waiting for input` ("question prompt") + `pending_question`, `exit_plan_mode` → `waiting for input` ("plan approval"); a busy or cancelling run, or a `RUNNING`/`GENERATING` step → `working`, with `waiting_kind: command` ("shell command") while a background `run_command` task is all a busy run waits for, or once the unfinished tool calls are all `run_command` and the oldest has run for 10 s; idle with a trailing plain-text question (`extract_pending_question`) → `waiting for input` + `pending_question`; otherwise `idle`; no held presence lock or live IDE hub → `close` |
 | `poll_sessions`: **closed sessions** | Transcripts modified within `recent_hours` that no live process owns | Conversations with content, updated within `recent_hours`, not archived |
 | `poll_sessions`: **title** | Resolved via `panoptes_dash_protocol::title::resolve_session_title`: explicit user/`/rename` title, then AI title / summary / prompts (or first human prompt for `[Group Control Plane]` worker sessions), folder name, `"Untitled session"` | Resolved via `panoptes_dash_protocol::title::resolve_session_title`: annotation/summary-DB title, then prompts (or first human prompt for `[Group Control Plane]` worker sessions), folder name, `"Untitled session"` |
 | `poll_sessions`: **usage** | Per-turn `usage` (deduplicated by message id) fused with Claude Code's `cost-state` checkpoints. Context limit from the model catalog. `cost_usd` from list prices (`pricing.rs`) | Tokens and context window from the transcript. No cost estimate (`cost_usd: None`) |
