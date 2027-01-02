@@ -59,7 +59,7 @@ Note: `counts.waiting_on_command` counts the `working` sessions that wait for a 
 | `output_tokens` | `u64` | Cumulative output tokens (includes thinking tokens) |
 | `cache_read_tokens` | `u64` | Cumulative prompt-cache read tokens |
 | `cache_creation_tokens` | `u64` | Cumulative prompt-cache write tokens |
-| `cost_usd` | `f64?` | Estimated USD cost across session turns |
+| `cost_usd` | `f64?` | Estimated USD cost across session turns, at public API prices (not a subscription bill). Omitted when unknown: an Antigravity session has none if any step's model has no price |
 | `model` | `string?` | Primary/latest model ID |
 | `effort` | `string?` | Effort level reported for that model, in the provider's own words (omitted when unknown). Claude Code: from the latest reply in the transcript. Antigravity: the level ending the model name, which `model` keeps |
 
