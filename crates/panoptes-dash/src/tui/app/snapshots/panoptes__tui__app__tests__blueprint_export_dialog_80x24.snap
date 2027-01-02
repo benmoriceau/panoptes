@@ -17,7 +17,7 @@ expression: "crate::tui::test_support::render_screen(&mut app, 80, 24)"
 ┃Ctx:║Writes <name>.blueprint.json; existing files are not overwritten.   ║    ┃
 ┃/tmp║                                                                    ║    ┃
 ┃    ║                                                                    ║    ┃
-┗━━━━║[Enter] Export    [Esc] Back                                        ║━━━━┛
+┗━━━━║[Enter] Export    [Esc] Back                                        ║pro ┛
 ╭ Age╚════════════════════════════════════════════════════════════════════╝me] ╮
 │⠋ working                                                                     │
 │Snake game CLI tool                                                           │

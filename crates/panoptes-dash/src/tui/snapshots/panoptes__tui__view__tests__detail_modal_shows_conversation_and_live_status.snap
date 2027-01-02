@@ -17,7 +17,7 @@ expression: rendered
 ┃Ctx:║│ I built minesweeper.py and verified the tests.                                                            ║    │
 ┃/tmp║                                                                                                            ║    │
 ┃    ║◆ Agent Alpha is waiting for your input (permission prompt)                                                 ║    │
-┗━━━━║                                                                                                            ║────╯
+┗━━━━║                                                                                                            ║pro ╯
 ╭ Age║                                                                                                            ║────╮
 │● id║                                                                                                            ║    │
 │Audi║                                                                                                            ║    │
@@ -26,7 +26,7 @@ expression: rendered
 │Ctx:║                                                                                                            ║    │
 │/tmp║                                                                                                            ║    │
 │    ║                                                                                                            ║    │
-╰────║                                                                                                            ║────╯
+╰────║                                                                                                            ║pro ╯
 ╭ New║                                                                                                            ║
 │    ║                                                                                                            ║
 │    ║                                                                                                            ║

@@ -17,7 +17,7 @@ expression: "crate::tui::test_support::render_screen(&mut app, 80, 24)"
 ┃Ctx:║Saves the blueprint without starting any sessions.                  ║    ┃
 ┃/tmp║                                                                    ║    ┃
 ┃    ║                                                                    ║    ┃
-┗━━━━║[Enter] Import    [Tab] Field    [Esc] Back                         ║━━━━┛
+┗━━━━║[Enter] Import    [Tab] Field    [Esc] Back                         ║pro ┛
 ╭ Age╚════════════════════════════════════════════════════════════════════╝me] ╮
 │⠋ working                                                                     │
 │Snake game CLI tool                                                           │

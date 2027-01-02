@@ -49,7 +49,7 @@ Inspect the target coding agent's documentation, source code, or local runtime s
    - What title sources exist (explicit user rename, AI title, summary, first user message, working directory basename)?
    - Use `panoptes_dash_protocol::title::resolve_session_title` (or implement the same rules from `docs/PROTOCOL.md` §2.3.1) so slash commands are ignored and worker sessions started with `[Group Control Plane]` take their title from the first human prompt (the second prompt when launched without a task) rather than an auto-generated registration title.
 5. **Context window, token usage & cost** *(optional)*:
-   - Does the agent expose model ID, active context window tokens / ceiling, cumulative input/output/cache tokens, or USD cost?
+   - Does the agent expose model ID, reasoning effort level, active context window tokens / ceiling, cumulative input/output/cache tokens, or USD cost?
 6. **Cross-session peer communication** *(optional)*:
    - Can sessions message each other in a way that maps to `SessionLink` (`Bidirectional` / `SourceToTarget`) and `peer_name`?
 7. **Message delivery & session launching** *(optional)*:

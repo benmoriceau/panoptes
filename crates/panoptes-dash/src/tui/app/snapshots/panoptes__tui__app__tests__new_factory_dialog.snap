@@ -17,7 +17,7 @@ expression: "crate::tui::test_support::render_screen(&mut app, 80, 24)"
 ┃Ctx:║Factories in one folder change the same files.                      ║    ┃
 ┃/tmp║                                                                    ║    ┃
 ┃    ║                                                                    ║    ┃
-┗━━━━║[Enter] Start    [Tab] Field    [Esc] Back                          ║━━━━┛
+┗━━━━║[Enter] Start    [Tab] Field    [Esc] Back                          ║pro ┛
 ╭ Age╚════════════════════════════════════════════════════════════════════╝me] ╮
 │⠋ working                                                                     │
 │Snake game CLI tool                                                           │

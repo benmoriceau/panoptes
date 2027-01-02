@@ -174,6 +174,7 @@ impl PluginHandler for MockCustomAgent {
                     cache_creation_tokens: 90_000,
                     cost_usd: Some(1.68),
                     model: Some("demo-model-pro".to_string()),
+                    effort: None,
                 }),
                 ..snapshot(
                     SESSION_IDS[0],
@@ -201,6 +202,7 @@ impl PluginHandler for MockCustomAgent {
                     cache_creation_tokens: 50_000,
                     cost_usd: Some(0.61),
                     model: Some("demo-model-fast".to_string()),
+                    effort: None,
                 }),
                 ..snapshot(
                     SESSION_IDS[1],
@@ -223,6 +225,7 @@ impl PluginHandler for MockCustomAgent {
                     cache_creation_tokens: 20_000,
                     cost_usd: Some(0.39),
                     model: Some("demo-model-pro".to_string()),
+                    effort: None,
                 }),
                 ..snapshot(
                     SESSION_IDS[2],

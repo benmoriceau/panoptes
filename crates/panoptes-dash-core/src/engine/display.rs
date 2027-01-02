@@ -43,6 +43,10 @@ pub(super) fn clean_session(session: &mut SessionSnapshot) {
     }
     if let Some(usage) = &mut session.usage {
         clean_note(&mut usage.model);
+        usage.effort = usage
+            .effort
+            .as_deref()
+            .and_then(|level| validate_effort_level(level).ok());
     }
 }
 
@@ -498,6 +502,50 @@ mod tests {
         for id in ["polled", "pushed"] {
             let published = state.sessions.iter().find(|s| s.session_id == id).unwrap();
             assert_eq!(published.waiting_kind, expected, "session {id}");
+        }
+    }
+
+    #[rstest]
+    #[case::plain("high", Some("high"))]
+    #[case::trimmed("  xhigh ", Some("xhigh"))]
+    #[case::escape_code("\x1b[31mhigh\x1b[0m", None)]
+    #[case::flag("--yolo", None)]
+    #[case::spaces("very high", None)]
+    #[case::blank("   ", None)]
+    #[case::too_long("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", None)]
+    #[tokio::test]
+    async fn usage_effort_is_validated_and_hostile_values_are_dropped(
+        #[case] raw: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        use panoptes_dash_protocol::SessionUsage;
+
+        let make = |id: &str| {
+            let mut snap = session("ag", id).build();
+            snap.usage = Some(SessionUsage {
+                model: Some("demo-model".into()),
+                effort: Some(raw.into()),
+                ..SessionUsage::default()
+            });
+            snap
+        };
+        let adapter = Arc::new(FakeAdapter::new("ag").with_sessions(vec![make("polled")]));
+        let mut engine = engine_with(&adapter);
+        engine
+            .ingest_sender()
+            .try_send(PluginNotification::SessionUpsert {
+                session: make("pushed"),
+            })
+            .unwrap();
+        let state = engine.tick_once().await;
+
+        for id in ["polled", "pushed"] {
+            let published = state.sessions.iter().find(|s| s.session_id == id).unwrap();
+            assert_eq!(
+                published.usage.as_ref().and_then(|u| u.effort.as_deref()),
+                expected,
+                "session {id}"
+            );
         }
     }
 }

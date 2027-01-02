@@ -10,4 +10,4 @@ expression: buffer_text(&buf)
 │C:61.0k • T:1.09M • $0.75   │
 │/tmp/audit • pid:80001 • ju…│
 │                            │
-╰────────────────────────────╯
+╰──────────── demo-model-pro ╯

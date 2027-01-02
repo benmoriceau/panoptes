@@ -60,7 +60,7 @@ fn split_row<'a>(slug: &'a str, label: &'a str) -> Option<(&'a str, &'a str, &'a
 }
 
 /// Splits `gemini-4-neon-high` into the model and its level, if it ends in a known one.
-fn split_slug(slug: &str) -> Option<(&str, &str)> {
+pub(super) fn split_slug(slug: &str) -> Option<(&str, &str)> {
     slug.rsplit_once('-')
         .filter(|(base, level)| !base.is_empty() && rank(level).is_some())
 }
