@@ -8,7 +8,7 @@ expression: draw(&state)
  ║  Agent:  Agent Alpha                                                       ║
  ║                                                                            ║
  ║▶ Model:  (pick below or type custom model id)                              ║
- ║    (the agent's default)                                                   ║
+ ║    (choose a model)                                                        ║
  ║  ▸ big                                                                     ║
  ║    small                                                                   ║
  ║  Effort: default · [low] · high                                            ║

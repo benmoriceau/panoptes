@@ -90,6 +90,9 @@ pub enum FactoryError {
     /// A model name is malformed, or a unit has one without an agent of its own.
     #[error("Invalid model: {0}")]
     InvalidModel(String),
+    /// A unit being added or edited has no agent or no model.
+    #[error("A unit needs an agent and a model of its own")]
+    UnitWithoutModel,
     /// An effort level is malformed or has no model.
     #[error("Invalid effort: {0}")]
     InvalidEffort(String),
@@ -417,8 +420,18 @@ impl FactoryStore {
         Ok(Some(trimmed.to_string()))
     }
 
-    /// Validates and normalizes one [`UnitSpec`].
+    /// Validates and normalizes a unit being added or edited, which needs an agent and a model.
     pub fn validate_unit(unit: &UnitSpec) -> Result<UnitSpec, FactoryError> {
+        let unit = Self::clean_unit(unit)?;
+        if unit.agent_id.is_none() || unit.model.is_none() {
+            return Err(FactoryError::UnitWithoutModel);
+        }
+        Ok(unit)
+    }
+
+    /// Validates and normalizes a unit that may come from an earlier version, and so have no
+    /// agent or no model.
+    fn clean_unit(unit: &UnitSpec) -> Result<UnitSpec, FactoryError> {
         let title = TabGroupStore::sanitize_name(&unit.title);
         if title.is_empty() {
             return Err(FactoryError::EmptyUnitTitle);
@@ -533,7 +546,7 @@ impl FactoryStore {
         let mut units = Vec::with_capacity(blueprint.units.len());
         let mut seen_titles: HashSet<String> = HashSet::new();
         for raw_unit in &blueprint.units {
-            let unit = Self::validate_unit(raw_unit)?;
+            let unit = Self::clean_unit(raw_unit)?;
             let lower = unit.title.to_ascii_lowercase();
             if !seen_titles.insert(lower) {
                 let existing = units
@@ -766,12 +779,58 @@ mod tests {
             model: None,
             effort: Some(" ".into()),
         };
-        let clean = FactoryStore::validate_unit(&messy).unwrap();
+        let clean = FactoryStore::clean_unit(&messy).unwrap();
         assert_eq!(clean.title, "Backend API");
         assert_eq!(clean.role, "Owns\nendpoints");
         assert_eq!(clean.attached_documents, ["/a.md", "/b.md"]);
         assert!(clean.work_in_sub_unit);
         assert_eq!(clean.agent_id, None);
+    }
+
+    #[rstest]
+    #[case::neither(None, None)]
+    #[case::blank_agent(Some(" "), None)]
+    #[case::no_model(Some("alpha"), None)]
+    #[case::blank_model(Some("alpha"), Some(" "))]
+    fn a_new_unit_needs_an_agent_and_a_model_but_a_saved_one_is_kept(
+        #[case] agent: Option<&str>,
+        #[case] model: Option<&str>,
+    ) {
+        let incomplete = UnitSpec {
+            agent_id: agent.map(str::to_string),
+            model: model.map(str::to_string),
+            ..unit("API", "role")
+        };
+        assert_eq!(
+            FactoryStore::validate_unit(&incomplete),
+            Err(FactoryError::UnitWithoutModel)
+        );
+
+        let (_dir, path, mut store) = persisted();
+        let bp = FactoryBlueprint {
+            units: vec![incomplete.clone()],
+            ..FactoryBlueprint::new("Acme", None)
+        };
+        store.save_blueprint(&bp, None).unwrap();
+        store.create_factory(&bp, "Acme", None, 0);
+        assert_eq!(
+            store.add_factory_unit("Acme", &incomplete),
+            Err(FactoryError::UnitWithoutModel)
+        );
+        store.save().unwrap();
+        let (loaded, _) = FactoryStore::load_from_path(path);
+        let kept = [
+            &loaded.blueprint("Acme").unwrap().units,
+            &loaded.instance("Acme").unwrap().units,
+        ];
+        for units in kept {
+            assert_eq!(units.len(), 1);
+            assert_eq!(
+                units[0].agent_id.as_deref(),
+                agent.filter(|id| !id.trim().is_empty())
+            );
+            assert_eq!(units[0].model, None);
+        }
     }
 
     #[test]

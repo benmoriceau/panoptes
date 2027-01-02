@@ -145,6 +145,8 @@ mod tests {
             title: title.into(),
             role: "r".into(),
             attached_documents: vec!["/old.md".into()],
+            agent_id: Some("a".into()),
+            model: Some("m".into()),
             ..UnitSpec::default()
         }
     }

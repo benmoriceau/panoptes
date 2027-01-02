@@ -84,6 +84,17 @@ impl UnitSpec {
         })
     }
 
+    /// What the unit runs on, or that its agent or model is still to be chosen.
+    pub fn runs_on_label(&self, providers: &[ProviderManifest]) -> String {
+        match self.own_choice() {
+            None => "(choose an agent and a model)".to_string(),
+            Some(choice) if choice.model.model.is_none() => {
+                format!("{} · (no model)", agent_name(&choice.agent_id, providers))
+            }
+            Some(choice) => choice.label(providers),
+        }
+    }
+
     /// Validates the unit's model and effort, which need an agent of its own.
     pub fn checked_model(&self) -> Result<ModelChoice, FactoryError> {
         let choice = checked_model(self.model.as_deref(), self.effort.as_deref())?;
@@ -282,6 +293,19 @@ mod tests {
     ) {
         let choice = blueprint().choice_for(&unit(agent, model, effort));
         assert_eq!(choice.label(&[]), expected);
+    }
+
+    #[rstest]
+    #[case::no_agent(None, None, None, "(choose an agent and a model)")]
+    #[case::no_model(Some("alpha"), None, None, "alpha · (no model)")]
+    #[case::complete(Some("alpha"), Some("big"), Some("low"), "alpha · big · low")]
+    fn a_units_label_says_what_is_missing(
+        #[case] agent: Option<&str>,
+        #[case] model: Option<&str>,
+        #[case] effort: Option<&str>,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(unit(agent, model, effort).runs_on_label(&[]), expected);
     }
 
     #[test]

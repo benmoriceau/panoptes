@@ -279,12 +279,7 @@ impl FactoryModal<'_> {
         (title.to_string(), lines)
     }
 
-    fn render_unit(
-        &self,
-        bp: &BlueprintEditorState,
-        unit: &UnitEditorState,
-        width: usize,
-    ) -> (String, Vec<Line<'static>>) {
+    fn render_unit(&self, unit: &UnitEditorState, width: usize) -> (String, Vec<Line<'static>>) {
         let t = self.theme;
         let title = if unit.editing_index.is_some() {
             " ❖ Edit Factory Unit "
@@ -313,10 +308,7 @@ impl FactoryModal<'_> {
             self.runs_on_line(
                 unit.focus == UnitField::RunsOn,
                 "Runs on:   ",
-                &unit.choice().map_or_else(
-                    || format!("({}: {})", bp.owner(), bp.choice().label(self.providers)),
-                    |choice| choice.label(self.providers),
-                ),
+                &unit.to_unit().runs_on_label(self.providers),
                 width,
             ),
             Line::from(""),
@@ -377,8 +369,8 @@ impl FactoryModal<'_> {
             ),
         ]));
 
-        let agent_id = unit.agent_id.as_ref().unwrap_or(&bp.agent_id);
         if !unit.work_in_sub_unit
+            && let Some(agent_id) = &unit.agent_id
             && let Some(note) = subagent_note(agent_id, self.providers)
         {
             lines.extend(self.warning_lines(&[note], width));
@@ -529,9 +521,7 @@ impl Widget for FactoryModal<'_> {
                 self.render_list(*selected_idx, width, height)
             }
             FactoryModalView::BlueprintEditor(bp) => self.render_blueprint(bp, width, height),
-            FactoryModalView::UnitEditor { blueprint, unit } => {
-                self.render_unit(blueprint, unit, width)
-            }
+            FactoryModalView::UnitEditor { unit, .. } => self.render_unit(unit, width),
             FactoryModalView::ModelPicker(_) | FactoryModalView::NewFactory(_) => return,
         };
         Popup::new(title, t.bold(t.accent_soft), t.fg(t.accent_soft)).render(popup, buf);
@@ -643,7 +633,7 @@ mod tests {
         let editor = BlueprintEditorState::from_blueprint(&bp);
         let unit = FactoryModalView::UnitEditor {
             blueprint: Box::new(editor.clone()),
-            unit: Box::new(UnitEditorState::from_unit(0, &bp.units[0])),
+            unit: Box::new(UnitEditorState::from_unit(1, &bp.units[1])),
         };
         [FactoryModalView::BlueprintEditor(Box::new(editor)), unit].map(|view| {
             let modal = FactoryModal {

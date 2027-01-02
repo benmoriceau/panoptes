@@ -26,12 +26,8 @@ impl App {
         let FactoryModalView::ModelPicker(picker) = &modal.view else {
             return Vec::new();
         };
-        picker
-            .agent_id()
-            .map(|agent_id| Effect::LoadModels {
-                agent_id: agent_id.to_string(),
-            })
-            .into_iter()
-            .collect()
+        vec![Effect::LoadModels {
+            agent_id: picker.agent_id().to_string(),
+        }]
     }
 }
