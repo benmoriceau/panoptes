@@ -45,7 +45,7 @@ Note: `counts.waiting_on_command` counts the `working` sessions that wait for a 
 | `updated_at_ms` | `u64` | Epoch milliseconds of last activity |
 | `peer_name` | `string?` | Short peer handle (e.g. `"worker-b0"`), at most 128 characters |
 | `group_id` | `string?` | Communication cluster ID if linked to peer sessions: `"cluster:<agent_id>/<session_id>"` of the cluster's smallest member (stable while membership is unchanged) |
-| `usage` | `SessionUsage?` | Context size, cumulative tokens, cost, and model |
+| `usage` | `SessionUsage?` | Context size, cumulative tokens, cost, model, and effort |
 | `metadata` | `object` | Provider-specific metadata (`kind`, `entrypoint`, `surface`, `version`, `git_branch`, `project_id`, `agent_name`, `parent_session_id`, `subagent_count`, `subagent_cost_usd`) |
 
 ## `SessionUsage`
@@ -61,6 +61,7 @@ Note: `counts.waiting_on_command` counts the `working` sessions that wait for a 
 | `cache_creation_tokens` | `u64` | Cumulative prompt-cache write tokens |
 | `cost_usd` | `f64?` | Estimated USD cost across session turns |
 | `model` | `string?` | Primary/latest model ID |
+| `effort` | `string?` | Effort level reported for that model, in the provider's own words (omitted when unknown). Claude Code: from the latest reply in the transcript. Antigravity: the level ending the model name, which `model` keeps |
 
 ## `SessionLink` & `SessionGroup`
 

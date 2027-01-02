@@ -95,7 +95,7 @@ Normalized snapshot of a single coding-agent session. Only `session_id`, `agent_
 | `updated_at_ms` | `u64` | Required | Last activity timestamp (Unix epoch milliseconds). On `agent.session_upsert`, `0` is stamped with the engine's current time. |
 | `peer_name` | `string?` | Optional (`null`, omitted) | Handle other sessions use to address this session in peer messages. |
 | `group_id` | `string?` | Optional (`null`, omitted) | Communication cluster ID assigned by the dashboard engine (`"cluster:<agent_id>/<session_id>"`). Overwritten on publish. |
-| `usage` | `SessionUsage?` | Optional (`null`, omitted) | Context size, cumulative token usage, model, and estimated USD cost. |
+| `usage` | `SessionUsage?` | Optional (`null`, omitted) | Context size, cumulative token usage, model, effort level, and estimated USD cost. |
 | `metadata` | `map<string, any>` | Optional (`{}`, omitted when empty) | Free-form provider-specific fields (e.g. `kind`, `entrypoint`, `version`, `git_branch`). |
 
 #### 2.3.1 Session Title Resolution
@@ -132,6 +132,9 @@ Coding agents sometimes ask the user a question in plain text at the end of a tu
 | `cache_creation_tokens` | `u64` | Optional (`0`) | Cumulative prompt-cache write tokens. |
 | `cost_usd` | `f64?` | Optional (`null`, omitted) | Estimated session spend in US dollars. |
 | `model` | `string?` | Optional (`null`, omitted) | Model identifier used for the session. |
+| `effort` | `string?` | Optional (`null`, omitted) | Reasoning effort level reported for that model, in the provider's own words (e.g. `"high"`). The dashboard keeps it only if, once trimmed, it is 1 to 32 ASCII letters, digits, `.`, `_` or `-`, not starting with `-`; otherwise it is dropped and the rest of the usage is kept. |
+
+`effort` was added without a protocol version change: a plugin that does not report it still parses.
 
 ### 2.5 `SessionEndpoint`, `SessionLink`, and `SessionGroup`
 
