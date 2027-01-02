@@ -32,6 +32,7 @@ fn accepts_push(key: &SessionEndpoint) -> bool {
 fn mark_closed(session: &mut SessionSnapshot, now: u64, detail: Option<&str>) {
     session.status = SessionStatus::Close;
     session.pid = None;
+    session.waiting_kind = None;
     session.pending_question = None;
     session.updated_at_ms = now;
     if let Some(detail) = detail {

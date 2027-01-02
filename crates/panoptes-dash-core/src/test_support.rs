@@ -11,6 +11,7 @@ use panoptes_dash_protocol::{
     ConversationMessage, LinkDirection, MessageRole, PROTOCOL_VERSION, ProviderManifest,
     ProviderQuota, ResumeSessionResult, SendMessageResult, SessionConversation, SessionEndpoint,
     SessionLink, SessionSnapshot, SessionStatus, StartSessionParams, StartSessionResult,
+    WaitingKind,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -43,6 +44,7 @@ pub(crate) fn session(agent_id: &str, session_id: &str) -> SessionBuilder {
         title: format!("Task {session_id}"),
         status: SessionStatus::Idle,
         status_detail: None,
+        waiting_kind: None,
         pending_question: None,
         cwd: None,
         pid: Some(123),
@@ -67,6 +69,11 @@ impl SessionBuilder {
 
     pub(crate) fn detail(mut self, detail: &str) -> Self {
         self.0.status_detail = Some(detail.into());
+        self
+    }
+
+    pub(crate) fn waiting_kind(mut self, kind: WaitingKind) -> Self {
+        self.0.waiting_kind = Some(kind);
         self
     }
 

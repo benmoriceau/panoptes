@@ -12,6 +12,7 @@ use panoptes_dash_protocol::question::normalize_snapshot_question;
 use panoptes_dash_protocol::title::normalize_snapshot_title;
 use panoptes_dash_protocol::{
     ModelOption, ProviderQuota, SessionConversation, SessionEndpoint, SessionLink, SessionSnapshot,
+    SessionStatus, WaitingKind,
 };
 
 /// Whether `endpoint` can be shown as it is, which every published session's must be.
@@ -32,6 +33,7 @@ pub(super) fn clean_session(session: &mut SessionSnapshot) {
         clean_text_in_place(question);
     }
     normalize_snapshot_question(session);
+    normalize_waiting_kind(session);
     clean_line_in_place(&mut session.agent_display_name);
     truncate_in_place(&mut session.agent_display_name, MAX_TITLE_CHARS);
     clean_note(&mut session.status_detail);
@@ -41,6 +43,21 @@ pub(super) fn clean_session(session: &mut SessionSnapshot) {
     }
     if let Some(usage) = &mut session.usage {
         clean_note(&mut usage.model);
+    }
+}
+
+/// Clears `waiting_kind` unless it matches `status`: `Approval` and `Choice` require
+/// `WaitingForInput`, and `Command` requires `Working`.
+fn normalize_waiting_kind(session: &mut SessionSnapshot) {
+    let valid = matches!(
+        (session.status, session.waiting_kind),
+        (
+            SessionStatus::WaitingForInput,
+            Some(WaitingKind::Approval | WaitingKind::Choice)
+        ) | (SessionStatus::Working, Some(WaitingKind::Command))
+    );
+    if !valid {
+        session.waiting_kind = None;
     }
 }
 
@@ -117,8 +134,10 @@ mod tests {
         FakeAdapter, ResumeFailure, SendFailure, StartFailure, endpoint, lock, session,
     };
     use panoptes_dash_protocol::{
-        ModelOption, ProviderQuota, SessionSnapshot, SessionStatus, StartSessionParams,
+        ModelOption, PluginNotification, ProviderQuota, SessionSnapshot, SessionStatus,
+        StartSessionParams, WaitingKind,
     };
+    use rstest::rstest;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -422,5 +441,63 @@ mod tests {
             loaded.messages[1].label.as_deref(),
             Some(exact_utf8_label.as_str())
         );
+    }
+
+    #[rstest]
+    #[case::waiting_approval(
+        SessionStatus::WaitingForInput,
+        WaitingKind::Approval,
+        Some(WaitingKind::Approval)
+    )]
+    #[case::waiting_choice(
+        SessionStatus::WaitingForInput,
+        WaitingKind::Choice,
+        Some(WaitingKind::Choice)
+    )]
+    #[case::working_command(
+        SessionStatus::Working,
+        WaitingKind::Command,
+        Some(WaitingKind::Command)
+    )]
+    #[case::waiting_command_invalid(SessionStatus::WaitingForInput, WaitingKind::Command, None)]
+    #[case::waiting_unknown_invalid(SessionStatus::WaitingForInput, WaitingKind::Unknown, None)]
+    #[case::working_approval_invalid(SessionStatus::Working, WaitingKind::Approval, None)]
+    #[case::working_choice_invalid(SessionStatus::Working, WaitingKind::Choice, None)]
+    #[case::working_unknown_invalid(SessionStatus::Working, WaitingKind::Unknown, None)]
+    #[case::idle_approval_invalid(SessionStatus::Idle, WaitingKind::Approval, None)]
+    #[case::idle_choice_invalid(SessionStatus::Idle, WaitingKind::Choice, None)]
+    #[case::idle_command_invalid(SessionStatus::Idle, WaitingKind::Command, None)]
+    #[case::idle_unknown_invalid(SessionStatus::Idle, WaitingKind::Unknown, None)]
+    #[case::close_approval_invalid(SessionStatus::Close, WaitingKind::Approval, None)]
+    #[case::close_choice_invalid(SessionStatus::Close, WaitingKind::Choice, None)]
+    #[case::close_command_invalid(SessionStatus::Close, WaitingKind::Command, None)]
+    #[case::close_unknown_invalid(SessionStatus::Close, WaitingKind::Unknown, None)]
+    #[case::unknown_command_invalid(SessionStatus::Unknown, WaitingKind::Command, None)]
+    #[tokio::test]
+    async fn waiting_kind_combinations_are_validated_for_polled_and_pushed_sessions(
+        #[case] status: SessionStatus,
+        #[case] kind: WaitingKind,
+        #[case] expected: Option<WaitingKind>,
+    ) {
+        let polled = session("ag", "polled")
+            .status(status)
+            .waiting_kind(kind)
+            .build();
+        let pushed = session("ag", "pushed")
+            .status(status)
+            .waiting_kind(kind)
+            .build();
+        let adapter = Arc::new(FakeAdapter::new("ag").with_sessions(vec![polled]));
+        let mut engine = engine_with(&adapter);
+        engine
+            .ingest_sender()
+            .try_send(PluginNotification::SessionUpsert { session: pushed })
+            .unwrap();
+        let state = engine.tick_once().await;
+
+        for id in ["polled", "pushed"] {
+            let published = state.sessions.iter().find(|s| s.session_id == id).unwrap();
+            assert_eq!(published.waiting_kind, expected, "session {id}");
+        }
     }
 }

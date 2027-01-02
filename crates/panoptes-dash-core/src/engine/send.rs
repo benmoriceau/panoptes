@@ -87,7 +87,7 @@ mod tests {
     use crate::error::SendError;
     use crate::terminal;
     use crate::test_support::{FakeAdapter, SendFailure, endpoint, lock, session};
-    use panoptes_dash_protocol::{PluginNotification, SessionSnapshot, SessionStatus};
+    use panoptes_dash_protocol::{PluginNotification, SessionSnapshot, SessionStatus, WaitingKind};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -181,6 +181,40 @@ mod tests {
                 .build(),
         ]);
         let engine = polled_engine(&adapter).await;
+        assert!(matches!(
+            send_err(&engine, "ag", "s1").await,
+            SendError::WaitingForInput { .. }
+        ));
+        assert!(adapter.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pushed_command_waiting_kind_cannot_unblock_a_prompt_session() {
+        let blocked = session("ag", "s1")
+            .status(SessionStatus::WaitingForInput)
+            .detail("permission prompt")
+            .build();
+        let adapter = sender(vec![blocked]);
+        let mut engine = polled_engine(&adapter).await;
+
+        // A plugin pushing `waiting_kind: command` on the blocked session must neither
+        // preserve that kind nor unblock message delivery.
+        push(
+            &mut engine,
+            session("ag", "s1")
+                .status(SessionStatus::WaitingForInput)
+                .detail("permission prompt")
+                .waiting_kind(WaitingKind::Command)
+                .build(),
+        )
+        .await;
+        let state = engine.tick_once().await;
+        let published = state
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "s1")
+            .unwrap();
+        assert_eq!(published.waiting_kind, None);
         assert!(matches!(
             send_err(&engine, "ag", "s1").await,
             SendError::WaitingForInput { .. }
