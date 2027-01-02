@@ -352,6 +352,9 @@ pub struct SessionUsage {
     /// Model identifier the usage was measured for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Reasoning effort level reported for the session's model, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// What kind of wait a session is in, refining [`SessionSnapshot::status`].
@@ -1212,6 +1215,7 @@ pub(crate) mod test_support {
                 cache_creation_tokens: 25_000,
                 cost_usd: Some(0.42),
                 model: Some("demo-model-fast".into()),
+                effort: Some("high".into()),
             }),
             metadata: BTreeMap::from([("branch".into(), serde_json::json!("main"))]),
             ..session("s-full", SessionStatus::Working)
@@ -1543,6 +1547,31 @@ mod tests {
         let mut s = session("s", status);
         s.waiting_kind = kind;
         assert_eq!(s.status_label(), expected);
+    }
+
+    #[test]
+    fn old_session_usage_json_without_effort_decodes_none_and_omits_it() {
+        let old = json!({
+            "total_tokens": 1_000,
+            "model": "demo-model"
+        });
+        let usage: SessionUsage = serde_json::from_value(old).unwrap();
+        assert_eq!(usage.effort, None);
+        let serialized = serde_json::to_value(&usage).unwrap();
+        assert!(serialized.get("effort").is_none());
+    }
+
+    #[test]
+    fn session_usage_with_effort_round_trips() {
+        let usage = SessionUsage {
+            total_tokens: 2_500,
+            model: Some("claude-opus-5-6".into()),
+            effort: Some("xhigh".into()),
+            ..SessionUsage::default()
+        };
+        let serialized = serde_json::to_value(&usage).unwrap();
+        assert_eq!(serialized["effort"], json!("xhigh"));
+        assert_eq!(round_trip(&usage), usage);
     }
 
     #[test]
