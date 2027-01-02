@@ -48,6 +48,7 @@ pub fn session(id: &str) -> SessionBuilder {
         title: format!("Task {id}"),
         status: SessionStatus::Idle,
         status_detail: None,
+        waiting_kind: None,
         pending_question: None,
         cwd: Some("/tmp/proj".into()),
         pid: None,
@@ -77,6 +78,11 @@ impl SessionBuilder {
 
     pub fn detail(mut self, detail: &str) -> Self {
         self.0.status_detail = Some(detail.into());
+        self
+    }
+
+    pub fn waiting_kind(mut self, kind: panoptes_dash_protocol::WaitingKind) -> Self {
+        self.0.waiting_kind = Some(kind);
         self
     }
 

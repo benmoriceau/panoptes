@@ -4,6 +4,7 @@ use crate::bootstrap::Runtime;
 use crate::cli::ListArgs;
 use crate::commands::{print_warnings, write_json, write_stdout};
 use crate::factories::FactoryStore;
+use crate::format::StatusKind;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
 use crate::tui;
@@ -11,7 +12,7 @@ use anyhow::Result;
 use panoptes_dash_protocol::question::QUESTION_DETAIL_LABEL;
 use panoptes_dash_protocol::{
     DashboardState, LinkDirection, SessionEndpoint, SessionGroup, SessionLink, SessionSnapshot,
-    SessionStatus, StatusCounts,
+    StatusCounts,
 };
 use std::io::{self, Write};
 
@@ -63,20 +64,6 @@ pub async fn run(mut runtime: Runtime, args: &ListArgs) -> Result<()> {
 pub fn retain_open_sessions(state: &mut DashboardState) {
     state.sessions.retain(|s| s.status.is_open());
     state.counts = StatusCounts::from_sessions(&state.sessions);
-}
-
-/// Icon shown before each session in plain-text output.
-///
-/// The single place this mapping lives for the CLI, so it can later be pointed at the
-/// TUI theme.
-pub fn status_icon(status: SessionStatus) -> &'static str {
-    match status {
-        SessionStatus::WaitingForInput => "◆",
-        SessionStatus::Working => "⚙",
-        SessionStatus::Idle => "●",
-        SessionStatus::Close => "○",
-        _ => "?",
-    }
 }
 
 /// Renders the plain-text session table. `unanswered` names the providers whose sessions are
@@ -212,8 +199,8 @@ fn write_session<W: Write>(
     writeln!(
         w,
         "{icon} [{status}{detail}]  {agent}{peer_tag}  |  {title}",
-        icon = status_icon(session.status),
-        status = session.status.as_str(),
+        icon = StatusKind::of_session(session).icon(),
+        status = session.status_label(),
         agent = session.agent_display_name,
         title = session.title,
     )?;
@@ -297,7 +284,7 @@ mod tests {
     use super::*;
     use crate::commands::write_clean;
     use crate::test_support::{endpoint, link, session};
-    use panoptes_dash_protocol::SessionUsage;
+    use panoptes_dash_protocol::{SessionStatus, SessionUsage, WaitingKind};
     use rstest::rstest;
 
     fn usage(cost_usd: Option<f64>) -> SessionUsage {
@@ -403,13 +390,26 @@ mod tests {
     #[case::idle(SessionStatus::Idle, "●")]
     #[case::close(SessionStatus::Close, "○")]
     fn status_icons(#[case] status: SessionStatus, #[case] icon: &str) {
-        assert_eq!(status_icon(status), icon);
         let out = render(&state_with(
             vec![session("s").status(status).build()],
             vec![],
         ));
         assert!(
             out.contains(&format!("{icon} [{}]", status.as_str())),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn waiting_on_command_renders_icon_and_label_with_detail() {
+        let s = session("s")
+            .status(SessionStatus::Working)
+            .waiting_kind(WaitingKind::Command)
+            .detail("shell command")
+            .build();
+        let out = render(&state_with(vec![s], vec![]));
+        assert!(
+            out.contains("◷ [waiting on command (shell command)]"),
             "{out}"
         );
     }
