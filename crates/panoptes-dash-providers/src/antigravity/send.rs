@@ -88,6 +88,7 @@ pub(super) fn verify_send_target(
     app_dirs: &[AppDir],
     runner: &dyn CommandRunner,
     session: &SessionSnapshot,
+    now_ms: u64,
 ) -> Result<SessionSnapshot, SendError> {
     let (pid, app_dir) = verify_owner(app_dirs, runner, session)?;
 
@@ -111,7 +112,7 @@ pub(super) fn verify_send_target(
         .then(|| tr_file.refresh(&tr_path).ok())
         .flatten();
 
-    let live = resolve_live_status(db_row, transcript);
+    let live = resolve_live_status(db_row, transcript, now_ms);
     if live.status == SessionStatus::WaitingForInput
         && let Some(detail) = live.detail
     {

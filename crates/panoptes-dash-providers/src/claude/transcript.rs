@@ -9,6 +9,14 @@ use panoptes_dash_core::provider_support::jsonl::LineSink;
 use panoptes_dash_core::provider_support::text::clean_non_empty;
 use panoptes_dash_protocol::question::{extract_pending_question, normalize_question_text};
 use panoptes_dash_protocol::title::{clean_prompt_title, contains_worker_registration};
+use std::collections::HashMap;
+
+/// An unanswered main-chain tool call recorded in a transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingToolCall {
+    pub name: String,
+    pub started_at_ms: Option<u64>,
+}
 
 /// Everything the session list needs from one transcript.
 #[derive(Debug, Default)]
@@ -33,6 +41,8 @@ pub(super) struct TranscriptMetadata {
     pub pending_question_tool_id: Option<String>,
     /// Pending question extracted from `AskUserQuestion` or a plain-text assistant reply.
     pub pending_question: Option<String>,
+    /// Unanswered main-chain tool calls keyed by `tool_use.id`.
+    pub pending_tool_calls: HashMap<String, PendingToolCall>,
 }
 
 /// Title candidates found in a transcript (see `snapshot::resolve_title` for precedence).
@@ -117,6 +127,23 @@ impl LineSink for TranscriptMetadata {
 }
 
 impl TranscriptMetadata {
+    /// If every unanswered tool call is `Bash`, returns the earliest start timestamp among
+    /// them (when all have timestamps). Returns `None` otherwise.
+    pub fn oldest_pending_bash_ms(&self) -> Option<u64> {
+        if self.pending_tool_calls.is_empty() {
+            return None;
+        }
+        let mut oldest: Option<u64> = None;
+        for call in self.pending_tool_calls.values() {
+            if call.name != "Bash" {
+                return None;
+            }
+            let ts = call.started_at_ms?;
+            oldest = Some(oldest.map_or(ts, |prev| prev.min(ts)));
+        }
+        oldest
+    }
+
     /// Session id is sticky (first wins); cwd, version and branch track the latest line.
     fn record_identity(&mut self, line: &mut TranscriptLine) {
         if self.session_id.is_none() {
@@ -144,20 +171,32 @@ impl TranscriptMetadata {
         };
         self.record_turn_usage(line, message);
         let content = message.content.as_ref().map(Content::of);
+        let is_main_chain = !line.is_sidechain() && message.model.as_deref() != Some("<synthetic>");
+        let call_ts_ms = line.timestamp_ms().or(self.updated_at_ms);
         let mut saw_tool_use = false;
         let mut ask_question_call: Option<(String, Option<String>)> = None;
         for block in content.into_iter().flat_map(Content::blocks) {
             if let Block::ToolUse(tool_use) = block {
                 saw_tool_use = true;
                 self.peers.record_tool_use(&tool_use, ts_ms);
-                if !line.is_sidechain() && tool_use.name == Some("AskUserQuestion") {
-                    let id = tool_use.id.unwrap_or_default().to_string();
-                    let question = extract_claude_ask_question(tool_use.input);
-                    ask_question_call = Some((id, question));
+                if is_main_chain {
+                    if let Some(id) = tool_use.id.filter(|s| !s.is_empty()) {
+                        self.pending_tool_calls
+                            .entry(id.to_string())
+                            .or_insert_with(|| PendingToolCall {
+                                name: tool_use.name.unwrap_or("").to_string(),
+                                started_at_ms: call_ts_ms,
+                            });
+                    }
+                    if tool_use.name == Some("AskUserQuestion") {
+                        let id = tool_use.id.unwrap_or_default().to_string();
+                        let question = extract_claude_ask_question(tool_use.input);
+                        ask_question_call = Some((id, question));
+                    }
                 }
             }
         }
-        if line.is_sidechain() || message.model.as_deref() == Some("<synthetic>") {
+        if !is_main_chain {
             return;
         }
         if let Some((id, question)) = ask_question_call {
@@ -236,13 +275,16 @@ impl TranscriptMetadata {
                             }
                         }
                         Block::ToolResult(result) => {
-                            if !line.is_sidechain()
-                                && self.pending_question_tool_id.as_deref().is_some_and(|id| {
+                            if !line.is_sidechain() {
+                                if let Some(id) = result.tool_use_id {
+                                    self.pending_tool_calls.remove(id);
+                                }
+                                if self.pending_question_tool_id.as_deref().is_some_and(|id| {
                                     id.is_empty() || Some(id) == result.tool_use_id
-                                })
-                            {
-                                self.pending_question_tool_id = None;
-                                self.pending_question = None;
+                                }) {
+                                    self.pending_question_tool_id = None;
+                                    self.pending_question = None;
+                                }
                             }
                             self.peers.record_tool_result(&result, ts_ms);
                         }
@@ -255,6 +297,7 @@ impl TranscriptMetadata {
         if !line.is_sidechain() && saw_human_text {
             self.pending_question_tool_id = None;
             self.pending_question = None;
+            self.pending_tool_calls.clear();
         }
     }
 }
@@ -566,6 +609,56 @@ mod tests {
             }
         })]);
         assert_eq!(meta.pending_question, None);
+    }
+
+    #[test]
+    fn tracks_unanswered_bash_calls_and_clears_on_result_or_mixed_tools() {
+        let bash1 = json!({
+            "type": "tool_use", "id": "b1", "name": "Bash",
+            "input": {"command": "cargo test"}
+        });
+        let bash2 = json!({
+            "type": "tool_use", "id": "b2", "name": "Bash",
+            "input": {"command": "cargo clippy"}
+        });
+        let read = json!({
+            "type": "tool_use", "id": "r1", "name": "Read",
+            "input": {"file_path": "/tmp/a.rs"}
+        });
+        // Two unanswered Bash calls -> returns oldest timestamp.
+        let meta = metadata(&[
+            json!({"type": "assistant", "timestamp": "2026-12-02T12:00:00Z",
+                "message": {"content": [bash1.clone()]}}),
+            json!({"type": "assistant", "timestamp": "2026-12-02T12:00:05Z",
+                "message": {"content": [bash2.clone()]}}),
+        ]);
+        assert_eq!(meta.oldest_pending_bash_ms(), Some(1_796_212_800_000));
+
+        // Mixed Bash + Read -> None while Read is unanswered, then Bash timestamp once Read finishes.
+        let mixed = metadata(&[
+            json!({"type": "assistant", "timestamp": "2026-12-02T12:00:00Z",
+                "message": {"content": [bash1.clone(), read.clone()]}}),
+        ]);
+        assert_eq!(mixed.oldest_pending_bash_ms(), None);
+
+        let after_read = metadata(&[
+            json!({"type": "assistant", "timestamp": "2026-12-02T12:00:00Z",
+                "message": {"content": [bash1.clone(), read]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "r1", "content": "ok"}
+            ]}}),
+        ]);
+        assert_eq!(after_read.oldest_pending_bash_ms(), Some(1_796_212_800_000));
+
+        // Completing the Bash call clears it.
+        let done = metadata(&[
+            json!({"type": "assistant", "timestamp": "2026-12-02T12:00:00Z",
+                "message": {"content": [bash1]}}),
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "b1", "content": "ok"}
+            ]}}),
+        ]);
+        assert_eq!(done.oldest_pending_bash_ms(), None);
     }
 
     proptest! {

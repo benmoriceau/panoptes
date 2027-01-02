@@ -3,7 +3,7 @@
 //! (`~/.claude/projects/<project>/<session>.jsonl`).
 
 use panoptes_dash_core::provider_support::process::is_process_alive;
-use panoptes_dash_protocol::SessionStatus;
+use panoptes_dash_protocol::{SessionStatus, WaitingKind};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -50,6 +50,7 @@ pub(super) struct PidSessionRecord {
 pub(super) struct LiveStatus {
     pub status: SessionStatus,
     pub detail: Option<String>,
+    pub waiting_kind: Option<WaitingKind>,
 }
 
 impl PidSessionRecord {
@@ -60,20 +61,25 @@ impl PidSessionRecord {
 
     /// Maps the record's `status` to a dashboard status, given whether its process is alive.
     pub fn live_status(&self, alive: bool) -> LiveStatus {
-        let status = |status, detail: Option<&str>| LiveStatus {
+        let status = |status, detail: Option<&str>, waiting_kind| LiveStatus {
             status,
             detail: detail.map(str::to_string),
+            waiting_kind,
         };
         if !alive {
-            return status(SessionStatus::Close, Some("process exited"));
+            return status(SessionStatus::Close, Some("process exited"), None);
         }
         let raw = self
             .status
             .as_deref()
             .map(|s| s.trim().to_ascii_lowercase());
         match raw.as_deref() {
-            Some("busy" | "working" | "running") => status(SessionStatus::Working, None),
-            Some("shell") => status(SessionStatus::Working, Some("shell command")),
+            Some("busy" | "working" | "running") => status(SessionStatus::Working, None, None),
+            Some("shell") => status(
+                SessionStatus::Working,
+                Some("shell command"),
+                Some(WaitingKind::Command),
+            ),
             Some("waiting" | "blocked" | "input_needed" | "waiting for input") => {
                 let waiting_for = self
                     .waiting_for
@@ -81,9 +87,9 @@ impl PidSessionRecord {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .or(Some("interactive confirmation"));
-                status(SessionStatus::WaitingForInput, waiting_for)
+                status(SessionStatus::WaitingForInput, waiting_for, None)
             }
-            _ => status(SessionStatus::Idle, None),
+            _ => status(SessionStatus::Idle, None, None),
         }
     }
 }
@@ -401,6 +407,7 @@ mod tests {
         LiveStatus {
             status,
             detail: detail.map(str::to_string),
+            waiting_kind: None,
         }
     }
 
@@ -425,10 +432,14 @@ mod tests {
     }
 
     #[test]
-    fn shell_status_is_working_with_detail() {
+    fn shell_status_is_working_with_command_kind_and_detail() {
         assert_eq!(
             status_of(Some("shell"), None, true),
-            live(SessionStatus::Working, Some("shell command"))
+            LiveStatus {
+                status: SessionStatus::Working,
+                detail: Some("shell command".into()),
+                waiting_kind: Some(WaitingKind::Command),
+            }
         );
     }
 

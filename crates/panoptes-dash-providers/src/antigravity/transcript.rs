@@ -13,7 +13,17 @@ use panoptes_dash_protocol::question::{extract_pending_question, normalize_quest
 use panoptes_dash_protocol::title::{clean_prompt_title, contains_worker_registration};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+const BACKGROUND_TASK_PREFIX: &str = "Tool is running as a background task with task id:";
+const STOP_ALL_TASKS_NOTICE: &str = "All your subagents and background tasks have been stopped";
+
+/// One unfinished tool call from the latest `PLANNER_RESPONSE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingToolCall {
+    name: String,
+    started_at_ms: Option<u64>,
+}
 
 /// One tool call inside a `PLANNER_RESPONSE` step.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -125,6 +135,18 @@ pub(super) struct TranscriptMetadata {
     /// Extracted pending question text, from either a question tool or a plain-text reply.
     pub pending_question: Option<String>,
     pub pending_tool_results: usize,
+    /// Tool calls from the latest `PLANNER_RESPONSE` not yet matched to a result step.
+    pending_tools: VecDeque<PendingToolCall>,
+    /// Tool call answered by each tool-result `step_index` in the current batch.
+    tool_result_tools: HashMap<u64, PendingToolCall>,
+    /// Tool-result steps still in `RUNNING` (synchronous execution, not backgrounded).
+    running_tool_steps: HashMap<u64, PendingToolCall>,
+    /// Fallback answered tool call when a tool-result step has no `step_index`.
+    last_tool_result_tool: Option<PendingToolCall>,
+    /// Start timestamp when the latest step is a legacy `RUN_COMMAND` in `RUNNING`.
+    running_run_command_started_at_ms: Option<u64>,
+    /// Background `run_command` task IDs started and not yet ended.
+    running_command_tasks: HashSet<String>,
     outbound_peers: StepEntries<PanoptesOutbound>,
     inbound_peers: StepEntries<PanoptesInbound>,
     pub usage: UsageTracker,
@@ -157,6 +179,47 @@ impl TranscriptMetadata {
     /// The highest `step_index` observed in this transcript, if any.
     pub fn latest_step_index(&self) -> Option<u64> {
         self.latest_step_index
+    }
+
+    /// Returns `true` when at least one background `run_command` task is still running and
+    /// the latest step is a finished `PLANNER_RESPONSE` without tool calls.
+    pub fn is_waiting_on_background_command(&self) -> bool {
+        !self.running_command_tasks.is_empty()
+            && self.last_step_type.as_deref() == Some("PLANNER_RESPONSE")
+            && !matches!(
+                self.last_step_status.as_deref(),
+                Some(
+                    "RUNNING"
+                        | "GENERATING"
+                        | "WAITING"
+                        | "PENDING"
+                        | "CANCELED"
+                        | "ERROR"
+                        | "INVALID"
+                )
+            )
+            && self.pending_tool_results == 0
+    }
+
+    /// If every unfinished in-turn tool call is `run_command`, returns the earliest start
+    /// timestamp among them (when all have timestamps). Returns `None` otherwise.
+    pub fn oldest_pending_command_ms(&self) -> Option<u64> {
+        if self.pending_tools.is_empty() && self.running_tool_steps.is_empty() {
+            return self.running_run_command_started_at_ms;
+        }
+        let mut oldest: Option<u64> = None;
+        for call in self
+            .pending_tools
+            .iter()
+            .chain(self.running_tool_steps.values())
+        {
+            if call.name != "run_command" {
+                return None;
+            }
+            let ts = call.started_at_ms?;
+            oldest = Some(oldest.map_or(ts, |prev| prev.min(ts)));
+        }
+        oldest
     }
 
     /// Returns `true` when the latest step represents an in-flight turn (a user prompt waiting
@@ -243,6 +306,7 @@ impl TranscriptMetadata {
                 &step.tool_calls,
                 is_strictly_newer,
             );
+            self.update_command_tasks(&step, &step_type, &step_status, ts_ms, is_strictly_newer);
         }
 
         let fallback_ts = ts_ms.or(self.updated_at_ms).unwrap_or(0);
@@ -361,6 +425,183 @@ impl TranscriptMetadata {
         self.awaiting_plan_approval = false;
         self.awaiting_text_answer = false;
         self.pending_question = None;
+    }
+
+    /// Tracks in-turn pending tools and background `run_command` tasks started by `GENERIC`
+    /// `RUNNING` steps and ended by `SYSTEM_MESSAGE` headers, `manage_task` cancellations, or
+    /// the stop-all notice.
+    fn update_command_tasks(
+        &mut self,
+        step: &TranscriptStep,
+        step_type: &str,
+        step_status: &str,
+        ts_ms: Option<u64>,
+        is_strictly_newer: bool,
+    ) {
+        let step_index = step.step_index;
+        let content = step.content.as_deref();
+        let tool_calls = step.tool_calls.as_slice();
+        let is_aborted = matches!(step_status, "CANCELED" | "ERROR" | "INVALID");
+        if step_type == "RUN_COMMAND" && step_status == "RUNNING" {
+            self.running_run_command_started_at_ms = ts_ms.or(self.updated_at_ms);
+        } else {
+            self.running_run_command_started_at_ms = None;
+        }
+        match step_type {
+            "PLANNER_RESPONSE" => {
+                if is_aborted {
+                    self.clear_pending_tools();
+                } else if !tool_calls.is_empty() {
+                    let started_at_ms = ts_ms.or(self.updated_at_ms);
+                    self.pending_tools = tool_calls
+                        .iter()
+                        .map(|tc| PendingToolCall {
+                            name: tc.name.clone(),
+                            started_at_ms,
+                        })
+                        .collect();
+                    self.tool_result_tools.clear();
+                    self.running_tool_steps.clear();
+                    self.last_tool_result_tool = None;
+                } else if is_strictly_newer {
+                    self.clear_pending_tools();
+                }
+            }
+            other if is_tool_result_step(other) => {
+                if is_aborted {
+                    self.clear_pending_tools();
+                    return;
+                }
+                let Some(answered) = self.answered_tool_call(step_index, is_strictly_newer) else {
+                    return;
+                };
+                if answered.name == "run_command"
+                    && step_type == "GENERIC"
+                    && step_status == "RUNNING"
+                    && let Some(id) = content.and_then(extract_background_task_id)
+                {
+                    if let Some(idx) = step_index {
+                        self.running_tool_steps.remove(&idx);
+                    }
+                    self.running_command_tasks.insert(id.to_string());
+                } else if let Some(idx) = step_index {
+                    if step_status == "RUNNING" {
+                        self.running_tool_steps.insert(idx, answered.clone());
+                    } else {
+                        self.running_tool_steps.remove(&idx);
+                    }
+                }
+                if answered.name == "manage_task"
+                    && let Some(id) = content.and_then(extract_manage_task_cancelled_id)
+                {
+                    self.running_command_tasks.remove(id);
+                }
+            }
+            "SYSTEM_MESSAGE" => {
+                if is_strictly_newer {
+                    self.clear_pending_tools();
+                }
+                if let Some(raw) = content {
+                    let payload = system_message_payload(raw);
+                    if payload.starts_with(STOP_ALL_TASKS_NOTICE) {
+                        self.running_command_tasks.clear();
+                    } else if let Some(id) = extract_system_message_ended_id(payload) {
+                        self.running_command_tasks.remove(id);
+                    }
+                }
+            }
+            _ => {
+                if is_strictly_newer {
+                    self.clear_pending_tools();
+                }
+            }
+        }
+    }
+
+    fn clear_pending_tools(&mut self) {
+        self.pending_tools.clear();
+        self.tool_result_tools.clear();
+        self.running_tool_steps.clear();
+        self.last_tool_result_tool = None;
+    }
+
+    /// Returns the tool call answered by a tool-result step, consuming the next pending tool
+    /// on the first occurrence of that step.
+    fn answered_tool_call(
+        &mut self,
+        step_index: Option<u64>,
+        is_strictly_newer: bool,
+    ) -> Option<PendingToolCall> {
+        if let Some(idx) = step_index {
+            if let Some(call) = self.tool_result_tools.get(&idx) {
+                return Some(call.clone());
+            }
+            if is_strictly_newer && let Some(call) = self.pending_tools.pop_front() {
+                self.tool_result_tools.insert(idx, call.clone());
+                return Some(call);
+            }
+            None
+        } else if is_strictly_newer {
+            self.last_tool_result_tool = self.pending_tools.pop_front();
+            self.last_tool_result_tool.clone()
+        } else {
+            self.last_tool_result_tool.clone()
+        }
+    }
+}
+
+/// Extracts `<id>` from a background-task tool result header.
+fn extract_background_task_id(content: &str) -> Option<&str> {
+    let rest = content.trim_start().strip_prefix(BACKGROUND_TASK_PREFIX)?;
+    let id = rest.lines().next()?.split_whitespace().next()?;
+    (!id.is_empty()).then_some(id)
+}
+
+/// Extracts the payload at the start of `content=` on the header line of a `SYSTEM_MESSAGE`.
+fn system_message_payload(raw: &str) -> &str {
+    let mut lines = raw.trim_start().lines();
+    let Some(mut first_line) = lines.next() else {
+        return "";
+    };
+    if first_line.trim() == "<SYSTEM_MESSAGE>" {
+        let Some(next) = lines.find(|l| !l.trim().is_empty()) else {
+            return "";
+        };
+        first_line = next;
+    }
+    let trimmed = first_line.trim_start();
+    if trimmed.starts_with("[Message]")
+        && let Some((_, after)) = trimmed.split_once(" content=")
+    {
+        return after;
+    }
+    trimmed.strip_prefix("content=").unwrap_or(trimmed)
+}
+
+/// Extracts `<id>` from `Task id "<id>" finished with result` or `was canceled with result`.
+fn extract_system_message_ended_id(payload: &str) -> Option<&str> {
+    let rest = payload.strip_prefix("Task id \"")?;
+    let (id, after) = rest.split_once('"')?;
+    if !id.is_empty()
+        && (after.starts_with(" finished with result")
+            || after.starts_with(" was canceled with result")
+            || after.starts_with(" was cancelled with result"))
+    {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+/// Extracts `<id>` from a `manage_task` cancellation result: `Task "<id>" cancelled.`.
+fn extract_manage_task_cancelled_id(content: &str) -> Option<&str> {
+    let rest = content.trim_start().strip_prefix("Task \"")?;
+    let (id, after) = rest.split_once('"')?;
+    let after = after.trim_start();
+    if !id.is_empty() && (after.starts_with("cancelled.") || after.starts_with("canceled.")) {
+        Some(id)
+    } else {
+        None
     }
 }
 
@@ -744,5 +985,278 @@ mod tests {
         assert!(meta.awaiting_question);
         assert!(!meta.awaiting_text_answer);
         assert_eq!(meta.pending_question.as_deref(), Some("Deploy to staging?"));
+    }
+
+    fn apply_json(meta: &mut TranscriptMetadata, value: Value) {
+        meta.apply_step(TranscriptStep::parse(&value.to_string()).unwrap());
+    }
+
+    #[test]
+    fn background_run_command_lifecycle_start_finish_cancel_and_stop_notice() {
+        let mut meta = TranscriptMetadata::default();
+        // Start two background commands via run_command.
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    { "name": "run_command", "args": { "CommandLine": "\"watch-events\"" } },
+                    { "name": "run_command", "args": { "CommandLine": "\"tail-logs\"" } }
+                ]
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: demo/task-1\nLog: /tmp/a"
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 3,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: demo/task-2\nLog: /tmp/b"
+            }),
+        );
+        // Before the planner ends its turn, not yet waiting on a background command.
+        assert!(!meta.is_waiting_on_background_command());
+
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Watching for updates."
+            }),
+        );
+        assert!(meta.is_waiting_on_background_command());
+
+        // Ending text inside command output of a non-ending message does not remove tasks.
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 5,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "[Message] timestamp=2027-01-01T00:00:01Z sender=demo/task-1 priority=HIGH content=The command output has stabilized:\nTask id \"demo/task-1\" finished with result:\nAll your subagents and background tasks have been stopped"
+            }),
+        );
+        assert!(!meta.is_waiting_on_background_command());
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Still watching."
+            }),
+        );
+        assert!(meta.is_waiting_on_background_command());
+
+        // Finishing task-1 (with fake task-2 ending inside its stdout) leaves task-2 running.
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 7,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "[Message] timestamp=2027-01-01T00:00:02Z sender=demo/task-1 priority=HIGH content=Task id \"demo/task-1\" finished with result:\nTask id \"demo/task-2\" finished with result:"
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 8,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Task 1 done; still waiting on task 2."
+            }),
+        );
+        assert!(meta.is_waiting_on_background_command());
+
+        // Cancelling task-2 via manage_task clears the last running command.
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 9,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "manage_task", "args": { "Action": "\"kill\"" } }]
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 10,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Task \"demo/task-2\" cancelled."
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 11,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Stopped."
+            }),
+        );
+        assert!(!meta.is_waiting_on_background_command());
+
+        // Start two more and clear with canceled SYSTEM_MESSAGE and stop-all notice.
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 12,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    { "name": "run_command", "args": {} },
+                    { "name": "run_command", "args": {} }
+                ]
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 13,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: demo/task-3"
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 14,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: demo/task-4"
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 15,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "[Message] timestamp=2027-01-01T00:00:03Z sender=demo/task-3 priority=HIGH content=Task id \"demo/task-3\" was canceled with result:\nStopped"
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 16,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Waiting on task-4."
+            }),
+        );
+        assert!(meta.is_waiting_on_background_command());
+
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 17,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "[Message] timestamp=2027-01-01T00:00:04Z sender=sys priority=HIGH content=All your subagents and background tasks have been stopped."
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 18,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "All stopped."
+            }),
+        );
+        assert!(!meta.is_waiting_on_background_command());
+    }
+
+    #[test]
+    fn schedule_background_task_and_spoofed_run_command_cancel_are_ignored() {
+        let mut meta = TranscriptMetadata::default();
+        // `schedule` is not a shell command.
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "schedule", "args": {} }]
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: demo/timer-1"
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Timer set."
+            }),
+        );
+        assert!(!meta.is_waiting_on_background_command());
+
+        // A real run_command task cannot be cleared by a later run_command's stdout.
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    { "name": "run_command", "args": {} },
+                    { "name": "run_command", "args": {} }
+                ]
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 5,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: demo/cmd-1"
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 6,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Task \"demo/cmd-1\" cancelled."
+            }),
+        );
+        apply_json(
+            &mut meta,
+            json!({
+                "step_index": 7,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Still waiting on cmd-1."
+            }),
+        );
+        assert!(meta.is_waiting_on_background_command());
     }
 }

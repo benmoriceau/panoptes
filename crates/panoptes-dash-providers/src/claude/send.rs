@@ -220,6 +220,35 @@ mod tests {
     }
 
     #[test]
+    fn shell_session_allows_send_and_prompt_overrides_stale_command_snapshot() {
+        let home = ClaudeHome::new();
+        let pid = std::process::id();
+        home.write_pid_file(&PidJson::new(pid, "s1").set("status", "shell"));
+        let cmd_snap = SessionSnapshot {
+            status: SessionStatus::Working,
+            status_detail: Some("shell command".into()),
+            waiting_kind: Some(panoptes_dash_protocol::WaitingKind::Command),
+            ..session_snapshot("s1", Some(pid))
+        };
+        let verified = verify(&home, &cmd_snap).unwrap();
+        assert_eq!(verified.status, SessionStatus::Working);
+
+        // Once a permission prompt appears on disk, send is refused even if the caller's
+        // snapshot still claims `waiting_kind: Command`.
+        home.write_pid_file(
+            &PidJson::new(pid, "s1")
+                .set("status", "waiting")
+                .set("waitingFor", "permission prompt"),
+        );
+        assert_eq!(
+            verify(&home, &cmd_snap),
+            Err(SendError::WaitingForInput {
+                detail: "permission prompt".into()
+            })
+        );
+    }
+
+    #[test]
     fn missing_pid_file_means_closed() {
         let home = ClaudeHome::new();
         let session = session_snapshot("s1", Some(std::process::id()));

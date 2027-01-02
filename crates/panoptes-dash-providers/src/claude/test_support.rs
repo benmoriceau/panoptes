@@ -4,7 +4,7 @@ use super::discovery::pid_file_path;
 use super::line::TranscriptLine;
 use super::state::ClaudeEnv;
 use super::{AGENT_DISPLAY_NAME, AGENT_ID, ClaudeAdapter};
-use panoptes_dash_core::clock::SystemClock;
+use panoptes_dash_core::clock::{FixedClock, SystemClock};
 use panoptes_dash_core::error::StartSessionError;
 use panoptes_dash_core::provider_support::CheckLaunch;
 use panoptes_dash_core::provider_support::jsonl::LineSink;
@@ -75,6 +75,15 @@ impl ClaudeHome {
     /// real terminal.
     pub fn adapter(&self) -> ClaudeAdapter {
         self.recording_adapter().0
+    }
+
+    /// Like [`Self::adapter`], with the clock fixed at `now_ms`.
+    pub fn adapter_at(&self, now_ms: u64) -> ClaudeAdapter {
+        let env = ClaudeEnv {
+            clock: Arc::new(FixedClock(now_ms)),
+            ..self.env()
+        };
+        ClaudeAdapter::with_env(self.path().to_path_buf(), env)
     }
 
     /// Like [`Self::adapter`], also returning the delivery recorder. `ps` never knows when a
@@ -248,6 +257,7 @@ pub(super) fn session_snapshot(session_id: &str, pid: Option<u32>) -> SessionSna
         title: "t".into(),
         status: SessionStatus::Idle,
         status_detail: None,
+        waiting_kind: None,
         pending_question: None,
         cwd: None,
         pid,

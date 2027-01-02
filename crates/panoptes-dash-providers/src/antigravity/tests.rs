@@ -384,7 +384,7 @@ fn resolves_live_statuses(
     }
     tr.awaiting_question = awaiting_question;
 
-    let live = resolve_live_status(Some(&db), Some(&tr));
+    let live = resolve_live_status(Some(&db), Some(&tr), NOW_MS);
     assert_eq!(live.status, expected_status);
     assert_eq!(live.detail.as_deref(), expected_detail);
     if live.status == SessionStatus::WaitingForInput && live.pending_question.is_none() {
@@ -2387,7 +2387,7 @@ fn resolves_waiting_steps_plan_approval_and_modern_working_statuses() {
         .unwrap(),
     );
     let status_pair = |db: Option<&DbSummaryRow>, tr: Option<&TranscriptMetadata>| {
-        let r = resolve_live_status(db, tr);
+        let r = resolve_live_status(db, tr, NOW_MS);
         (r.status, r.detail)
     };
     assert_eq!(
@@ -2473,7 +2473,7 @@ fn resolves_waiting_steps_plan_approval_and_modern_working_statuses() {
 #[test]
 fn mid_turn_transcript_ahead_of_stale_idle_db_is_working_but_aborted_turn_is_idle() {
     let status_pair = |db: Option<&DbSummaryRow>, tr: Option<&TranscriptMetadata>| {
-        let r = resolve_live_status(db, tr);
+        let r = resolve_live_status(db, tr, NOW_MS);
         (r.status, r.detail)
     };
     let mut tr = TranscriptMetadata::default();
@@ -2962,6 +2962,257 @@ async fn a_level_the_model_lacks_is_never_typed() {
             Err(AdapterError::SetModel(SetModelError::InvalidEffort(_)))
         ),
         "{refused:?}"
+    );
+    assert!(delivery.take().is_empty());
+}
+
+#[test]
+fn resolve_live_status_waiting_on_background_command_edge_cases() {
+    use panoptes_dash_protocol::WaitingKind;
+
+    let db_running = DbSummaryRow {
+        status: "CASCADE_RUN_STATUS_RUNNING".to_string(),
+        not_fully_idle: true,
+        ..Default::default()
+    };
+    let db_idle = DbSummaryRow {
+        status: "CASCADE_RUN_STATUS_IDLE".to_string(),
+        ..Default::default()
+    };
+
+    let mut tr = TranscriptMetadata::default();
+    for step in [
+        json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{ "name": "run_command", "args": {} }]
+        }),
+        json!({
+            "step_index": 2,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": "Tool is running as a background task with task id: conv/cmd-1"
+        }),
+        json!({
+            "step_index": 3,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "Listening for events."
+        }),
+    ] {
+        tr.apply_step(TranscriptStep::parse(&step.to_string()).unwrap());
+    }
+
+    // Active DB + finished turn + running background command -> Working + Command + "shell command".
+    let active = resolve_live_status(Some(&db_running), Some(&tr), NOW_MS);
+    assert_eq!(active.status, SessionStatus::Working);
+    assert_eq!(active.detail.as_deref(), Some("shell command"));
+    assert_eq!(active.waiting_kind, Some(WaitingKind::Command));
+
+    // Idle DB with stale unended task -> Idle (never trapped in waiting on command).
+    let stale_idle = resolve_live_status(Some(&db_idle), Some(&tr), NOW_MS);
+    assert_eq!(stale_idle.status, SessionStatus::Idle);
+    assert_eq!(stale_idle.detail, None);
+    assert_eq!(stale_idle.waiting_kind, None);
+
+    // Real blocking prompt (has_waiting_steps) wins over a running background command.
+    let db_waiting = DbSummaryRow {
+        has_waiting_steps: true,
+        ..db_running.clone()
+    };
+    let blocked = resolve_live_status(Some(&db_waiting), Some(&tr), NOW_MS);
+    assert_eq!(blocked.status, SessionStatus::WaitingForInput);
+    assert!(blocked.detail.is_some());
+    assert_eq!(blocked.waiting_kind, None);
+
+    // Plain-text question while a background command runs -> WaitingForInput without detail.
+    let mut tr_question = TranscriptMetadata::default();
+    for step in [
+        json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{ "name": "run_command", "args": {} }]
+        }),
+        json!({
+            "step_index": 2,
+            "type": "GENERIC",
+            "status": "RUNNING",
+            "content": "Tool is running as a background task with task id: conv/cmd-2"
+        }),
+        json!({
+            "step_index": 3,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "The watcher is up. Which branch should I monitor?"
+        }),
+    ] {
+        tr_question.apply_step(TranscriptStep::parse(&step.to_string()).unwrap());
+    }
+    let question = resolve_live_status(Some(&db_running), Some(&tr_question), NOW_MS);
+    assert_eq!(question.status, SessionStatus::WaitingForInput);
+    assert_eq!(question.detail, None);
+    assert_eq!(question.waiting_kind, None);
+    assert_eq!(
+        question.pending_question.as_deref(),
+        Some("Which branch should I monitor?")
+    );
+
+    // Once the command finishes and the agent resumes working, status is plain Working.
+    tr.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "[Message] timestamp=2027-01-01T00:00:05Z sender=conv/cmd-1 priority=HIGH content=Task id \"conv/cmd-1\" finished with result:\nexit 0"
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    let resumed = resolve_live_status(Some(&db_running), Some(&tr), NOW_MS);
+    assert_eq!(resumed.status, SessionStatus::Working);
+    assert_eq!(resumed.waiting_kind, None);
+}
+
+#[test]
+fn in_turn_run_command_waits_for_ten_second_threshold_and_requires_only_commands() {
+    use panoptes_dash_protocol::WaitingKind;
+
+    let db_running = DbSummaryRow {
+        status: "CASCADE_RUN_STATUS_RUNNING".to_string(),
+        not_fully_idle: true,
+        ..Default::default()
+    };
+    let started_ms = 1_796_884_200_000; // 2026-12-10T06:30:00Z
+    let mut tr = TranscriptMetadata::default();
+    tr.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-10T06:30:00Z",
+                "tool_calls": [{ "name": "run_command", "args": {} }]
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+
+    // Just below 10s: stays plain working.
+    let early = resolve_live_status(Some(&db_running), Some(&tr), started_ms + 9_999);
+    assert_eq!(early.status, SessionStatus::Working);
+    assert_eq!(early.waiting_kind, None);
+
+    // At 10s: shows waiting on command.
+    let ready = resolve_live_status(Some(&db_running), Some(&tr), started_ms + 10_000);
+    assert_eq!(ready.status, SessionStatus::Working);
+    assert_eq!(ready.waiting_kind, Some(WaitingKind::Command));
+    assert_eq!(ready.detail.as_deref(), Some("shell command"));
+
+    // Mixed pending tools (`run_command` + `read_file`): stays plain working past 10s.
+    let mut tr_mixed = TranscriptMetadata::default();
+    tr_mixed.apply_step(
+        TranscriptStep::parse(
+            &json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-10T06:30:00Z",
+                "tool_calls": [
+                    { "name": "run_command", "args": {} },
+                    { "name": "read_file", "args": {} }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    let mixed = resolve_live_status(Some(&db_running), Some(&tr_mixed), started_ms + 30_000);
+    assert_eq!(mixed.status, SessionStatus::Working);
+    assert_eq!(mixed.waiting_kind, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_blocking_prompt_wins_over_running_command_in_poll_and_send() {
+    use panoptes_dash_protocol::WaitingKind;
+
+    let home = AntigravityHome::new();
+    let id = "10000000-0000-4000-8000-000000000088";
+    let lock = home.hold_lock("antigravity-cli", id);
+    let pid = live_pid();
+    home.write_db_stub("antigravity-cli");
+
+    // Start a background command, then call ask_question while the command is still running.
+    home.write_transcript(
+        "antigravity-cli",
+        id,
+        &[
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{ "name": "run_command", "args": {} }]
+            }),
+            json!({
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "content": "Tool is running as a background task with task id: conv/bg-1"
+            }),
+            json!({
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{
+                    "name": "ask_question",
+                    "args": { "questions": [{ "question": "\"Approve deploy?\"" }] }
+                }]
+            }),
+        ],
+    );
+
+    let db_rows = json!([db_row(
+        id,
+        json!({
+            "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+            "app_data_dir": "antigravity-cli",
+            "status": "CASCADE_RUN_STATUS_RUNNING",
+            "not_fully_idle": 1,
+            "has_waiting_steps": 1
+        })
+    )]);
+    let runner = FakeRunner::new()
+        .on_program("sqlite3", CommandOutput::ok(db_rows.to_string()))
+        .on_program("lsof", lsof_output(&[(pid, &lock.path)]))
+        .on_program("ps", CommandOutput::ok("/usr/local/bin/agy"));
+    let (adapter, delivery) = home.recording_adapter(runner);
+
+    let sessions = adapter.poll_sessions(&RECENT).await.unwrap();
+    let polled = find(&sessions, id);
+    assert_eq!(polled.status, SessionStatus::WaitingForInput);
+    assert_eq!(polled.status_detail.as_deref(), Some("question prompt"));
+    assert_eq!(polled.waiting_kind, None);
+
+    // Pre-send re-verification refuses even when handed a stale snapshot claiming command wait.
+    let stale_cmd = SessionSnapshot {
+        status: SessionStatus::Working,
+        status_detail: Some("shell command".into()),
+        waiting_kind: Some(WaitingKind::Command),
+        ..polled.clone()
+    };
+    let msg = sanitize_message("proceed").unwrap();
+    let err = adapter.send_message(&stale_cmd, &msg, None).await;
+    assert!(
+        matches!(
+            err,
+            Err(AdapterError::Send(SendError::WaitingForInput { .. }))
+        ),
+        "{err:?}"
     );
     assert!(delivery.take().is_empty());
 }
