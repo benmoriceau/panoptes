@@ -45,7 +45,11 @@ them working together from one place.
 ## Features
 
 - **Every session at a glance.** One tile per session: status (`working`,
-  `waiting for input`, `idle`, `close`), title, session ID, working directory, PID and age.
+  `waiting on command`, `waiting for input`, `idle`, `close`), title, session ID, working directory, PID and
+  age. `waiting on command` is a working session that only waits for a shell command, either one in the
+  background or one that has run for 10 seconds: it needs nothing from you, and you can still message it. The header counts these
+  as `on command`, apart from `working`; with `--json`, their `status` is still `working`, with
+  `"waiting_kind": "command"`.
   Sessions closed in the last 24 hours stay visible, and sessions that exit while you watch
   are marked `close`.
 - **The connections between agents.** All cross-session messaging goes through the
@@ -385,7 +389,7 @@ On the dashboard:
 | `M` | Open the "Select Model" dialog (selected session or all eligible sessions in the active tab): pick a model and optionally an effort level, then apply them live (`/model`) or by a restart (`--model`). For the whole tab, that is every session of the selected session's agent; the dashboard says how many others it left out. Picking an effort level moves the mode to Restart if the agent can restart sessions, because not every agent can change it live. You can move it back: Antigravity then changes both live, while Claude Code refuses. In Claude Code, a live switch also saves the model as the default for new sessions; a restart does not |
 | `x` | Dismiss the selected session tile for this run (asks for confirmation; completely detached from `D` group deletion) |
 | `c` | Hide / show `close` sessions |
-| `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `idle`, `close`) |
+| `f` | Cycle the status filter (`all`, `open`, `waiting for input`, `working`, `waiting on command`, `idle`, `close`) |
 | `o` | Toggle the sort order (`stable` or `priority`) |
 | `a` | Toggle app-only mode (show only sessions created through Panoptes during this run) |
 | `r` | Force a redraw |

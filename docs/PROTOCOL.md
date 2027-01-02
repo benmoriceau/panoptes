@@ -12,7 +12,7 @@ For internal system architecture and how components communicate inside `panoptes
 
 - **Protocol version**: `"0.1.0"` (`panoptes_dash_protocol::PROTOCOL_VERSION`).
 - **Additive evolution**: within a protocol version, existing serialized field names and meanings are never renamed or removed; new fields are optional (`Option` or `#[serde(default)]`) so older plugins and clients continue to parse.
-- **Forward-compatible enums**: `SessionStatus`, `LinkDirection`, and `MessageRole` are `#[non_exhaustive]`. Any unrecognized wire string decodes to `"unknown"` (`#[serde(other)]`) rather than failing an entire snapshot or transcript.
+- **Forward-compatible enums**: `SessionStatus`, `WaitingKind`, `LinkDirection`, and `MessageRole` are `#[non_exhaustive]`. Any unrecognized wire string decodes to `"unknown"` (`#[serde(other)]`) rather than failing an entire snapshot or transcript.
 - **Breaking changes**: incompatible wire changes bump `PROTOCOL_VERSION` and are documented here.
 
 ---
@@ -51,12 +51,29 @@ Canonical lowercase status strings displayed on tiles and returned by the API.
 | Canonical Wire Value | Accepted Deserialization Aliases | `is_open()` | Meaning |
 |---|---|---|---|
 | `"waiting for input"` | `"waiting_for_input"`, `"waiting"` | `true` | Blocked on user confirmation, permission prompt, or input. |
-| `"working"` | `"busy"`, `"running"` | `true` | Actively generating or running tools. |
+| `"working"` | `"busy"`, `"running"` | `true` | Actively generating or running tools, or waiting for a command to finish (`waiting_kind`, [2.2.1](#221-waitingkind)). |
 | `"idle"` | — | `true` | Open, not currently running a turn. |
 | `"close"` | `"closed"` | `false` | Session has ended. |
 | `"unknown"` | *any unrecognized string* | `true` | Unrecognized status from a newer provider; counts toward `total` only. |
 
 Urgency order: `waiting for input` < `working` < `idle` < `close` < `unknown`.
+
+#### 2.2.1 `WaitingKind`
+
+`SessionSnapshot.waiting_kind` says what a session waits on. It refines `status` and never replaces it.
+
+| Wire Value | Only with `status` | Meaning |
+|---|---|---|
+| `"command"` | `"working"` | Waiting for a shell command to finish; the user has nothing to do. |
+| `"approval"` | `"waiting for input"` | Reserved: waiting for the user to approve a tool call, plan or permission prompt. |
+| `"choice"` | `"waiting for input"` | Reserved: waiting for the user to answer a question or choose an option. |
+| `"unknown"` | none | Fallback for a value from a newer provider. |
+
+Only `"command"` is used so far: no built-in provider sets `"approval"` or `"choice"`, and `panoptes` shows nothing different for them. The engine clears any other combination of the two fields, `"unknown"` included, on polled and pushed sessions, and clears `waiting_kind` when a session closes. It is for display only: a `"working"` session with `"command"` is sent messages like any other working session, and whether a send is refused still depends on `status` and `status_detail`.
+
+`panoptes` shows a working session with `"command"` as `waiting on command` (`SessionSnapshot::status_label`). That is a label, not a `status` value.
+
+Adding the field did not change `PROTOCOL_VERSION`: it is optional on the wire. Rust code that builds `SessionSnapshot` or `StatusCounts` field by field must add `waiting_kind` or `waiting_on_command`.
 
 ### 2.3 `SessionSnapshot`
 
@@ -70,6 +87,7 @@ Normalized snapshot of a single coding-agent session. Only `session_id`, `agent_
 | `title` | `string` | Required | Short summary of what the session is doing. See [Section 2.3.1](#231-session-title-resolution) for orchestrator worker-registration rules. |
 | `status` | `SessionStatus` | Required | Current canonical status. |
 | `status_detail` | `string?` | Optional (`null`, omitted) | Extra status context (e.g. `"permission prompt"`, `"shell command"`). |
+| `waiting_kind` | `WaitingKind?` | Optional (`null`, omitted) | What the session waits on, e.g. `"command"`. See [Section 2.2.1](#221-waitingkind). |
 | `pending_question` | `string?` | Optional (`null`, omitted) | Pending question the coding agent asked the user (via a question tool or a plain-text reply without requiring tool output). See [Section 2.3.2](#232-pending-questions). |
 | `cwd` | `string?` | Optional (`null`, omitted) | Session working directory. |
 | `pid` | `u32?` | Optional (`null`, omitted) | Process ID for display (`null`/omitted when closed). |
@@ -153,6 +171,7 @@ Full snapshot printed by `panoptes list --json` and shown by the TUI.
     "total": 0,
     "waiting_for_input": 0,
     "working": 0,
+    "waiting_on_command": 0,
     "idle": 0,
     "close": 0
   },
@@ -163,6 +182,7 @@ Full snapshot printed by `panoptes list --json` and shown by the TUI.
 ```
 
 - `links` and `groups` default to `[]` if omitted on older payloads.
+- `counts.waiting_on_command` counts the `"working"` sessions whose `waiting_kind` is `"command"`. They are part of `counts.working` too. It defaults to `0` on older payloads.
 - `quotas` and `quotas_updated_at_ms` are set only while the dashboard runs, so `list --json` omits them. `ProviderQuota` is `{ "agent_id": string, "label": string, "session"?: QuotaWindow, "weekly"?: QuotaWindow, "updated_at_ms"?: u64 }` and `QuotaWindow` is `{ "remaining_percent": f64, "resets_at_ms"?: u64 }`. `updated_at_ms` is when that provider's figures were read; `quotas_updated_at_ms` is the latest of them.
 - `errors` (`string[]`) is omitted when empty; when present, contains one entry per failing provider/poll error or startup warning. `"<agent_id>: still loading sessions"` means that the provider has not answered yet, so its sessions may be missing or out of date.
 - `counts.total` counts all sessions including `"unknown"` statuses (which have no dedicated counter field).

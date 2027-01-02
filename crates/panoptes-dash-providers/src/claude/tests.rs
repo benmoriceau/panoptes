@@ -1548,3 +1548,95 @@ async fn transient_malformed_pid_file_keeps_live_session_open() {
     assert_eq!(kept.status, SessionStatus::Working);
     assert_eq!(kept.pid, Some(pid));
 }
+
+#[tokio::test]
+async fn claude_shell_session_reports_command_wait_and_prompt_refuses_send() {
+    use panoptes_dash_protocol::WaitingKind;
+
+    let home = ClaudeHome::new();
+    let pid = live_pid();
+    home.write_pid_file(
+        &PidJson::new(pid, "sess-cmd")
+            .set("cwd", "/Users/test/cmdproj")
+            .set("status", "shell"),
+    );
+    let (adapter, delivered) = home.recording_adapter();
+
+    let sessions = poll(&adapter).await;
+    let cmd = find(&sessions, "sess-cmd").clone();
+    assert_eq!(cmd.status, SessionStatus::Working);
+    assert_eq!(cmd.status_detail.as_deref(), Some("shell command"));
+    assert_eq!(cmd.waiting_kind, Some(WaitingKind::Command));
+
+    // Sending while waiting on a shell command is allowed.
+    let msg = panoptes_dash_core::terminal::sanitize_message("status?").unwrap();
+    adapter.send_message(&cmd, &msg, None).await.unwrap();
+    assert_eq!(delivered.delivered().len(), 1);
+
+    // A permission prompt wins in both poll and pre-send check.
+    home.write_pid_file(
+        &PidJson::new(pid, "sess-cmd")
+            .set("cwd", "/Users/test/cmdproj")
+            .set("status", "waiting")
+            .set("waitingFor", "permission prompt"),
+    );
+    let polled = poll(&adapter).await;
+    let waiting = find(&polled, "sess-cmd");
+    assert_eq!(waiting.status, SessionStatus::WaitingForInput);
+    assert_eq!(waiting.status_detail.as_deref(), Some("permission prompt"));
+    assert_eq!(waiting.waiting_kind, None);
+
+    let err = adapter.send_message(&cmd, &msg, None).await;
+    assert!(
+        matches!(
+            err,
+            Err(AdapterError::Send(SendError::WaitingForInput { .. }))
+        ),
+        "{err:?}"
+    );
+    assert_eq!(delivered.delivered().len(), 1);
+}
+
+#[tokio::test]
+async fn claude_busy_long_bash_transitions_to_waiting_on_command_at_ten_seconds() {
+    use panoptes_dash_protocol::WaitingKind;
+
+    let home = ClaudeHome::new();
+    let pid = live_pid();
+    let started_ms = 1_796_212_800_000u64; // 2026-12-02T12:00:00Z
+    home.write_pid_file(
+        &PidJson::new(pid, "sess-long-bash")
+            .set("cwd", "/Users/test/longbash")
+            .set("status", "busy"),
+    );
+    let line = json!({
+        "type": "assistant",
+        "sessionId": "sess-long-bash",
+        "timestamp": "2026-12-02T12:00:00Z",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "bash-99",
+                "name": "Bash",
+                "input": { "command": "cargo test --workspace" }
+            }]
+        }
+    });
+    home.write_transcript(
+        "-Users-test-longbash",
+        "sess-long-bash",
+        &format!("{line}\n"),
+    );
+
+    let early = poll(&home.adapter_at(started_ms + 9_999)).await;
+    let s_early = find(&early, "sess-long-bash");
+    assert_eq!(s_early.status, SessionStatus::Working);
+    assert_eq!(s_early.waiting_kind, None);
+
+    let ready = poll(&home.adapter_at(started_ms + 10_000)).await;
+    let s_ready = find(&ready, "sess-long-bash");
+    assert_eq!(s_ready.status, SessionStatus::Working);
+    assert_eq!(s_ready.waiting_kind, Some(WaitingKind::Command));
+    assert_eq!(s_ready.status_detail.as_deref(), Some("shell command"));
+}

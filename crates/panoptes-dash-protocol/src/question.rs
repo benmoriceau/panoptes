@@ -61,6 +61,7 @@ pub fn normalize_question_text(raw: &str) -> Option<String> {
 ///     title: "Refactor auth".into(),
 ///     status: SessionStatus::Idle,
 ///     status_detail: None,
+///     waiting_kind: None,
 ///     pending_question: Some("  Which OAuth provider should I wire up? ".into()),
 ///     cwd: None,
 ///     pid: None,

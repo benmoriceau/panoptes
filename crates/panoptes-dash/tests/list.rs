@@ -108,7 +108,7 @@ fn json_is_a_dashboard_state() {
     assert_eq!(
         state["counts"],
         serde_json::json!({
-            "total": 4, "waiting_for_input": 0, "working": 0, "idle": 1, "close": 3
+            "total": 4, "waiting_for_input": 0, "working": 0, "waiting_on_command": 0, "idle": 1, "close": 3
         })
     );
     assert!(

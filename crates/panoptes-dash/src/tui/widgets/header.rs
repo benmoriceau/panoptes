@@ -1,9 +1,9 @@
 //! Two-line header: title, status counters, cost, providers, filter/sort and refresh info.
 
-use crate::format::{ClockZone, format_interval, format_usd};
+use crate::format::{ClockZone, StatusKind, format_interval, format_usd};
 use crate::tui::state::{SortMode, StatusFilter};
 use crate::tui::theme::Theme;
-use panoptes_dash_protocol::{DashboardState, SessionStatus};
+use panoptes_dash_protocol::DashboardState;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -31,10 +31,10 @@ pub struct HeaderBar<'a> {
 const SEP: &str = "  │  ";
 
 impl HeaderBar<'_> {
-    fn status_counter(&self, status: SessionStatus, count: usize) -> Span<'static> {
-        let style = self.theme.status(status);
-        let text = format!("{} {}: {count}", style.icon, status.as_str());
-        if status == SessionStatus::Close {
+    fn status_counter(&self, kind: StatusKind, label: &str, count: usize) -> Span<'static> {
+        let style = self.theme.status_kind(kind);
+        let text = format!("{} {label}: {count}", style.icon);
+        if kind == StatusKind::Close {
             Span::styled(text, self.theme.fg(style.color))
         } else {
             Span::styled(text, self.theme.bold(style.color))
@@ -60,17 +60,32 @@ impl HeaderBar<'_> {
                 ratatui::style::Style::default().add_modifier(ratatui::style::Modifier::BOLD),
             ),
         ]);
-        for (status, count) in [
+        let plain_working = state
+            .counts
+            .working
+            .saturating_sub(state.counts.waiting_on_command);
+        let mut counters = vec![
             (
-                SessionStatus::WaitingForInput,
+                StatusKind::WaitingForInput,
+                "waiting for input",
                 state.counts.waiting_for_input,
             ),
-            (SessionStatus::Working, state.counts.working),
-            (SessionStatus::Idle, state.counts.idle),
-            (SessionStatus::Close, state.counts.close),
-        ] {
+            (StatusKind::Working, "working", plain_working),
+        ];
+        if state.counts.waiting_on_command > 0 {
+            counters.push((
+                StatusKind::WaitingOnCommand,
+                "on command",
+                state.counts.waiting_on_command,
+            ));
+        }
+        counters.extend([
+            (StatusKind::Idle, "idle", state.counts.idle),
+            (StatusKind::Close, "close", state.counts.close),
+        ]);
+        for (kind, label, count) in counters {
             spans.push(Span::raw("  "));
-            spans.push(self.status_counter(status, count));
+            spans.push(self.status_counter(kind, label, count));
         }
         let costs: Vec<f64> = state
             .sessions
@@ -179,5 +194,22 @@ mod tests {
         };
         let buf = render_widget(bar, 160, 2);
         insta::assert_snapshot!(buffer_text(&buf));
+    }
+
+    #[test]
+    fn renders_on_command_counter_and_subtracts_it_from_working() {
+        let theme = Theme::default();
+        let mut state = sample_dashboard();
+        state.counts.working = 3;
+        state.counts.waiting_on_command = 2;
+
+        let wide = buffer_text(&render_widget(header(&state, &theme), 160, 2));
+        insta::assert_snapshot!("renders_on_command_counter", wide);
+        assert!(wide.contains("⚙ working: 1"), "got:\n{wide}");
+        assert!(wide.contains("◷ on command: 2"), "got:\n{wide}");
+
+        // At 80 columns, `on command` stays visible without clipping.
+        let narrow = buffer_text(&render_widget(header(&state, &theme), 80, 2));
+        assert!(narrow.contains("◷ on command: 2"), "got:\n{narrow}");
     }
 }

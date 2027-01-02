@@ -227,6 +227,7 @@ pub(crate) fn session(
         title: "Test session".into(),
         status,
         status_detail: detail.map(str::to_string),
+        waiting_kind: None,
         pending_question: None,
         cwd: Some("/tmp/repo".into()),
         pid,

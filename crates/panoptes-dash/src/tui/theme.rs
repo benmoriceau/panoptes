@@ -5,7 +5,7 @@
 //! changed in one place.
 
 use crate::format::StatusKind;
-use panoptes_dash_protocol::SessionStatus;
+use panoptes_dash_protocol::SessionSnapshot;
 use ratatui::style::{Color, Modifier, Style};
 
 /// Braille spinner frames used to animate `working` sessions.
@@ -21,7 +21,7 @@ pub fn spinner(frame: usize) -> &'static str {
 pub struct StatusStyle {
     /// Foreground colour used for the badge, tile border and counters.
     pub color: Color,
-    /// Static icon (`◆`, `⚙`, `●`, `○`, `?`); `working` badges replace it with the spinner.
+    /// Static icon (`◆`, `⚙`, `◷`, `●`, `○`, `?`); `working` badges replace it with the spinner.
     pub icon: &'static str,
 }
 
@@ -70,9 +70,9 @@ pub struct Theme {
     pub assistant: Color,
     /// Fallback colour for a tab group badge whose tab group is unknown.
     pub badge_fallback: Color,
-    /// Per-status colours and icons, in [`StatusKind`] order (`WaitingForInput, Working, Idle,
-    /// Close, Unknown`).
-    pub statuses: [StatusStyle; 5],
+    /// Per-status colours and icons, in [`StatusKind`] order (`WaitingForInput, Working,
+    /// WaitingOnCommand, Idle, Close, Unknown`).
+    pub statuses: [StatusStyle; 6],
     /// Colours cycled through for tab groups.
     pub tab_group_colors: [Color; 5],
     /// Colours cycled through for linked-session cluster frames.
@@ -100,6 +100,7 @@ impl Default for Theme {
             statuses: [
                 (StatusKind::WaitingForInput, Color::LightRed),
                 (StatusKind::Working, Color::Yellow),
+                (StatusKind::WaitingOnCommand, Color::Cyan),
                 (StatusKind::Idle, Color::Green),
                 (StatusKind::Close, Color::DarkGray),
                 (StatusKind::Unknown, Color::Gray),
@@ -121,9 +122,9 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// Colour and icon of a session status.
-    pub fn status(&self, status: SessionStatus) -> StatusStyle {
-        self.status_kind(StatusKind::of(status))
+    /// Colour and icon of a session's status.
+    pub fn session_status(&self, session: &SessionSnapshot) -> StatusStyle {
+        self.status_kind(StatusKind::of_session(session))
     }
 
     /// Colour and icon of a status category.
@@ -131,25 +132,32 @@ impl Theme {
         let idx = match kind {
             StatusKind::WaitingForInput => 0,
             StatusKind::Working => 1,
-            StatusKind::Idle => 2,
-            StatusKind::Close => 3,
-            StatusKind::Unknown => 4,
+            StatusKind::WaitingOnCommand => 2,
+            StatusKind::Idle => 3,
+            StatusKind::Close => 4,
+            StatusKind::Unknown => 5,
         };
         self.statuses[idx]
     }
 
-    /// Foreground colour of a session status.
-    pub fn status_color(&self, status: SessionStatus) -> Color {
-        self.status(status).color
+    /// Foreground colour of a session's status.
+    pub fn session_status_color(&self, session: &SessionSnapshot) -> Color {
+        self.session_status(session).color
     }
 
-    /// Badge text such as `◆ waiting for input`; `working` shows the animated spinner.
-    pub fn status_badge_text(&self, status: SessionStatus, spinner_frame: usize) -> String {
-        let icon = match StatusKind::of(status) {
+    /// Badge text such as `◆ waiting for input` or `◷ waiting on command`; plain `working`
+    /// shows the animated spinner.
+    pub fn session_status_badge_text(
+        &self,
+        session: &SessionSnapshot,
+        spinner_frame: usize,
+    ) -> String {
+        let kind = StatusKind::of_session(session);
+        let icon = match kind {
             StatusKind::Working => spinner(spinner_frame),
-            kind => self.status_kind(kind).icon,
+            _ => self.status_kind(kind).icon,
         };
-        format!("{icon} {}", status.as_str())
+        format!("{icon} {}", session.status_label())
     }
 
     /// Colour of the tab group at `group_index` (cycles through the badge palette).
@@ -217,19 +225,33 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::test_support::SessionBuilder;
+    use panoptes_dash_protocol::{SessionStatus, WaitingKind};
     use rstest::rstest;
 
     #[rstest]
-    #[case::waiting(SessionStatus::WaitingForInput, 3, "◆ waiting for input")]
-    #[case::working_uses_spinner(SessionStatus::Working, 3, "⠸ working")]
-    #[case::idle(SessionStatus::Idle, 0, "● idle")]
-    #[case::closed(SessionStatus::Close, 0, "○ close")]
+    #[case::waiting(SessionStatus::WaitingForInput, None, 3, "◆ waiting for input")]
+    #[case::working_uses_spinner(SessionStatus::Working, None, 3, "⠸ working")]
+    #[case::waiting_on_command_has_no_spinner(
+        SessionStatus::Working,
+        Some(WaitingKind::Command),
+        3,
+        "◷ waiting on command"
+    )]
+    #[case::idle(SessionStatus::Idle, None, 0, "● idle")]
+    #[case::closed(SessionStatus::Close, None, 0, "○ close")]
     fn status_badge_text_cases(
         #[case] status: SessionStatus,
+        #[case] kind: Option<WaitingKind>,
         #[case] frame: usize,
         #[case] expected: &str,
     ) {
-        assert_eq!(Theme::default().status_badge_text(status, frame), expected);
+        let mut s = SessionBuilder::new("s").status(status).build();
+        s.waiting_kind = kind;
+        assert_eq!(
+            Theme::default().session_status_badge_text(&s, frame),
+            expected
+        );
     }
 
     #[test]
@@ -242,16 +264,15 @@ mod tests {
     #[test]
     fn status_icons_come_from_the_shared_mapping() {
         let theme = Theme::default();
-        for status in [
-            SessionStatus::WaitingForInput,
-            SessionStatus::Working,
-            SessionStatus::Idle,
-            SessionStatus::Close,
+        for kind in [
+            StatusKind::WaitingForInput,
+            StatusKind::Working,
+            StatusKind::WaitingOnCommand,
+            StatusKind::Idle,
+            StatusKind::Close,
+            StatusKind::Unknown,
         ] {
-            assert_eq!(
-                theme.status(status).icon,
-                crate::format::status_icon(status)
-            );
+            assert_eq!(theme.status_kind(kind).icon, kind.icon());
         }
     }
 

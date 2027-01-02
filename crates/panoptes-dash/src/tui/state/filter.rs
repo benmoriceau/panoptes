@@ -1,6 +1,7 @@
 //! Status filter and sort order of the tile grid.
 
-use panoptes_dash_protocol::SessionStatus;
+use crate::format::StatusKind;
+use panoptes_dash_protocol::SessionSnapshot;
 
 /// Tile ordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,8 +40,10 @@ pub enum StatusFilter {
     OpenOnly,
     /// Sessions waiting for input.
     WaitingForInput,
-    /// Working sessions.
+    /// Working sessions (excluding those waiting on a command).
     Working,
+    /// Working sessions waiting on a shell command.
+    WaitingOnCommand,
     /// Idle sessions.
     Idle,
     /// Closed sessions.
@@ -54,7 +57,8 @@ impl StatusFilter {
             StatusFilter::All => StatusFilter::OpenOnly,
             StatusFilter::OpenOnly => StatusFilter::WaitingForInput,
             StatusFilter::WaitingForInput => StatusFilter::Working,
-            StatusFilter::Working => StatusFilter::Idle,
+            StatusFilter::Working => StatusFilter::WaitingOnCommand,
+            StatusFilter::WaitingOnCommand => StatusFilter::Idle,
             StatusFilter::Idle => StatusFilter::Close,
             StatusFilter::Close => StatusFilter::All,
         }
@@ -67,20 +71,23 @@ impl StatusFilter {
             StatusFilter::OpenOnly => "open",
             StatusFilter::WaitingForInput => "waiting for input",
             StatusFilter::Working => "working",
+            StatusFilter::WaitingOnCommand => "waiting on command",
             StatusFilter::Idle => "idle",
             StatusFilter::Close => "close",
         }
     }
 
-    /// Whether a session with `status` passes the filter.
-    pub fn matches(self, status: SessionStatus) -> bool {
+    /// Whether `session` passes the filter.
+    pub fn matches(self, session: &SessionSnapshot) -> bool {
+        let kind = StatusKind::of_session(session);
         match self {
             StatusFilter::All => true,
-            StatusFilter::OpenOnly => status.is_open(),
-            StatusFilter::WaitingForInput => status == SessionStatus::WaitingForInput,
-            StatusFilter::Working => status == SessionStatus::Working,
-            StatusFilter::Idle => status == SessionStatus::Idle,
-            StatusFilter::Close => status == SessionStatus::Close,
+            StatusFilter::OpenOnly => session.status.is_open(),
+            StatusFilter::WaitingForInput => kind == StatusKind::WaitingForInput,
+            StatusFilter::Working => kind == StatusKind::Working,
+            StatusFilter::WaitingOnCommand => kind == StatusKind::WaitingOnCommand,
+            StatusFilter::Idle => kind == StatusKind::Idle,
+            StatusFilter::Close => kind == StatusKind::Close,
         }
     }
 }
@@ -88,6 +95,8 @@ impl StatusFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::test_support::SessionBuilder;
+    use panoptes_dash_protocol::{SessionStatus, WaitingKind};
     use rstest::rstest;
 
     #[test]
@@ -105,6 +114,7 @@ mod tests {
             (StatusFilter::OpenOnly, "open"),
             (StatusFilter::WaitingForInput, "waiting for input"),
             (StatusFilter::Working, "working"),
+            (StatusFilter::WaitingOnCommand, "waiting on command"),
             (StatusFilter::Idle, "idle"),
             (StatusFilter::Close, "close"),
         ];
@@ -117,31 +127,35 @@ mod tests {
     }
 
     #[rstest]
+    #[case::waiting(SessionStatus::WaitingForInput, None)]
+    #[case::working(SessionStatus::Working, None)]
+    #[case::waiting_on_command(SessionStatus::Working, Some(WaitingKind::Command))]
+    #[case::idle(SessionStatus::Idle, None)]
+    #[case::close(SessionStatus::Close, None)]
     fn status_filter_matching(
-        #[values(
-            SessionStatus::WaitingForInput,
-            SessionStatus::Working,
-            SessionStatus::Idle,
-            SessionStatus::Close
-        )]
-        status: SessionStatus,
+        #[case] status: SessionStatus,
+        #[case] waiting_kind: Option<WaitingKind>,
     ) {
-        assert!(StatusFilter::All.matches(status));
-        assert_eq!(StatusFilter::OpenOnly.matches(status), status.is_open());
+        let mut session = SessionBuilder::new("s").status(status).build();
+        session.waiting_kind = waiting_kind;
+        let is_cmd = status == SessionStatus::Working && waiting_kind == Some(WaitingKind::Command);
+        assert!(StatusFilter::All.matches(&session));
+        assert_eq!(StatusFilter::OpenOnly.matches(&session), status.is_open());
         assert_eq!(
-            StatusFilter::WaitingForInput.matches(status),
+            StatusFilter::WaitingForInput.matches(&session),
             status == SessionStatus::WaitingForInput
         );
         assert_eq!(
-            StatusFilter::Working.matches(status),
-            status == SessionStatus::Working
+            StatusFilter::Working.matches(&session),
+            status == SessionStatus::Working && !is_cmd
         );
+        assert_eq!(StatusFilter::WaitingOnCommand.matches(&session), is_cmd);
         assert_eq!(
-            StatusFilter::Idle.matches(status),
+            StatusFilter::Idle.matches(&session),
             status == SessionStatus::Idle
         );
         assert_eq!(
-            StatusFilter::Close.matches(status),
+            StatusFilter::Close.matches(&session),
             status == SessionStatus::Close
         );
     }

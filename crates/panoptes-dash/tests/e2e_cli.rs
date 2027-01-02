@@ -493,3 +493,62 @@ fn cli_cross_session_panoptes_protocol_links_and_transcript() {
     let after_refusal = list_sessions(&rig, &["--plugin", plugin_str]);
     assert_eq!(after_refusal["links"][0]["message_count"], 2);
 }
+
+#[test]
+fn cli_simulated_claude_shell_status_reports_waiting_on_command_and_allows_send() {
+    let mut rig = SimRig::new();
+    let agent = rig.spawn_claude(SimClaudeOpts {
+        session_id: Some("e2e55555-0000-4000-8000-000000000005"),
+        prompt: Some("Watch pull request events"),
+        peer_name: Some("pr-watcher"),
+        ..Default::default()
+    });
+    let sid = agent.session_id().to_string();
+    let prefix = &sid[..8];
+
+    poll_until("simulated claude idle", Duration::from_secs(5), || {
+        let state = list_sessions(&rig, &[]);
+        find_session(&state, &sid)
+            .is_some_and(|s| s["status"] == "idle")
+            .then_some(())
+    });
+
+    agent.set_status("shell");
+    let state = poll_until(
+        "simulated claude waiting on command",
+        Duration::from_secs(5),
+        || {
+            let state = list_sessions(&rig, &[]);
+            let s = find_session(&state, &sid)?;
+            (s["status"] == "working" && s["waiting_kind"] == "command").then_some(state)
+        },
+    );
+    let session = find_session(&state, &sid).unwrap();
+    assert_eq!(session["status_detail"], "shell command");
+    assert_eq!(state["counts"]["working"], 1);
+    assert_eq!(state["counts"]["waiting_on_command"], 1);
+
+    let table = String::from_utf8(
+        rig.panoptes_cmd()
+            .args(["list"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        table.contains("◷ [waiting on command (shell command)]"),
+        "{table}"
+    );
+
+    // Sending to a session waiting on a command is still allowed.
+    let send_res = common::json_stdout(rig.panoptes_cmd().args([
+        "send",
+        prefix,
+        "status update please",
+        "--json",
+    ]));
+    assert_eq!(send_res["ok"], true, "{send_res}");
+}

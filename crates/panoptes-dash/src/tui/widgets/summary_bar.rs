@@ -56,7 +56,7 @@ fn session_covered_by_lines(session: &SessionSnapshot, lines: &[String]) -> bool
 /// session that is not yet described in the control plane's persisted summary.
 fn live_action_bullet(session: &SessionSnapshot) -> String {
     let label = short_peer_label(session);
-    let status = session.status.as_str();
+    let status = session.status_label();
     let detail = session
         .status_detail
         .as_deref()
@@ -549,6 +549,36 @@ mod tests {
                 "• minesweeper-b0: waiting for input (permission prompt) — Build minesweeper CLI game",
                 "• Idle: none",
             ]
+        );
+    }
+
+    #[test]
+    fn uncovered_worker_waiting_on_command_shows_waiting_on_command_label() {
+        let mut groups = TabGroupStore::new_in_memory();
+        groups.create_group("Backend").unwrap();
+        groups.set_control_plane("Backend", Some(cp())).unwrap();
+        let mut sessions = sample_sessions();
+        sessions[1].waiting_kind = Some(panoptes_dash_protocol::WaitingKind::Command);
+        sessions[1].status_detail = Some("shell command".into());
+        groups
+            .assign_session(
+                &sessions[1].agent_id,
+                &sessions[1].session_id,
+                Some("Backend"),
+            )
+            .unwrap();
+
+        let lines = resolved_summary_lines(
+            &ActiveTab::TabGroup("Backend".into()),
+            &groups,
+            &FactoryStore::new_in_memory(),
+            &GroupSummaryStore::new_in_memory(),
+            &sessions,
+        )
+        .unwrap();
+        assert_eq!(
+            lines[0],
+            "• snake-c9: waiting on command (shell command) — Snake game CLI tool"
         );
     }
 }

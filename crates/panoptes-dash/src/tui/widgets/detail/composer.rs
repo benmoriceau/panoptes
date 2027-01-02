@@ -1,10 +1,10 @@
 //! The message composer box: multi-line, display-width wrapped text with a block cursor.
 
+use crate::format::StatusKind;
 use crate::text::{char_width, truncate_end};
 use crate::tui::keymap::{COMPOSER, ComposerCommand, primary_key};
 use crate::tui::state::ComposerState;
 use crate::tui::theme::Theme;
-use panoptes_dash_protocol::SessionStatus;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span, Text};
@@ -120,8 +120,8 @@ pub fn composer_rows(text: &str, cursor: usize, width: usize) -> ComposerRows {
 pub struct MessageComposer<'a> {
     /// Text, cursor and error.
     pub composer: &'a ComposerState,
-    /// Status of the target session (a working session queues the message).
-    pub status: SessionStatus,
+    /// Display category of the target session (plain working queues the message).
+    pub kind: StatusKind,
     /// Colours.
     pub theme: &'a Theme,
 }
@@ -164,9 +164,9 @@ impl Widget for MessageComposer<'_> {
         } else {
             t.success
         };
-        let title = match self.status {
-            SessionStatus::Working => " ✉ Send Instruction (queues into working session) ",
-            SessionStatus::WaitingForInput => " ✉ Answer Question ",
+        let title = match self.kind {
+            StatusKind::Working => " ✉ Send Instruction (queues into working session) ",
+            StatusKind::WaitingForInput => " ✉ Answer Question ",
             _ => " ✉ Send Instruction ",
         };
         let mut block = Block::default()
@@ -322,7 +322,7 @@ mod tests {
         let state = ComposerState::default();
         let widget = MessageComposer {
             composer: &state,
-            status: SessionStatus::Idle,
+            kind: StatusKind::Idle,
             theme: &theme,
         };
         insta::assert_snapshot!(buffer_text(&render_widget(widget, 80, 4)));
@@ -335,10 +335,24 @@ mod tests {
         state.error = Some("message is empty".into());
         let widget = MessageComposer {
             composer: &state,
-            status: SessionStatus::Working,
+            kind: StatusKind::Working,
             theme: &theme,
         };
         insta::assert_snapshot!(buffer_text(&render_widget(widget, 60, 4)));
+    }
+
+    #[test]
+    fn waiting_on_command_uses_plain_send_instruction_title() {
+        let theme = Theme::default();
+        let state = composer("check status");
+        let widget = MessageComposer {
+            composer: &state,
+            kind: StatusKind::WaitingOnCommand,
+            theme: &theme,
+        };
+        let out = buffer_text(&render_widget(widget, 60, 4));
+        assert!(out.contains("✉ Send Instruction"), "got:\n{out}");
+        assert!(!out.contains("queues"), "got:\n{out}");
     }
 
     #[test]
@@ -347,7 +361,7 @@ mod tests {
         let state = composer("one\ntwo\nthree\nfour");
         let widget = MessageComposer {
             composer: &state,
-            status: SessionStatus::Idle,
+            kind: StatusKind::Idle,
             theme: &theme,
         };
         let out = buffer_text(&render_widget(widget, 30, 4));

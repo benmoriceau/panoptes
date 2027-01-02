@@ -83,6 +83,7 @@ fn session(id: &str) -> SessionSnapshot {
         title: "Task".into(),
         status: SessionStatus::Idle,
         status_detail: None,
+        waiting_kind: None,
         pending_question: None,
         cwd: None,
         // A PID the host must never type into: plugin-reported PIDs are not trusted.

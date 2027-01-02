@@ -1,7 +1,7 @@
-//! Coloured status pill: `◆ waiting for input`, `⠋ working`, `● idle`, `○ close`.
+//! Coloured status pill: `◆ waiting for input`, `⠋ working`, `◷ waiting on command`, `● idle`, `○ close`.
 
 use crate::tui::theme::Theme;
-use panoptes_dash_protocol::SessionStatus;
+use panoptes_dash_protocol::SessionSnapshot;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -10,16 +10,16 @@ use ratatui::widgets::Widget;
 /// A session status rendered as an icon plus label in the status colour.
 #[derive(Debug, Clone, Copy)]
 pub struct StatusBadge<'a> {
-    status: SessionStatus,
+    session: &'a SessionSnapshot,
     spinner_frame: usize,
     theme: &'a Theme,
 }
 
 impl<'a> StatusBadge<'a> {
-    /// Badge for `status`; `spinner_frame` animates the `working` icon.
-    pub fn new(status: SessionStatus, spinner_frame: usize, theme: &'a Theme) -> Self {
+    /// Badge for `session`; `spinner_frame` animates plain `working` sessions.
+    pub fn new(session: &'a SessionSnapshot, spinner_frame: usize, theme: &'a Theme) -> Self {
         Self {
-            status,
+            session,
             spinner_frame,
             theme,
         }
@@ -29,8 +29,9 @@ impl<'a> StatusBadge<'a> {
     pub fn span(&self) -> Span<'static> {
         Span::styled(
             self.theme
-                .status_badge_text(self.status, self.spinner_frame),
-            self.theme.bold(self.theme.status_color(self.status)),
+                .session_status_badge_text(self.session, self.spinner_frame),
+            self.theme
+                .bold(self.theme.session_status_color(self.session)),
         )
     }
 }
@@ -44,7 +45,8 @@ impl Widget for StatusBadge<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::test_support::{buffer_text, render_widget};
+    use crate::tui::test_support::{SessionBuilder, buffer_text, render_widget};
+    use panoptes_dash_protocol::{SessionStatus, WaitingKind};
     use rstest::rstest;
 
     #[rstest]
@@ -54,14 +56,32 @@ mod tests {
     #[case::close(SessionStatus::Close)]
     fn renders_icon_and_label(#[case] status: SessionStatus) {
         let theme = Theme::default();
-        let buf = render_widget(StatusBadge::new(status, 2, &theme), 22, 1);
+        let session = SessionBuilder::new("s").status(status).build();
+        let buf = render_widget(StatusBadge::new(&session, 2, &theme), 22, 1);
         insta::assert_snapshot!(format!("status_badge_{status:?}"), buffer_text(&buf));
+    }
+
+    #[test]
+    fn renders_waiting_on_command_without_spinner_and_in_cyan() {
+        let theme = Theme::default();
+        let session = SessionBuilder::new("s")
+            .status(SessionStatus::Working)
+            .waiting_kind(WaitingKind::Command)
+            .build();
+        let badge = StatusBadge::new(&session, 2, &theme);
+        assert_eq!(
+            badge.span().style.fg,
+            Some(theme.session_status_color(&session))
+        );
+        let buf = render_widget(badge, 24, 1);
+        insta::assert_snapshot!("status_badge_WaitingOnCommand", buffer_text(&buf));
     }
 
     #[test]
     fn badge_uses_status_colour() {
         let theme = Theme::default();
-        let span = StatusBadge::new(SessionStatus::Idle, 0, &theme).span();
-        assert_eq!(span.style.fg, Some(theme.status_color(SessionStatus::Idle)));
+        let session = SessionBuilder::new("s").status(SessionStatus::Idle).build();
+        let span = StatusBadge::new(&session, 0, &theme).span();
+        assert_eq!(span.style.fg, Some(theme.session_status_color(&session)));
     }
 }

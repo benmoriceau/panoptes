@@ -78,7 +78,7 @@ impl ViewOptions {
         app_created: &HashSet<SessionEndpoint>,
     ) -> bool {
         (!self.hide_closed || session.status.is_open())
-            && self.filter.matches(session.status)
+            && self.filter.matches(session)
             && (!self.app_created_only || app_created.contains(&endpoint_of(session)))
     }
 }

@@ -6,9 +6,12 @@ use super::transcript::TranscriptMetadata;
 use super::usage::{UsageLedger, build_session_usage};
 use super::{AGENT_DISPLAY_NAME, AGENT_ID};
 use panoptes_dash_protocol::title::{SessionTitleInputs, resolve_session_title};
-use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
+use panoptes_dash_protocol::{SessionSnapshot, SessionStatus, WaitingKind};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+
+/// How long an in-turn shell command must run before showing `waiting on command`.
+const IN_TURN_COMMAND_DELAY_MS: u64 = 10_000;
 
 /// Subagent transcript data folded into a parent session snapshot.
 #[derive(Default)]
@@ -38,23 +41,38 @@ impl LiveSession<'_> {
         let LiveStatus {
             mut status,
             mut detail,
+            mut waiting_kind,
         } = rec.live_status(self.alive);
         let mut pending_question = None;
         if self.alive
             && let Some(tr) = tr
         {
+            let waiting_on_command =
+                status == SessionStatus::Working && waiting_kind == Some(WaitingKind::Command);
             if tr.pending_question_tool_id.is_some() {
-                if status == SessionStatus::Idle {
+                if status == SessionStatus::Idle || waiting_on_command {
                     status = SessionStatus::WaitingForInput;
                     detail = Some("question prompt".to_string());
+                    waiting_kind = None;
                 }
                 pending_question = tr.pending_question.clone();
-            } else if status == SessionStatus::Idle && tr.pending_question.is_some() {
+            } else if (status == SessionStatus::Idle || waiting_on_command)
+                && tr.pending_question.is_some()
+            {
                 status = SessionStatus::WaitingForInput;
                 detail = None;
+                waiting_kind = None;
                 pending_question = tr.pending_question.clone();
             } else if status == SessionStatus::WaitingForInput {
                 pending_question = tr.pending_question.clone();
+            } else if status == SessionStatus::Working
+                && waiting_kind.is_none()
+                && tr.oldest_pending_bash_ms().is_some_and(|started| {
+                    now_ms.saturating_sub(started) >= IN_TURN_COMMAND_DELAY_MS
+                })
+            {
+                waiting_kind = Some(WaitingKind::Command);
+                detail = Some("shell command".to_string());
             }
         }
         let (usage, subagent_cost_usd) = build_session_usage(
@@ -80,6 +98,7 @@ impl LiveSession<'_> {
             title: resolve_title(Some(rec), tr),
             status,
             status_detail: detail,
+            waiting_kind,
             pending_question,
             cwd: rec.cwd.clone().or_else(|| tr.and_then(|t| t.cwd.clone())),
             pid: self.alive.then_some(rec.pid),
@@ -124,6 +143,7 @@ impl ClosedSession<'_> {
             title: resolve_title(None, Some(tr)),
             status: SessionStatus::Close,
             status_detail: None,
+            waiting_kind: None,
             pending_question: None,
             cwd: tr.cwd.clone(),
             pid: None,
@@ -542,5 +562,123 @@ mod tests {
             snapshot.pending_question.as_deref(),
             Some("Keep backwards compatibility?")
         );
+    }
+
+    #[test]
+    fn live_snapshot_marks_shell_status_as_waiting_on_command() {
+        let record = PidSessionRecord {
+            pid: 42,
+            status: Some("shell".into()),
+            ..PidSessionRecord::default()
+        };
+        let snapshot = LiveSession {
+            record: &record,
+            alive: true,
+            transcript: None,
+            subagents: SubagentData::default(),
+        }
+        .snapshot(&ModelCatalog::default(), 0);
+        assert_eq!(snapshot.status, SessionStatus::Working);
+        assert_eq!(snapshot.status_detail.as_deref(), Some("shell command"));
+        assert_eq!(snapshot.waiting_kind, Some(WaitingKind::Command));
+    }
+
+    #[test]
+    fn plain_text_question_wins_over_running_shell_command_without_status_detail() {
+        let record = PidSessionRecord {
+            pid: 42,
+            status: Some("shell".into()),
+            ..PidSessionRecord::default()
+        };
+        let tr = TranscriptMetadata {
+            pending_question: Some("Which region should I deploy to?".into()),
+            ..TranscriptMetadata::default()
+        };
+        let snapshot = LiveSession {
+            record: &record,
+            alive: true,
+            transcript: Some(&tr),
+            subagents: SubagentData::default(),
+        }
+        .snapshot(&ModelCatalog::default(), 0);
+        assert_eq!(snapshot.status, SessionStatus::WaitingForInput);
+        assert_eq!(snapshot.status_detail, None);
+        assert_eq!(snapshot.waiting_kind, None);
+        assert_eq!(
+            snapshot.pending_question.as_deref(),
+            Some("Which region should I deploy to?")
+        );
+    }
+
+    #[test]
+    fn question_tool_wins_over_running_shell_command_with_blocking_detail() {
+        let record = PidSessionRecord {
+            pid: 42,
+            status: Some("shell".into()),
+            ..PidSessionRecord::default()
+        };
+        let tr = TranscriptMetadata {
+            pending_question_tool_id: Some("ask-2".into()),
+            pending_question: Some("Proceed with rollout?".into()),
+            ..TranscriptMetadata::default()
+        };
+        let snapshot = LiveSession {
+            record: &record,
+            alive: true,
+            transcript: Some(&tr),
+            subagents: SubagentData::default(),
+        }
+        .snapshot(&ModelCatalog::default(), 0);
+        assert_eq!(snapshot.status, SessionStatus::WaitingForInput);
+        assert_eq!(snapshot.status_detail.as_deref(), Some("question prompt"));
+        assert_eq!(snapshot.waiting_kind, None);
+        assert_eq!(
+            snapshot.pending_question.as_deref(),
+            Some("Proceed with rollout?")
+        );
+    }
+
+    #[test]
+    fn busy_session_with_unanswered_bash_waits_for_ten_second_delay() {
+        use super::super::transcript::PendingToolCall;
+        use std::collections::HashMap;
+
+        let record = PidSessionRecord {
+            pid: 42,
+            status: Some("busy".into()),
+            ..PidSessionRecord::default()
+        };
+        let started = 1_700_000_000_000;
+        let tr = TranscriptMetadata {
+            pending_tool_calls: HashMap::from([(
+                "bash-1".into(),
+                PendingToolCall {
+                    name: "Bash".into(),
+                    started_at_ms: Some(started),
+                },
+            )]),
+            ..TranscriptMetadata::default()
+        };
+        let poll_at = |now_ms| {
+            LiveSession {
+                record: &record,
+                alive: true,
+                transcript: Some(&tr),
+                subagents: SubagentData::default(),
+            }
+            .snapshot(&ModelCatalog::default(), now_ms)
+        };
+
+        // Just below 10 seconds: stays plain working.
+        let early = poll_at(started + IN_TURN_COMMAND_DELAY_MS - 1);
+        assert_eq!(early.status, SessionStatus::Working);
+        assert_eq!(early.waiting_kind, None);
+        assert_eq!(early.status_detail, None);
+
+        // At 10 seconds: shows waiting on command.
+        let ready = poll_at(started + IN_TURN_COMMAND_DELAY_MS);
+        assert_eq!(ready.status, SessionStatus::Working);
+        assert_eq!(ready.waiting_kind, Some(WaitingKind::Command));
+        assert_eq!(ready.status_detail.as_deref(), Some("shell command"));
     }
 }

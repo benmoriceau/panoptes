@@ -490,7 +490,7 @@ impl AntigravityState {
     ) -> Result<SendMessageResult, SendError> {
         let app_dirs = discover_app_dirs(&self.root_dir)
             .map_err(|err| SendError::Delivery(format!("cannot inspect Antigravity dir: {err}")))?;
-        let verify = || verify_send_target(&app_dirs, &*self.env.runner, session);
+        let verify = || verify_send_target(&app_dirs, &*self.env.runner, session, self.now_ms());
         (self.env.deliver)(message, &verify)
     }
 
@@ -590,7 +590,12 @@ impl AntigravityState {
             .checked_reopen(session, reopen)
             .map_err(RestartSessionError::InvalidEffort)?;
         if session.status.is_open()
-            && let Some(verified) = unless_exited(verify_send_target(&app_dirs, runner, session))?
+            && let Some(verified) = unless_exited(verify_send_target(
+                &app_dirs,
+                runner,
+                session,
+                self.now_ms(),
+            ))?
             && let Some(pid) = verified.pid
         {
             verify_restart_target(&app_dirs, runner, session, pid)?;
@@ -673,7 +678,7 @@ impl AntigravityState {
         let app_dirs = discover_app_dirs(&self.root_dir).map_err(|err| {
             SetModelError::Failed(format!("cannot inspect Antigravity dir: {err}"))
         })?;
-        let verify = || verify_send_target(&app_dirs, &*self.env.runner, session);
+        let verify = || verify_send_target(&app_dirs, &*self.env.runner, session, self.now_ms());
         let command = sanitize_message(&format!("/model {slug}"))?;
         let sent = (self.env.deliver)(&command, &verify)?;
         Ok(SetModelResult {

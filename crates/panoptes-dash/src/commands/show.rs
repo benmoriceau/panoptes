@@ -61,7 +61,7 @@ fn write_header<W: Write>(w: &mut W, session: &SessionSnapshot) -> io::Result<()
         "{} | {} | status: {}",
         session.agent_display_name,
         session.session_id,
-        session.status.as_str()
+        session.status_label()
     )?;
     writeln!(w, "Title: {}", session.title)?;
     if let Some(question) = &session.pending_question {
@@ -210,5 +210,17 @@ mod tests {
             out.ends_with("[You]\nrun it\n\ttwice\n  * [Bash] ok\n\n"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn header_uses_waiting_on_command_status_label() {
+        use panoptes_dash_protocol::{SessionStatus, WaitingKind};
+
+        let s = session("s1")
+            .status(SessionStatus::Working)
+            .waiting_kind(WaitingKind::Command)
+            .build();
+        let out = render(&s, &conversation(vec![]));
+        assert!(out.contains("status: waiting on command\n"), "{out}");
     }
 }

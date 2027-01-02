@@ -53,6 +53,7 @@
 //!             title: "Fix the login bug".into(),
 //!             status: SessionStatus::Working,
 //!             status_detail: None,
+//!             waiting_kind: None,
 //!             pending_question: None,
 //!             cwd: Some("/src/app".into()),
 //!             pid: None,
@@ -353,6 +354,26 @@ pub struct SessionUsage {
     pub model: Option<String>,
 }
 
+/// What kind of wait a session is in, refining [`SessionSnapshot::status`].
+///
+/// [`Self::Approval`] and [`Self::Choice`] apply only to [`SessionStatus::WaitingForInput`];
+/// [`Self::Command`] applies only to [`SessionStatus::Working`]. The engine clears any other
+/// combination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum WaitingKind {
+    /// Waiting for the user to approve a tool call, plan, or permission prompt.
+    Approval,
+    /// Waiting for the user to answer a question or choose an option.
+    Choice,
+    /// Waiting for a shell command to finish; no user action is required.
+    Command,
+    /// A kind this version of the protocol does not know (serialized as `"unknown"`).
+    #[serde(other)]
+    Unknown,
+}
+
 /// Normalized snapshot of a single coding-agent session.
 ///
 /// Only the identifiers, `title`, `status` and `updated_at_ms` are required on the wire:
@@ -393,6 +414,9 @@ pub struct SessionSnapshot {
     /// Extra detail about the status, e.g. `"permission prompt"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_detail: Option<String>,
+    /// What the session is waiting on, refining [`Self::status`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_kind: Option<WaitingKind>,
     /// Pending question the agent asked the user that needs an answer, if any.
     ///
     /// Populated for explicit question tools (such as `ask_question` / `AskUserQuestion`) and
@@ -423,6 +447,19 @@ pub struct SessionSnapshot {
     /// Free-form, agent-specific extra fields.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, serde_json::Value>,
+}
+
+impl SessionSnapshot {
+    /// Human-readable status label, returning `"waiting on command"` when a working session
+    /// is waiting on a command and [`SessionStatus::as_str`] otherwise.
+    pub fn status_label(&self) -> &'static str {
+        if self.status == SessionStatus::Working && self.waiting_kind == Some(WaitingKind::Command)
+        {
+            "waiting on command"
+        } else {
+            self.status.as_str()
+        }
+    }
 }
 
 /// Identifies a specific session endpoint inside a communication link or group.
@@ -490,8 +527,11 @@ pub struct StatusCounts {
     pub total: usize,
     /// Sessions in [`SessionStatus::WaitingForInput`].
     pub waiting_for_input: usize,
-    /// Sessions in [`SessionStatus::Working`].
+    /// Sessions in [`SessionStatus::Working`], including those waiting on a command.
     pub working: usize,
+    /// Working sessions whose `waiting_kind` is [`WaitingKind::Command`].
+    #[serde(default)]
+    pub waiting_on_command: usize,
     /// Sessions in [`SessionStatus::Idle`].
     pub idle: usize,
     /// Sessions in [`SessionStatus::Close`].
@@ -508,7 +548,12 @@ impl StatusCounts {
         for session in sessions {
             match session.status {
                 SessionStatus::WaitingForInput => counts.waiting_for_input += 1,
-                SessionStatus::Working => counts.working += 1,
+                SessionStatus::Working => {
+                    counts.working += 1;
+                    if session.waiting_kind == Some(WaitingKind::Command) {
+                        counts.waiting_on_command += 1;
+                    }
+                }
                 SessionStatus::Idle => counts.idle += 1,
                 SessionStatus::Close => counts.close += 1,
                 SessionStatus::Unknown => {}
@@ -1134,6 +1179,7 @@ pub(crate) mod test_support {
             title: format!("Title {id}"),
             status,
             status_detail: None,
+            waiting_kind: None,
             pending_question: None,
             cwd: None,
             pid: None,
@@ -1394,10 +1440,109 @@ mod tests {
             total: 6,
             waiting_for_input: 2,
             working: 1,
+            waiting_on_command: 0,
             idle: 1,
             close: 2,
         };
         assert_eq!(StatusCounts::from_sessions(&sessions), expected);
+    }
+
+    #[test]
+    fn status_counts_include_waiting_on_command_inside_working() {
+        let mut cmd = session("cmd", SessionStatus::Working);
+        cmd.waiting_kind = Some(WaitingKind::Command);
+        // A non-working session with Command is not counted as waiting on command.
+        let mut mismatched = session("idle-cmd", SessionStatus::Idle);
+        mismatched.waiting_kind = Some(WaitingKind::Command);
+        let sessions = [session("w", SessionStatus::Working), cmd, mismatched];
+        assert_eq!(
+            StatusCounts::from_sessions(&sessions),
+            StatusCounts {
+                total: 3,
+                waiting_for_input: 0,
+                working: 2,
+                waiting_on_command: 1,
+                idle: 1,
+                close: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn old_status_counts_json_without_waiting_on_command_defaults_to_zero() {
+        let counts: StatusCounts = serde_json::from_value(json!({
+            "total": 2,
+            "waiting_for_input": 0,
+            "working": 1,
+            "idle": 1,
+            "close": 0
+        }))
+        .unwrap();
+        assert_eq!(counts.waiting_on_command, 0);
+    }
+
+    #[rstest]
+    #[case(WaitingKind::Approval, "approval")]
+    #[case(WaitingKind::Choice, "choice")]
+    #[case(WaitingKind::Command, "command")]
+    #[case(WaitingKind::Unknown, "unknown")]
+    fn waiting_kind_wire_round_trip(#[case] kind: WaitingKind, #[case] wire: &str) {
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(wire));
+        let decoded: WaitingKind = serde_json::from_value(json!(wire)).unwrap();
+        assert_eq!(decoded, kind);
+    }
+
+    #[rstest]
+    #[case::unknown_variant("queued")]
+    #[case::explicit("unknown")]
+    fn unknown_waiting_kind_decodes_to_unknown(#[case] raw: &str) {
+        let decoded: WaitingKind = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(decoded, WaitingKind::Unknown);
+    }
+
+    #[test]
+    fn old_session_json_without_waiting_kind_decodes_none_and_omits_it() {
+        let old = json!({
+            "session_id": "s-old",
+            "agent_id": "ag",
+            "agent_display_name": "Agent",
+            "title": "Old",
+            "status": "working",
+            "updated_at_ms": 100
+        });
+        let snap: SessionSnapshot = serde_json::from_value(old).unwrap();
+        assert_eq!(snap.waiting_kind, None);
+        let serialized = serde_json::to_value(&snap).unwrap();
+        assert!(serialized.get("waiting_kind").is_none());
+    }
+
+    #[rstest]
+    #[case(
+        SessionStatus::Working,
+        Some(WaitingKind::Command),
+        "waiting on command"
+    )]
+    #[case(SessionStatus::Working, None, "working")]
+    #[case(SessionStatus::Working, Some(WaitingKind::Approval), "working")]
+    #[case(SessionStatus::Idle, Some(WaitingKind::Command), "idle")]
+    #[case(
+        SessionStatus::WaitingForInput,
+        Some(WaitingKind::Approval),
+        "waiting for input"
+    )]
+    #[case(
+        SessionStatus::WaitingForInput,
+        Some(WaitingKind::Choice),
+        "waiting for input"
+    )]
+    fn session_status_label(
+        #[case] status: SessionStatus,
+        #[case] kind: Option<WaitingKind>,
+        #[case] expected: &str,
+    ) {
+        let mut s = session("s", status);
+        s.waiting_kind = kind;
+        assert_eq!(s.status_label(), expected);
     }
 
     #[test]

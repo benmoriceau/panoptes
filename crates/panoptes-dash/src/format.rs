@@ -2,19 +2,22 @@
 //! counts, USD costs, relative ages, wall-clock times and home-relative paths.
 
 use chrono::{DateTime, Local, Utc};
-use panoptes_dash_protocol::{SessionStatus, SessionUsage};
+use panoptes_dash_protocol::{SessionSnapshot, SessionStatus, SessionUsage, WaitingKind};
 
 /// How a session status is displayed.
 ///
-/// [`StatusKind::of`] is the only place that matches on the protocol's [`SessionStatus`]; the
-/// CLI and the TUI theme work with this closed enum instead, so a status added upstream shows
-/// up as [`StatusKind::Unknown`] rather than breaking every match.
+/// [`StatusKind::of_session`] (and [`StatusKind::of`]) is the only place that maps the
+/// protocol's [`SessionStatus`] and [`WaitingKind`] to display categories; the CLI and the
+/// TUI theme work with this closed enum instead, so a status added upstream shows up as
+/// [`StatusKind::Unknown`] rather than breaking every match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StatusKind {
     /// Blocked on the user (permission prompt, question…).
     WaitingForInput,
     /// Busy.
     Working,
+    /// Waiting for a shell command to finish; no user action is required.
+    WaitingOnCommand,
     /// Ready for the next prompt.
     Idle,
     /// Ended.
@@ -24,7 +27,7 @@ pub enum StatusKind {
 }
 
 impl StatusKind {
-    /// The display category of `status`.
+    /// The display category of `status` alone (without [`WaitingKind`]).
     pub fn of(status: SessionStatus) -> Self {
         match status {
             SessionStatus::WaitingForInput => Self::WaitingForInput,
@@ -37,28 +40,28 @@ impl StatusKind {
         }
     }
 
-    /// Plain-text icon: `◆` waiting, `⚙` working, `●` idle, `○` closed, `?` unknown.
+    /// The display category of `session`, factoring in [`SessionSnapshot::waiting_kind`].
+    pub fn of_session(session: &SessionSnapshot) -> Self {
+        if session.status == SessionStatus::Working
+            && session.waiting_kind == Some(WaitingKind::Command)
+        {
+            Self::WaitingOnCommand
+        } else {
+            Self::of(session.status)
+        }
+    }
+
+    /// Plain-text icon: `◆` waiting, `⚙` working, `◷` on command, `●` idle, `○` closed, `?` unknown.
     pub fn icon(self) -> &'static str {
         match self {
             Self::WaitingForInput => "◆",
             Self::Working => "⚙",
+            Self::WaitingOnCommand => "◷",
             Self::Idle => "●",
             Self::Close => "○",
             Self::Unknown => "?",
         }
     }
-}
-
-/// Plain-text icon of a session status (see [`StatusKind::icon`]), shared by the CLI tables
-/// and the TUI theme.
-// TODO(merge): `commands/list.rs::status_icon` duplicates this mapping; point it here and drop
-// this `allow`.
-#[allow(
-    dead_code,
-    reason = "commands/list.rs switches to this mapping at merge time"
-)]
-pub fn status_icon(status: SessionStatus) -> &'static str {
-    StatusKind::of(status).icon()
 }
 
 /// One display tier of [`format_tokens`]: values are rounded to `decimals` places of
@@ -288,18 +291,27 @@ mod tests {
     use rstest::rstest;
 
     #[rstest]
-    #[case::waiting(SessionStatus::WaitingForInput, StatusKind::WaitingForInput, "◆")]
-    #[case::working(SessionStatus::Working, StatusKind::Working, "⚙")]
-    #[case::idle(SessionStatus::Idle, StatusKind::Idle, "●")]
-    #[case::close(SessionStatus::Close, StatusKind::Close, "○")]
-    #[case::unknown(SessionStatus::Unknown, StatusKind::Unknown, "?")]
+    #[case::waiting(SessionStatus::WaitingForInput, None, StatusKind::WaitingForInput, "◆")]
+    #[case::working(SessionStatus::Working, None, StatusKind::Working, "⚙")]
+    #[case::waiting_on_command(
+        SessionStatus::Working,
+        Some(WaitingKind::Command),
+        StatusKind::WaitingOnCommand,
+        "◷"
+    )]
+    #[case::idle(SessionStatus::Idle, None, StatusKind::Idle, "●")]
+    #[case::close(SessionStatus::Close, None, StatusKind::Close, "○")]
+    #[case::unknown(SessionStatus::Unknown, None, StatusKind::Unknown, "?")]
     fn status_kinds_and_icons(
         #[case] status: SessionStatus,
+        #[case] waiting_kind: Option<WaitingKind>,
         #[case] kind: StatusKind,
         #[case] icon: &str,
     ) {
-        assert_eq!(StatusKind::of(status), kind);
-        assert_eq!(status_icon(status), icon);
+        let mut s = crate::test_support::session("s").status(status).build();
+        s.waiting_kind = waiting_kind;
+        assert_eq!(StatusKind::of_session(&s), kind);
+        assert_eq!(kind.icon(), icon);
     }
 
     #[rstest]

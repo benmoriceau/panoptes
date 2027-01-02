@@ -14,6 +14,7 @@ Text fields carry no terminal escape sequences or control characters, except new
     "total": 5,
     "waiting_for_input": 0,
     "working": 0,
+    "waiting_on_command": 0,
     "idle": 3,
     "close": 2
   },
@@ -24,7 +25,7 @@ Text fields carry no terminal escape sequences or control characters, except new
 }
 ```
 
-Note: `errors` is omitted when empty. An entry that starts with a provider's `agent_id` means that its sessions (or, if it mentions links, its links) may be missing or out of date.
+Note: `counts.waiting_on_command` counts the `working` sessions that wait for a command; they are part of `counts.working`. `errors` is omitted when empty. An entry that starts with a provider's `agent_id` means that its sessions (or, if it mentions links, its links) may be missing or out of date.
 
 ## `SessionSnapshot`
 
@@ -36,6 +37,7 @@ Note: `errors` is omitted when empty. An entry that starts with a provider's `ag
 | `title` | `string` | Resolved task title / summary (at most 128 characters) |
 | `status` | `string` | Exact enum string: `"waiting for input"`, `"working"`, `"idle"`, or `"close"` |
 | `status_detail` | `string?` | Optional blocker/activity detail (e.g. `"permission prompt"`, `"shell command"`, `"process exited"`) |
+| `waiting_kind` | `string?` | What the session waits on: `"command"` on a `working` session that only waits for a shell command (omitted otherwise). `"approval"` and `"choice"` are reserved for `waiting for input` |
 | `pending_question` | `string?` | Optional pending question the agent asked the user (via a question tool or a plain-text reply without requiring tool output) |
 | `cwd` | `string?` | Working directory |
 | `pid` | `u32?` | Live OS process ID (omitted when closed) |

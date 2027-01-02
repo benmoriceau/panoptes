@@ -12,7 +12,7 @@ use panoptes_dash_core::provider_support::text::clean_prompt_text;
 use panoptes_dash_protocol::title::{
     SessionTitleInputs, contains_worker_registration, resolve_session_title,
 };
-use panoptes_dash_protocol::{SessionSnapshot, SessionStatus};
+use panoptes_dash_protocol::{SessionSnapshot, SessionStatus, WaitingKind};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 /// listed (as closed, "process exited") even when `recent_hours` would hide it, including in
 /// live-only mode. After that it ages out like any other closed session.
 const STALE_RUNNING_GRACE_MS: u64 = 3_600_000;
+
+/// How long an in-turn shell command must run before showing `waiting on command`.
+const IN_TURN_COMMAND_DELAY_MS: u64 = 10_000;
 
 /// Which Antigravity product surface owns a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,15 +94,17 @@ pub(super) fn is_db_active(row: &DbSummaryRow) -> bool {
             || row.has_waiting_steps)
 }
 
-/// Resolved live status, optional detail, and optional pending question.
+/// Resolved live status, optional detail, optional waiting kind, and optional pending question.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ResolvedStatus {
     pub status: SessionStatus,
     pub detail: Option<String>,
+    pub waiting_kind: Option<WaitingKind>,
     pub pending_question: Option<String>,
 }
 
-/// Resolves live status, optional detail, and optional pending question for an open session.
+/// Resolves live status, optional detail, optional waiting kind, and optional pending question
+/// for an open session.
 ///
 /// Invariant: whenever [`SessionStatus::WaitingForInput`] is returned for a blocking
 /// confirmation/dialog prompt, `detail` is `Some(non_empty)` so `terminal::ensure_sendable`
@@ -109,10 +114,12 @@ pub(super) struct ResolvedStatus {
 pub(super) fn resolve_live_status(
     db: Option<&DbSummaryRow>,
     transcript: Option<&TranscriptMetadata>,
+    now_ms: u64,
 ) -> ResolvedStatus {
-    let resolved = |status, detail, pending_question| ResolvedStatus {
+    let resolved = |status, detail, waiting_kind, pending_question| ResolvedStatus {
         status,
         detail,
+        waiting_kind,
         pending_question,
     };
 
@@ -122,12 +129,13 @@ pub(super) fn resolve_live_status(
                 Some(tool) if !tool.is_empty() => format!("confirm {tool}"),
                 _ => "tool confirmation".to_string(),
             };
-            return resolved(SessionStatus::WaitingForInput, Some(detail), None);
+            return resolved(SessionStatus::WaitingForInput, Some(detail), None, None);
         }
         if tr.awaiting_question {
             return resolved(
                 SessionStatus::WaitingForInput,
                 Some("question prompt".to_string()),
+                None,
                 tr.pending_question.clone(),
             );
         }
@@ -135,6 +143,7 @@ pub(super) fn resolve_live_status(
             return resolved(
                 SessionStatus::WaitingForInput,
                 Some("plan approval".to_string()),
+                None,
                 None,
             );
         }
@@ -145,11 +154,33 @@ pub(super) fn resolve_live_status(
             Some(tool) if !tool.is_empty() => format!("confirm {tool}"),
             _ => "tool confirmation".to_string(),
         };
-        return resolved(SessionStatus::WaitingForInput, Some(detail), None);
+        return resolved(SessionStatus::WaitingForInput, Some(detail), None, None);
     }
 
     if db.is_some_and(|r| !r.killed && r.status == "CASCADE_RUN_STATUS_CANCELING") {
-        return resolved(SessionStatus::Working, Some("cancelling".to_string()), None);
+        return resolved(
+            SessionStatus::Working,
+            Some("cancelling".to_string()),
+            None,
+            None,
+        );
+    }
+
+    if db.is_some_and(is_db_active)
+        && let Some(tr) = transcript
+        && tr.is_waiting_on_background_command()
+    {
+        if tr.awaiting_text_answer
+            && let Some(question) = tr.pending_question.clone()
+        {
+            return resolved(SessionStatus::WaitingForInput, None, None, Some(question));
+        }
+        return resolved(
+            SessionStatus::Working,
+            Some("shell command".to_string()),
+            Some(WaitingKind::Command),
+            None,
+        );
     }
 
     let tr_running = transcript
@@ -158,25 +189,33 @@ pub(super) fn resolve_live_status(
     let tr_mid_turn_ahead =
         transcript.is_some_and(|tr| tr.is_mid_turn() && is_transcript_ahead_of_db(tr, db));
     if db.is_some_and(is_db_active) || tr_running || tr_mid_turn_ahead {
-        let detail = transcript
-            .filter(|t| {
-                (t.last_step_type.as_deref() == Some("RUN_COMMAND")
-                    && t.last_step_status.as_deref() == Some("RUNNING"))
-                    || (t.pending_tool_results > 0
-                        && t.last_tool_name.as_deref() == Some("run_command"))
-            })
-            .map(|_| "shell command".to_string());
-        return resolved(SessionStatus::Working, detail, None);
+        let long_command = transcript
+            .and_then(TranscriptMetadata::oldest_pending_command_ms)
+            .is_some_and(|started| now_ms.saturating_sub(started) >= IN_TURN_COMMAND_DELAY_MS);
+        let waiting_kind = long_command.then_some(WaitingKind::Command);
+        let detail = if long_command {
+            Some("shell command".to_string())
+        } else {
+            transcript
+                .filter(|t| {
+                    (t.last_step_type.as_deref() == Some("RUN_COMMAND")
+                        && t.last_step_status.as_deref() == Some("RUNNING"))
+                        || (t.pending_tool_results > 0
+                            && t.last_tool_name.as_deref() == Some("run_command"))
+                })
+                .map(|_| "shell command".to_string())
+        };
+        return resolved(SessionStatus::Working, detail, waiting_kind, None);
     }
 
     if let Some(question) = transcript
         .filter(|tr| tr.awaiting_text_answer)
         .and_then(|tr| tr.pending_question.clone())
     {
-        return resolved(SessionStatus::WaitingForInput, None, Some(question));
+        return resolved(SessionStatus::WaitingForInput, None, None, Some(question));
     }
 
-    resolved(SessionStatus::Idle, None, None)
+    resolved(SessionStatus::Idle, None, None, None)
 }
 
 fn is_transcript_ahead_of_db(tr: &TranscriptMetadata, db: Option<&DbSummaryRow>) -> bool {
@@ -302,13 +341,19 @@ pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapsho
         }
     }
 
-    let (status, status_detail, pending_question) = if is_live {
-        let live = resolve_live_status(input.db, input.transcript);
-        (live.status, live.detail, live.pending_question)
+    let (status, status_detail, waiting_kind, pending_question) = if is_live {
+        let live = resolve_live_status(input.db, input.transcript, input.now_ms);
+        (
+            live.status,
+            live.detail,
+            live.waiting_kind,
+            live.pending_question,
+        )
     } else {
         (
             SessionStatus::Close,
             stale_running.then(|| "process exited".to_string()),
+            None,
             None,
         )
     };
@@ -352,6 +397,7 @@ pub(super) fn build_snapshot(input: CandidateInputs<'_>) -> Option<RankedSnapsho
             title,
             status,
             status_detail,
+            waiting_kind,
             pending_question,
             cwd,
             pid,
