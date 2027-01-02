@@ -248,6 +248,18 @@ Each entry of `factories` in `show` has the same `cwd`, `agent_id`, `model`, `ef
 
 Each list is omitted when empty.
 
+`export` prints `{ "path": "/path/to/Acme.blueprint.json", "blueprint": "Acme" }`, and `import` prints the saved blueprint, as `create` does. The exported file wraps that blueprint:
+
+```json
+{
+  "format": "panoptes-factory-blueprint",
+  "version": 1,
+  "blueprint": { "name": "Acme", "cwd": "/path/to/repo", "agent_id": "claude-code", "units": [] }
+}
+```
+
+`blueprint` has the fields of the example above. The file is at most 1 MiB: `export` refuses to write a larger one and `import` to read one. `import` also refuses another `format` or a newer `version`.
+
 `start` and `start-missing` print what this call launched:
 
 ```json
