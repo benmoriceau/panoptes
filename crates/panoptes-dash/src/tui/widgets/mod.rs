@@ -19,6 +19,7 @@ pub mod session_tile;
 pub mod status_badge;
 pub mod summary_bar;
 pub mod tab_bar;
+pub mod text_box;
 pub mod text_input;
 pub mod tile_grid;
 pub mod usage_line;

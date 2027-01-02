@@ -52,7 +52,7 @@ impl NewTabGroupModal<'_> {
                 label: &full_label,
                 theme: t,
             }
-            .line();
+            .line(width);
         }
         let full_label = format!("  {label}");
         let value_width = width.saturating_sub(full_label.len());

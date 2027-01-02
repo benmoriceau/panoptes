@@ -23,6 +23,8 @@ Every type below is defined in [`crates/panoptes-dash-protocol/src/lib.rs`](../c
 
 Displayed strings may contain anything, but the core removes terminal escape sequences and control characters from them. Newlines and tabs are kept in `ConversationMessage::content` and become spaces in one-line fields such as `title`. Identifiers are never altered, so they must not contain control characters: a plugin whose `agent_id` does is refused at the handshake, and sessions and transcripts whose `agent_id` or `session_id` does are ignored.
 
+The core also shortens these names to 128 characters (`MAX_TITLE_CHARS`), ending a cut one with `…`: `SessionSnapshot.title`, `agent_display_name` and `peer_name`, `ProviderManifest.display_name`, `ProviderQuota.label`, `ModelOption.display_name` and `ConversationMessage.label`. Identifiers are not shortened.
+
 ### 2.1 `ProviderManifest`
 
 Identifies an agent provider (returned by `agent.handshake`, and listed in `DashboardState::providers`).
@@ -39,7 +41,7 @@ Identifies an agent provider (returned by `agent.handshake`, and listed in `Dash
 | `supports_resume_session` | `bool` | Optional (`false`) | Provider implements `agent.resume_session`. Dashboard only resumes closed sessions of providers with this flag (`s` on a closed tile, `panoptes resume`). |
 | `supports_restart_session` | `bool` | Optional (`false`) | Provider implements `agent.restart_session`. Dashboard only restarts sessions of providers with this flag (`R`, `panoptes restart`). |
 | `supports_model_selection` | `bool` | Optional (`false`) | Provider implements `agent.set_model`, and optionally `agent.list_models`. |
-| `supports_set_title` | `bool` | Optional (`false`) | Provider implements `agent.set_title` to update a session's concise functional title (max 5 words). |
+| `supports_set_title` | `bool` | Optional (`false`) | Provider implements `agent.set_title` to update a session's concise functional title (max 5 words and 128 characters). |
 | `supports_subagent_block` | `bool` | Optional (`false`) | The agent itself enforces `allow_subagents: false` of `agent.start_session`. Without it, users are warned that sub-agents are off only by a rule in the prompt. |
 
 ### 2.2 `SessionStatus`
@@ -82,7 +84,7 @@ Normalized snapshot of a single coding-agent session. Only `session_id`, `agent_
 
 Every provider (built-in or 3rd-party plugin) populates `SessionSnapshot.title` using the shared protocol rules in `panoptes_dash_protocol::title`:
 
-- **Explicit functional titles (`agent.set_title` / `panoptes title set`)**: Coding agents (especially orchestrator workers once they know their task) and users can set a concise functional role title of at most 5 words (`MAX_TITLE_WORDS = 5`, validated by `validate_session_title`). Providers with `supports_set_title: true` receive `agent.set_title` (`SetTitleParams { session_id, title }` → `SetTitleResult { ok, detail }`); `panoptes` also persists overrides atomically in `<config_dir>/panoptes/titles.json` so every coding agent gets live functional titles.
+- **Explicit functional titles (`agent.set_title` / `panoptes title set`)**: Coding agents (especially orchestrator workers once they know their task) and users can set a concise functional role title of at most 5 words and 128 characters (`MAX_TITLE_WORDS = 5`, `MAX_TITLE_CHARS = 128`; `validate_session_title` refuses a longer one). A longer title saved in `titles.json` by an earlier version is shortened when it is loaded. Providers with `supports_set_title: true` receive `agent.set_title` (`SetTitleParams { session_id, title }` → `SetTitleResult { ok, detail }`); `panoptes` also persists overrides atomically in `<config_dir>/panoptes/titles.json` so every coding agent gets live functional titles.
 - **Worker registration marker**: When `panoptes` launches a worker session inside a tab group that has a Control Plane (orchestrator), the initial prompt includes a line starting with `[Group Control Plane]` (`WORKER_REGISTRATION_PREFIX`).
 - **Worker sessions (not the Control Plane itself)**: When a session's first user prompt contains `[Group Control Plane]`, the coding agent's auto-generated title from that first prompt (e.g. `"Register with panoptes control plane"`) **must not** be used as the tile title. Instead:
   1. Explicit titles (from `panoptes title set` / `agent.set_title` or `/rename`) win when present.
@@ -216,7 +218,7 @@ Used by `agent.start_session` and `panoptes start` (`--json` prints the result).
   - `prompt` (`string?`, optional, omitted when `null`): initial prompt to pass when starting the session. Blank strings normalize to `null`; non-empty prompts are sanitized with the same rules as `agent.send_message` (max `16_000` chars).
   - `model` (`string?`, optional, omitted when `null`): model identifier or alias to launch with, at most `128` characters, without whitespace or control characters and not starting with `-`. Blank strings normalize to `null` (provider default).
   - `effort` (`string?`, optional, omitted when `null`): effort level for that model, in the provider's own words (see [2.11](#211-model-selection-and-session-restarts)). The core checks only its form: 1 to 32 ASCII letters, digits, `.`, `_` or `-`, not starting with `-`. The provider decides whether the model accepts the level, and what a level without a `model` means (the Antigravity provider refuses it).
-  - `title` (`string?`, optional, omitted when `null`): display name / tile title to pass when starting the session (for Claude Code, `--name=<title>`; for Antigravity, which has no such option, a first prompt line `[Panoptes Title] <title>` that `panoptes` reads back, so it needs a prompt). Must not contain control characters; blank strings normalize to `null`.
+  - `title` (`string?`, optional, omitted when `null`): display name / tile title to pass when starting the session (for Claude Code, `--name=<title>`; for Antigravity, which has no such option, a first prompt line `[Panoptes Title] <title>` that `panoptes` reads back, so it needs a prompt). At most `128` characters (a longer one is refused before the provider is called) and no control characters; blank strings normalize to `null`.
   - `allow_subagents` (`bool?`, optional, omitted when `null`): enables (`true`) or disables (`false`) sub-agents in the launched session (for Claude Code, `false` passes `--disallowed-tools=Agent,Task`; Antigravity cannot block them, so `false` only adds a rule to the prompt).
   - `context_files` (`string[]`, optional, omitted when empty): file paths attached to the session as extra context (for Claude Code and Antigravity, deduplicated `--add-dir=<parent_dir>` flags excluding `cwd`; paths that do not exist are left out). Must not contain control characters.
 

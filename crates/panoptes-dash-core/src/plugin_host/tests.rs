@@ -258,6 +258,23 @@ async fn manifest_text_and_rpc_errors_lose_their_control_codes() {
 }
 
 #[tokio::test]
+async fn manifest_display_name_is_truncated_to_title_limit_by_characters() {
+    let long = format!("\u{1b}[1m{}\u{1b}[0m", "é".repeat(300));
+    let plugin = FakePlugin::new(json!({
+        "agent_id": "fake",
+        "display_name": long,
+        "protocol_version": PROTOCOL_VERSION,
+        "supports_poll": true,
+        "supports_push": false
+    }));
+    let (adapter, _plugin) = spawn_plugin(plugin).await;
+    let name = &adapter.manifest().display_name;
+    assert_eq!(name.chars().count(), MAX_TITLE_CHARS);
+    assert!(name.ends_with('…'));
+    assert!(name.starts_with("ééé"));
+}
+
+#[tokio::test]
 async fn noise_on_stdout_does_not_break_the_plugin() {
     let plugin = FakePlugin::capable("fake")
         .after_handshake("not-json-noise")

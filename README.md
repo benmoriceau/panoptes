@@ -211,7 +211,8 @@ exit with status `1` if the matching sessions belong to several agents: choose o
 The agent, model and effort of a blueprint are those of its Manager. Each Unit has its own agent and
 model, and optionally an effort, and takes nothing from the Manager: without an effort, the agent's
 default applies. `add-unit` needs `--agent` and `--model`. An attached document that does not exist is
-skipped without a warning, and the agent gets no access to its folder.
+skipped without a warning, and the agent gets no access to its folder. `factory show` prints a role of
+several lines indented below `role:`; with `--json`, the role is given exactly as saved.
 
 A blueprint saved by an earlier version can have Units without an agent or a model. You can still edit it,
 but no new factory starts from it: `start` exits with status `1` and names those Units, and the dashboard
@@ -357,7 +358,7 @@ On the dashboard:
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `n` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
-| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort of the Manager on the blueprint's **Manager** row and those of each Unit on its **Runs on** row, where a Unit needs an agent and a model, and start a factory with its fixed dispatch-only **Factory Manager**). Below each blueprint are the factories started from it, with how many of their sessions are open. `Enter` on a blueprint starts a factory; if it has one already, or a tab has its name, a dialog asks for the **Name** and **Folder** of the new one. A blueprint with Units that lack an agent or a model, from an earlier version, is not started until you choose them. `differs from blueprint` means that the two no longer have the same Units, agent or models, because the blueprint was edited or a Unit was added with `+`. `Enter` on a factory starts the sessions it is missing, and on its tab `F` highlights it. A factory is deleted with its tab (`D`). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to that factory only (not to its blueprint), and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
+| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort of the Manager on the blueprint's **Manager** row and those of each Unit on its **Runs on** row, where a Unit needs an agent and a model, write each Unit's **Role** in a box of several lines, and start a factory with its fixed dispatch-only **Factory Manager**). Below each blueprint are the factories started from it, with how many of their sessions are open. `Enter` on a blueprint starts a factory; if it has one already, or a tab has its name, a dialog asks for the **Name** and **Folder** of the new one. A blueprint with Units that lack an agent or a model, from an earlier version, is not started until you choose them. `differs from blueprint` means that the two no longer have the same Units, agent or models, because the blueprint was edited or a Unit was added with `+`. `Enter` on a factory starts the sessions it is missing, and on its tab `F` highlights it. A factory is deleted with its tab (`D`). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to that factory only (not to its blueprint), and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |
@@ -378,6 +379,13 @@ Quitting closes the dashboard at once and stops whatever only the dashboard need
 quota check. An action that is still in progress is finished first: a message being typed, a
 session being started, resumed or restarted, or a file being saved. If that takes a moment, a
 line in the terminal says so, and `Ctrl+C` quits without waiting.
+
+In the dialogs, text longer than its one-line field scrolls with the cursor, with `…` where it is hidden.
+A Unit's **Role** has a box of several lines with a `used/2000` counter: `Enter`, `Shift+Enter`, `Alt+Enter`
+or `Ctrl+J` starts a new line, `↑`/`↓` move between the lines as displayed, and `Ctrl+S` saves the Unit. A
+Unit title has at most 64 characters, and the name of a factory or tab at most 32. In the name, folder,
+title, role and document fields of the factory and new-tab dialogs, a paste that would exceed the limit
+is cut there, and the dialog says how many characters were not pasted.
 
 In the conversation window:
 

@@ -1,11 +1,11 @@
 //! Factory blueprints modal: list saved blueprints, edit a blueprint, and add/edit units.
 
 use crate::factories::FactoryStore;
-use crate::factory_choice::subagent_note;
 use crate::tab_groups::TabGroupStore;
 use crate::text::{display_width, truncate_end, wrap_text_lines};
 use crate::tui::keymap::{FACTORY_BLUEPRINT, FACTORY_LIST, FACTORY_UNIT, Placement, hints};
 use crate::tui::layout::centered::centered_fixed;
+use crate::tui::layout::unit_editor::{MAX_WARNING_LINES, UnitEditorLayout, unit_warning_lines};
 use crate::tui::shorten_home_path;
 use crate::tui::state::{
     BlueprintActionButton, BlueprintEditorState, BlueprintField, FactoryModalState,
@@ -15,6 +15,7 @@ use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
 use crate::tui::widgets::modals::{FactoryModelModal, NewFactoryModal};
 use crate::tui::widgets::popup::Popup;
+use crate::tui::widgets::text_box::TextBox;
 use crate::tui::widgets::text_input::TextInput;
 use panoptes_dash_protocol::{ProviderManifest, SessionSnapshot};
 use ratatui::buffer::Buffer;
@@ -24,9 +25,6 @@ use ratatui::widgets::{Paragraph, Widget};
 
 const LIST_SIZE: (u16, u16) = (74, 18);
 const BLUEPRINT_SIZE: (u16, u16) = (78, 24);
-const UNIT_SIZE: (u16, u16) = (78, 24);
-/// Most lines taken by the sub-agent warnings of a blueprint.
-const MAX_WARNING_LINES: usize = 4;
 /// Most lines taken by why a factory was not started.
 const MAX_ERROR_LINES: usize = 6;
 const MIN_AREA: (u16, u16) = (20, 9);
@@ -281,48 +279,66 @@ impl FactoryModal<'_> {
         (title.to_string(), lines)
     }
 
-    fn render_unit(&self, unit: &UnitEditorState, width: usize) -> (String, Vec<Line<'static>>) {
+    fn render_unit_modal(&self, unit: &UnitEditorState, area: Rect, buf: &mut Buffer) {
+        let Some(layout) = UnitEditorLayout::compute(area, unit, self.providers) else {
+            return;
+        };
         let t = self.theme;
         let title = if unit.editing_index.is_some() {
             " ❖ Edit Factory Unit "
         } else {
             " ❖ Add Factory Unit "
         };
+        Popup::new(title, t.bold(t.accent_soft), t.fg(t.accent_soft)).render(layout.popup, buf);
 
-        let mut lines = vec![
-            field_line(
-                t,
-                unit.focus == UnitField::Title,
-                "Title:     ",
-                &unit.title,
-                "(tile title, e.g. Backend API)",
-                width,
-            ),
-            Line::from(""),
-            field_line(
-                t,
-                unit.focus == UnitField::Role,
-                "Role:      ",
-                &unit.role,
-                "(what this unit is responsible for)",
-                width,
-            ),
-            self.runs_on_line(
-                unit.focus == UnitField::RunsOn,
-                "Runs on:   ",
-                &unit.to_unit().runs_on_label(self.providers),
-                width,
-            ),
-            Line::from(""),
-            field_line(
-                t,
-                unit.focus == UnitField::DocumentInput,
-                "Attach doc:",
-                &unit.doc_input,
-                "(optional file path; Enter to attach)",
-                width,
-            ),
-        ];
+        let width = usize::from(layout.inner.width);
+        let title_line = field_line(
+            t,
+            unit.focus == UnitField::Title,
+            "Title:     ",
+            &unit.title,
+            "(tile title, e.g. Backend API)",
+            width,
+        );
+        Paragraph::new(Text::from(vec![title_line])).render(layout.title, buf);
+
+        TextBox {
+            editor: &unit.role,
+            label: "Role",
+            placeholder: "(what this unit is responsible for)",
+            focused: unit.focus == UnitField::Role,
+            theme: t,
+        }
+        .render(layout.role, buf);
+
+        let below = self.unit_below_role_lines(unit, &layout);
+        Paragraph::new(Text::from(below)).render(layout.below_role, buf);
+    }
+
+    fn unit_below_role_lines(
+        &self,
+        unit: &UnitEditorState,
+        layout: &UnitEditorLayout,
+    ) -> Vec<Line<'static>> {
+        let t = self.theme;
+        let width = usize::from(layout.inner.width);
+        let mut lines = vec![self.runs_on_line(
+            unit.focus == UnitField::RunsOn,
+            "Runs on:   ",
+            &unit.to_unit().runs_on_label(self.providers),
+            width,
+        )];
+        if layout.blanks.before_attach {
+            lines.push(Line::from(""));
+        }
+        lines.push(field_line(
+            t,
+            unit.focus == UnitField::DocumentInput,
+            "Attach doc:",
+            &unit.doc_input,
+            "(optional file path; Enter to attach)",
+            width,
+        ));
 
         if unit.attached_documents.is_empty() {
             lines.push(Line::from(Span::styled(
@@ -330,18 +346,45 @@ impl FactoryModal<'_> {
                 t.muted(),
             )));
         } else {
-            for (idx, doc) in unit.attached_documents.iter().take(4).enumerate() {
-                let selected = unit.focus == UnitField::DocumentList && idx == unit.selected_doc;
-                let style = if selected { t.selected() } else { t.dim() };
-                let prefix = if selected { "  ▶ " } else { "    " };
+            let total = unit.attached_documents.len();
+            if total <= layout.doc_lines {
+                for (idx, doc) in unit.attached_documents.iter().enumerate() {
+                    lines.push(doc_row_line(t, unit, idx, doc, width));
+                }
+            } else if layout.doc_lines == 1 {
+                if unit.focus == UnitField::DocumentList {
+                    let idx = unit.selected_doc.min(total - 1);
+                    let doc = &unit.attached_documents[idx];
+                    let suffix = format!(" ({}/{total})", idx + 1);
+                    let room = width.saturating_sub(display_width(&suffix));
+                    let left = truncate_end(&format!("  ▶ 📄 {doc}"), room);
+                    lines.push(Line::from(Span::styled(
+                        format!("{left}{suffix}"),
+                        t.selected(),
+                    )));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        format!("    … ({total} documents attached)"),
+                        t.muted(),
+                    )));
+                }
+            } else {
+                let shown = layout.doc_lines - 1;
+                let start = unit
+                    .selected_doc
+                    .saturating_sub(shown.saturating_sub(1))
+                    .min(total.saturating_sub(shown));
+                for (idx, doc) in unit
+                    .attached_documents
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(shown)
+                {
+                    lines.push(doc_row_line(t, unit, idx, doc, width));
+                }
                 lines.push(Line::from(Span::styled(
-                    truncate_end(&format!("{prefix}📄 {doc}"), width),
-                    style,
-                )));
-            }
-            if unit.attached_documents.len() > 4 {
-                lines.push(Line::from(Span::styled(
-                    format!("    … (+{} more)", unit.attached_documents.len() - 4),
+                    format!("    … (+{} more)", total - shown),
                     t.muted(),
                 )));
             }
@@ -349,7 +392,9 @@ impl FactoryModal<'_> {
 
         let checkbox = if unit.work_in_sub_unit { "[x]" } else { "[ ]" };
         let sub_focused = unit.focus == UnitField::WorkInSubUnit;
-        lines.push(Line::from(""));
+        if layout.blanks.before_sub_unit {
+            lines.push(Line::from(""));
+        }
         lines.push(Line::from(vec![
             Span::styled(
                 if sub_focused { "▶ " } else { "  " },
@@ -371,15 +416,22 @@ impl FactoryModal<'_> {
             ),
         ]));
 
-        if !unit.work_in_sub_unit
-            && let Some(agent_id) = &unit.agent_id
-            && let Some(note) = subagent_note(agent_id, self.providers)
+        let warning_style = t.fg(t.warning);
+        for (row, text) in unit_warning_lines(unit, self.providers, width)
+            .into_iter()
+            .enumerate()
         {
-            lines.extend(self.warning_lines(&[note], width));
+            let mark = if row == 0 { "    ! " } else { "      " };
+            lines.push(Line::from(Span::styled(
+                format!("{mark}{text}"),
+                warning_style,
+            )));
         }
 
         let save_focused = unit.focus == UnitField::Save;
-        lines.push(Line::from(""));
+        if layout.blanks.before_save {
+            lines.push(Line::from(""));
+        }
         lines.push(Line::from(vec![
             Span::styled(
                 if save_focused { "▶ " } else { "  " },
@@ -399,12 +451,11 @@ impl FactoryModal<'_> {
             ),
         ]));
 
-        lines.push(Line::from(""));
+        if layout.blanks.before_footer {
+            lines.push(Line::from(""));
+        }
         if let Some(err) = &unit.error {
-            lines.push(Line::from(Span::styled(
-                truncate_end(err, width),
-                t.bold(t.danger),
-            )));
+            lines.extend(error_lines(t, err, width, layout.error_rows.max(1)));
         } else {
             let help = match unit.focus {
                 UnitField::Title => "Shown as the unit's dashboard tile title",
@@ -422,7 +473,7 @@ impl FactoryModal<'_> {
         }
         let entries = hints(FACTORY_UNIT, Placement::Footer, |_| false);
         lines.push(Line::from(KeyHints::bracketed(&entries, t).spans(width)));
-        (title.to_string(), lines)
+        lines
     }
 
     /// `warnings`, wrapped and indented under the line they belong to.
@@ -486,7 +537,7 @@ pub(super) fn field_line(
             label: &full,
             theme: t,
         }
-        .line();
+        .line(width);
     }
     let full = format!("  {label} ");
     let avail = width.saturating_sub(full.len());
@@ -500,6 +551,22 @@ pub(super) fn field_line(
         Span::styled(full, t.dim()),
         Span::styled(shown, style),
     ])
+}
+
+fn doc_row_line(
+    t: &Theme,
+    unit: &UnitEditorState,
+    idx: usize,
+    doc: &str,
+    width: usize,
+) -> Line<'static> {
+    let selected = unit.focus == UnitField::DocumentList && idx == unit.selected_doc;
+    let style = if selected { t.selected() } else { t.dim() };
+    let prefix = if selected { "  ▶ " } else { "    " };
+    Line::from(Span::styled(
+        truncate_end(&format!("{prefix}📄 {doc}"), width),
+        style,
+    ))
 }
 
 impl Widget for FactoryModal<'_> {
@@ -523,9 +590,11 @@ impl Widget for FactoryModal<'_> {
                 }
                 .render(area, buf);
             }
+            FactoryModalView::UnitEditor { unit, .. } => {
+                return self.render_unit_modal(unit, area, buf);
+            }
             FactoryModalView::List { .. } => LIST_SIZE,
             FactoryModalView::BlueprintEditor(_) => BLUEPRINT_SIZE,
-            FactoryModalView::UnitEditor { .. } => UNIT_SIZE,
         };
         let popup = centered_fixed(size.0, size.1, area);
         let t = self.theme;
@@ -538,8 +607,9 @@ impl Widget for FactoryModal<'_> {
                 error,
             } => self.render_list(*selected_idx, error.as_deref(), width, height),
             FactoryModalView::BlueprintEditor(bp) => self.render_blueprint(bp, width, height),
-            FactoryModalView::UnitEditor { unit, .. } => self.render_unit(unit, width),
-            FactoryModalView::ModelPicker(_) | FactoryModalView::NewFactory(_) => return,
+            FactoryModalView::UnitEditor { .. }
+            | FactoryModalView::ModelPicker(_)
+            | FactoryModalView::NewFactory(_) => return,
         };
         Popup::new(title, t.bold(t.accent_soft), t.fg(t.accent_soft)).render(popup, buf);
         if inner.width > 0 && inner.height > 0 {
@@ -733,5 +803,169 @@ mod tests {
                 assert!(screen.contains(shown), "{shown}: {screen}");
             }
         }
+    }
+
+    fn long_role_text() -> String {
+        (1..=12)
+            .map(|i| {
+                format!(
+                    "Paragraph {i:02}: implement, verify, and keep every invariant intact across all modules."
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn render_unit_screen(
+        unit: &UnitEditorState,
+        providers: &[ProviderManifest],
+        w: u16,
+        h: u16,
+    ) -> String {
+        let theme = Theme::default();
+        let bp = FactoryBlueprint::new("Acme", Some("/tmp/acme".into()));
+        let modal = FactoryModal {
+            state: &FactoryModalState {
+                view: FactoryModalView::UnitEditor {
+                    blueprint: Box::new(BlueprintEditorState::from_blueprint(&bp)),
+                    unit: Box::new(unit.clone()),
+                },
+            },
+            store: &FactoryStore::new_in_memory(),
+            tab_groups: &TabGroupStore::new_in_memory(),
+            sessions: &[],
+            providers,
+            theme: &theme,
+        };
+        buffer_text(&render_widget(modal, w, h))
+    }
+
+    #[test]
+    fn unit_editor_long_role_snapshots_at_80x24_and_120x40() {
+        use crate::tui::keymap::EditCommand;
+
+        let role = long_role_text();
+        let chars = role.chars().count();
+        let mut unit = UnitEditorState::new();
+        unit.title.insert_str("Implementor");
+        unit.role.insert_str(&role);
+        unit.agent_id = Some("claude-code".into());
+        unit.model.model = Some("opus".into());
+
+        // Unfocused at 80x24 and 120x40: shows from top with ↓ count.
+        unit.focus = UnitField::Title;
+        insta::assert_snapshot!(
+            "unit_editor_long_role_unfocused_80x24",
+            render_unit_screen(&unit, &[], 80, 24)
+        );
+        insta::assert_snapshot!(
+            "unit_editor_long_role_unfocused_120x40",
+            render_unit_screen(&unit, &[], 120, 40)
+        );
+
+        // Focused with cursor at end, middle, and start at 80x24 and 120x40.
+        unit.focus = UnitField::Role;
+        insta::assert_snapshot!(
+            "unit_editor_long_role_focused_end_80x24",
+            render_unit_screen(&unit, &[], 80, 24)
+        );
+        insta::assert_snapshot!(
+            "unit_editor_long_role_focused_end_120x40",
+            render_unit_screen(&unit, &[], 120, 40)
+        );
+
+        for _ in 0..(chars / 2) {
+            unit.role.apply(EditCommand::Left);
+        }
+        let mid_80x24 = render_unit_screen(&unit, &[], 80, 24);
+        assert!(
+            mid_80x24.contains("↑") && mid_80x24.contains("↓"),
+            "{mid_80x24}"
+        );
+        insta::assert_snapshot!("unit_editor_long_role_focused_mid_80x24", mid_80x24);
+
+        for _ in 0..chars {
+            unit.role.apply(EditCommand::Left);
+        }
+        let start_80x24 = render_unit_screen(&unit, &[], 80, 24);
+        assert!(
+            start_80x24.contains("Paragraph 01") && start_80x24.contains("↓"),
+            "{start_80x24}"
+        );
+        insta::assert_snapshot!("unit_editor_long_role_focused_start_80x24", start_80x24);
+    }
+
+    #[test]
+    fn unit_editor_at_80x24_with_documents_warning_and_error_keeps_save_and_hints() {
+        let mut agent = crate::tui::test_support::sample_dashboard()
+            .providers
+            .remove(0);
+        agent.supports_subagent_block = false;
+        let mut unit = UnitEditorState::new();
+        unit.title.insert_str("Implementor");
+        unit.role.insert_str(&long_role_text());
+        unit.agent_id = Some(agent.agent_id.clone());
+        unit.attached_documents = (1..=6).map(|i| format!("/docs/spec-{i}.md")).collect();
+        unit.error = Some(
+            "Role is limited to 2000 characters: 340 were not pasted when pasting a very long specification"
+                .into(),
+        );
+        unit.focus = UnitField::Role;
+
+        let out = render_unit_screen(&unit, std::slice::from_ref(&agent), 80, 24);
+        for must_show in [
+            "▶ Role:",
+            "[ Save Unit ]",
+            "[Ctrl+S] Save Unit",
+            "340 were not pasted",
+            "can't block sub-agents",
+        ] {
+            assert!(out.contains(must_show), "missing {must_show:?}:\n{out}");
+        }
+        insta::assert_snapshot!("unit_editor_80x24_docs_warning_error", out);
+    }
+
+    #[test]
+    fn unit_editor_shows_focused_role_on_short_terminals() {
+        let mut agent = crate::tui::test_support::sample_dashboard()
+            .providers
+            .remove(0);
+        agent.supports_subagent_block = false;
+        agent.display_name = "Very Long Agent Name ".repeat(12);
+
+        let mut unit = UnitEditorState::new();
+        unit.role.insert_str("Implement the parser");
+        unit.focus = UnitField::Role;
+
+        let short = render_unit_screen(&unit, &[], 80, 12);
+        assert!(short.contains("▶ Role:"), "{short}");
+        assert!(short.contains("Implement the parser"), "{short}");
+
+        unit.agent_id = Some(agent.agent_id.clone());
+        unit.error = Some("x ".repeat(90));
+        let medium = render_unit_screen(&unit, std::slice::from_ref(&agent), 80, 18);
+        assert!(medium.contains("▶ Role:"), "{medium}");
+        assert!(medium.contains("Implement the parser"), "{medium}");
+    }
+
+    #[test]
+    fn unit_editor_shows_selected_document_when_compressed_to_one_line() {
+        let mut unit = UnitEditorState::new();
+        unit.attached_documents = vec![
+            "/docs/one.md".into(),
+            "/docs/two.md".into(),
+            "/docs/three.md".into(),
+        ];
+        unit.focus = UnitField::DocumentList;
+        unit.selected_doc = 1;
+
+        let out = render_unit_screen(&unit, &[], 80, 15);
+        assert!(out.contains("/docs/two.md"), "{out}");
+        assert!(out.contains("(2/3)"), "{out}");
+
+        unit.selected_doc = 2;
+        let out2 = render_unit_screen(&unit, &[], 80, 15);
+        assert!(out2.contains("/docs/three.md"), "{out2}");
+        assert!(out2.contains("(3/3)"), "{out2}");
     }
 }

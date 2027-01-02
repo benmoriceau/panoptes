@@ -1,6 +1,7 @@
 //! Keys and paste handling for [`FactoryModalState`].
 
 use super::factory_model::FactoryDialogOutcome;
+use super::paste_into;
 use crate::factories::{FactoryStore, UnitSpec};
 use crate::tui::action::Action;
 use crate::tui::keymap::{
@@ -279,7 +280,18 @@ impl FactoryModalState {
                         Transition::None
                     }
                     UnitField::Role => {
-                        if unit.role.apply(cmd) {
+                        let changed = match (cmd, unit.role_wrap_width) {
+                            (EditCommand::Up, Some(width)) => {
+                                unit.role.move_vertical_wrapped(true, width);
+                                false
+                            }
+                            (EditCommand::Down, Some(width)) => {
+                                unit.role.move_vertical_wrapped(false, width);
+                                false
+                            }
+                            _ => unit.role.apply(cmd),
+                        };
+                        if changed {
                             unit.error = None;
                         }
                         Transition::None
@@ -397,33 +409,15 @@ impl FactoryModalState {
             FactoryModalView::ModelPicker(picker) => picker.paste(text),
             FactoryModalView::NewFactory(dialog) => dialog.paste(text),
             FactoryModalView::BlueprintEditor(bp) => match bp.focus {
-                BlueprintField::Name => {
-                    if bp.name.insert_str(text) > 0 {
-                        bp.error = None;
-                    }
-                }
-                BlueprintField::Directory => {
-                    if bp.cwd.insert_str(text) > 0 {
-                        bp.error = None;
-                    }
-                }
+                BlueprintField::Name => paste_into(&mut bp.name, &mut bp.error, "Name", text),
+                BlueprintField::Directory => paste_into(&mut bp.cwd, &mut bp.error, "Folder", text),
                 BlueprintField::RunsOn | BlueprintField::Units | BlueprintField::Actions => {}
             },
             FactoryModalView::UnitEditor { unit, .. } => match unit.focus {
-                UnitField::Title => {
-                    if unit.title.insert_str(text) > 0 {
-                        unit.error = None;
-                    }
-                }
-                UnitField::Role => {
-                    if unit.role.insert_str(text) > 0 {
-                        unit.error = None;
-                    }
-                }
+                UnitField::Title => paste_into(&mut unit.title, &mut unit.error, "Title", text),
+                UnitField::Role => paste_into(&mut unit.role, &mut unit.error, "Role", text),
                 UnitField::DocumentInput => {
-                    if unit.doc_input.insert_str(text) > 0 {
-                        unit.error = None;
-                    }
+                    paste_into(&mut unit.doc_input, &mut unit.error, "Document path", text)
                 }
                 UnitField::RunsOn
                 | UnitField::DocumentList
@@ -518,4 +512,82 @@ fn checked_unit(
         return Err(format!("Unit '{existing}' already exists in this factory"));
     }
     Ok(validated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factories::{MAX_UNIT_ROLE_CHARS, MAX_UNIT_TITLE_CHARS};
+    use crate::tab_groups::MAX_TAB_GROUP_NAME_CHARS;
+    use crate::tui::test_support::key;
+    use crossterm::event::KeyCode;
+
+    fn unit_modal(focus: UnitField) -> FactoryModalState {
+        let mut unit = UnitEditorState::new();
+        unit.focus = focus;
+        FactoryModalState {
+            view: FactoryModalView::UnitEditor {
+                blueprint: Box::new(BlueprintEditorState::new(None)),
+                unit: Box::new(unit),
+            },
+        }
+    }
+
+    fn unit_ref(modal: &FactoryModalState) -> &UnitEditorState {
+        let FactoryModalView::UnitEditor { unit, .. } = &modal.view else {
+            panic!("not unit editor");
+        };
+        unit
+    }
+
+    #[test]
+    fn unit_role_paste_reports_dropped_chars_and_keeps_error() {
+        let mut modal = unit_modal(UnitField::Role);
+        // Exactly at the limit: no error.
+        modal.paste(&"a".repeat(MAX_UNIT_ROLE_CHARS));
+        assert_eq!(unit_ref(&modal).role.char_count(), MAX_UNIT_ROLE_CHARS);
+        assert_eq!(unit_ref(&modal).error, None);
+
+        // Typing at the limit sets no error.
+        modal.handle_key(key(KeyCode::Char('x')), &[], None);
+        assert_eq!(unit_ref(&modal).error, None);
+
+        // Pasting into a full field reports all dropped characters.
+        modal.paste(&"b".repeat(12));
+        assert_eq!(
+            unit_ref(&modal).error.as_deref(),
+            Some("Role is limited to 2000 characters: 12 were not pasted")
+        );
+
+        // Partial overflow paste into an empty role keeps its error instead of clearing it.
+        let mut fresh = unit_modal(UnitField::Role);
+        fresh.paste(&"c".repeat(MAX_UNIT_ROLE_CHARS + 340));
+        assert_eq!(unit_ref(&fresh).role.char_count(), MAX_UNIT_ROLE_CHARS);
+        assert_eq!(
+            unit_ref(&fresh).error.as_deref(),
+            Some("Role is limited to 2000 characters: 340 were not pasted")
+        );
+    }
+
+    #[test]
+    fn unit_title_and_blueprint_name_pastes_report_truncation() {
+        let mut modal = unit_modal(UnitField::Title);
+        modal.paste(&"t".repeat(MAX_UNIT_TITLE_CHARS + 1));
+        assert_eq!(
+            unit_ref(&modal).error.as_deref(),
+            Some("Title is limited to 64 characters: 1 was not pasted")
+        );
+
+        let mut bp_modal = FactoryModalState {
+            view: FactoryModalView::BlueprintEditor(Box::new(BlueprintEditorState::new(None))),
+        };
+        bp_modal.paste(&"n".repeat(MAX_TAB_GROUP_NAME_CHARS + 5));
+        let FactoryModalView::BlueprintEditor(bp) = &bp_modal.view else {
+            panic!("not blueprint editor");
+        };
+        assert_eq!(
+            bp.error.as_deref(),
+            Some("Name is limited to 32 characters: 5 were not pasted")
+        );
+    }
 }

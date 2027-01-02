@@ -4,8 +4,16 @@ expression: unit
 ---
  ╔ ❖ Edit Factory Unit ═══════════════════════════════════════════════════════╗
  ║▶ Title:      Frontend UI                                                   ║
- ║                                                                            ║
- ║  Role:       Works                                                         ║
+ ║╭ Role: 5/2000 ────────────────────────────────────────────────────────────╮║
+ ║│Works                                                                     │║
+ ║│                                                                          │║
+ ║│                                                                          │║
+ ║│                                                                          │║
+ ║│                                                                          │║
+ ║│                                                                          │║
+ ║│                                                                          │║
+ ║│                                                                          │║
+ ║╰──────────────────────────────────────────────────────────────────────────╯║
  ║  Runs on:    Agent Alpha · (no model)                                      ║
  ║                                                                            ║
  ║  Attach doc: (optional file path; Enter to attach)                         ║
@@ -17,12 +25,4 @@ expression: unit
  ║                                                                            ║
  ║Shown as the unit's dashboard tile title                                    ║
  ║[Ctrl+S] Save Unit    [Tab] Field    [Esc] Cancel                           ║
- ║                                                                            ║
- ║                                                                            ║
- ║                                                                            ║
- ║                                                                            ║
- ║                                                                            ║
- ║                                                                            ║
- ║                                                                            ║
- ║                                                                            ║
  ╚════════════════════════════════════════════════════════════════════════════╝

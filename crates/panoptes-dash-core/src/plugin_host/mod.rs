@@ -70,6 +70,7 @@ use crate::error::{
     RestartSessionError, ResumeSessionError, SendError, SetModelError, SetTitleError,
     StartSessionError, error_chain,
 };
+use crate::provider_support::text::{MAX_TITLE_CHARS, truncate_chars};
 use crate::terminal::SanitizedMessage;
 use async_trait::async_trait;
 use panoptes_dash_protocol::{
@@ -189,6 +190,7 @@ impl StdioPluginAdapter {
             return Err(PluginHostError::InvalidAgentId { plugin: label });
         }
         clean_line_in_place(&mut manifest.display_name);
+        manifest.display_name = truncate_chars(&manifest.display_name, MAX_TITLE_CHARS);
         clean_line_in_place(&mut manifest.protocol_version);
 
         let agent_id = manifest.agent_id.clone();

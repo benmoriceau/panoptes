@@ -348,7 +348,18 @@ pub fn write_factory_detail<W: Write>(
     writeln!(w, "Units ({}):", bp.units.len())?;
     for unit in &bp.units {
         writeln!(w, "  • {}", unit.title)?;
-        writeln!(w, "      role: {}", unit.role.replace('\n', " "))?;
+        if unit.role.contains('\n') {
+            writeln!(w, "      role:")?;
+            for line in unit.role.split('\n') {
+                if line.is_empty() {
+                    writeln!(w)?;
+                } else {
+                    writeln!(w, "        {line}")?;
+                }
+            }
+        } else {
+            writeln!(w, "      role: {}", unit.role)?;
+        }
         writeln!(w, "      runs on: {}", unit.runs_on_label(&[]))?;
         writeln!(
             w,
@@ -375,5 +386,43 @@ fn block_note(agent_id: &str, providers: &[ProviderManifest]) -> &'static str {
         Some(provider) if provider.supports_subagent_block => "",
         Some(_) => " (prompt rule only)",
         None => " (checked at start)",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_factory_detail_prints_multiline_role_indented_and_single_line_inline() {
+        let mut bp = FactoryBlueprint::new("Acme", None);
+        bp.units.push(UnitSpec {
+            title: "Single".into(),
+            role: "Implements routes".into(),
+            agent_id: Some("claude-code".into()),
+            model: Some("opus".into()),
+            ..UnitSpec::default()
+        });
+        bp.units.push(UnitSpec {
+            title: "Multi".into(),
+            role: "First paragraph.\n\nSecond paragraph.\nThird line.".into(),
+            agent_id: Some("claude-code".into()),
+            model: Some("opus".into()),
+            ..UnitSpec::default()
+        });
+        let out = FactoryShowOutput {
+            blueprint: bp,
+            factories: Vec::new(),
+        };
+        let mut buf = Vec::new();
+        write_factory_detail(&mut buf, &out, &[]).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("      role: Implements routes\n"), "{text}");
+        assert!(
+            text.contains(
+                "      role:\n        First paragraph.\n\n        Second paragraph.\n        Third line.\n"
+            ),
+            "{text}"
+        );
     }
 }

@@ -11,9 +11,10 @@ pub mod graph;
 pub mod navigation;
 pub mod scene;
 pub mod scroll;
+pub mod unit_editor;
 
 use super::app::App;
-use super::state::find_session;
+use super::state::{FactoryModalView, Modal, find_session};
 use super::widgets::detail::composer::composer_text_width;
 use super::widgets::footer::quota_row_count;
 use super::widgets::summary_bar::resolved_summary_lines;
@@ -194,6 +195,7 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
     };
 
     let detail = update_detail(app, area);
+    update_unit_editor(app, area);
     FrameLayout {
         screen,
         selected: app.selection.index(),
@@ -201,6 +203,16 @@ pub fn update(app: &mut App, area: Rect) -> FrameLayout {
         has_new_session,
         scene,
         detail,
+    }
+}
+
+/// Stores the role box wrap width in the open unit editor, if any.
+fn update_unit_editor(app: &mut App, area: Rect) {
+    if let Modal::Factory(modal) = &mut app.modal
+        && let FactoryModalView::UnitEditor { unit, .. } = &mut modal.view
+    {
+        let layout = unit_editor::UnitEditorLayout::compute(area, unit, &app.state.providers);
+        unit.role_wrap_width = layout.map(|l| l.role_wrap_width);
     }
 }
 

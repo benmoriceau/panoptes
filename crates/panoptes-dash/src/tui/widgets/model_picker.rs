@@ -1,6 +1,6 @@
 //! The model list with its custom-id input, and the effort levels of the highlighted model.
 
-use crate::text::truncate_end;
+use crate::text::{truncate_end, truncate_start};
 use crate::tui::state::ModelPickerState;
 use crate::tui::theme::Theme;
 use panoptes_dash_protocol::ModelOption;
@@ -53,14 +53,15 @@ impl ModelPicker<'_> {
     fn input_line(&self, width: usize) -> Line<'static> {
         let t = self.theme;
         let typed = self.state.custom.text();
-        let (text, style) = if typed.is_empty() {
-            (self.placeholder.to_string(), t.muted())
+        let room = width.saturating_sub(10);
+        let (shown, style) = if typed.is_empty() {
+            (truncate_end(self.placeholder, room), t.muted())
         } else {
-            (format!("{typed}_"), t.bold(t.text))
+            (truncate_start(&format!("{typed}_"), room), t.bold(t.text))
         };
         Line::from(vec![
             self.label("Model:  ", PickerFocus::Model),
-            Span::styled(truncate_end(&text, width.saturating_sub(10)), style),
+            Span::styled(shown, style),
         ])
     }
 
@@ -207,5 +208,15 @@ mod tests {
         let mut empty = ModelPickerState::new(None);
         empty.set_models(Vec::new(), None);
         insta::assert_snapshot!("empty_catalog", draw(&empty, None));
+    }
+
+    #[test]
+    fn long_typed_model_id_shows_its_end() {
+        let mut state = loaded(None);
+        state.insert("very-long-custom-model-identifier-v2-2027-01-02-final");
+        let rendered = draw(&state, Some(PickerFocus::Model));
+        let first_line = rendered.lines().next().unwrap();
+        assert!(first_line.contains("…"), "{first_line}");
+        assert!(first_line.contains("final_"), "{first_line}");
     }
 }

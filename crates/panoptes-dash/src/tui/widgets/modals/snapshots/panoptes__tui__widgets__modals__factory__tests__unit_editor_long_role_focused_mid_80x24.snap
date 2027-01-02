@@ -1,0 +1,28 @@
+---
+source: crates/panoptes-dash/src/tui/widgets/modals/factory.rs
+expression: mid_80x24
+---
+ ╔ ❖ Add Factory Unit ════════════════════════════════════════════════════════╗
+ ║  Title:      Implementor                                                   ║
+ ║╭▶ Role: 1019/2000 ────────────────────────────────────────────────────────╮║
+ ║│Paragraph 04: implement, verify, and keep every invariant intact across al│║
+ ║│l modules.                                                                │║
+ ║│Paragraph 05: implement, verify, and keep every invariant intact across al│║
+ ║│l modules.                                                                │║
+ ║│Paragraph 06: implement, verify, and keep every invariant intact across al│║
+ ║│l modules.                                                                │║
+ ║│Paragraph 07: implement, verify, and keep every invariant intact across al│║
+ ║╰─────────────────────────────────────────────────────────────── ↑ 6  ↓ 11 ╯║
+ ║  Runs on:    claude-code · opus                                            ║
+ ║                                                                            ║
+ ║  Attach doc: (optional file path; Enter to attach)                         ║
+ ║             (no documents attached)                                        ║
+ ║                                                                            ║
+ ║  [ ] Work in sub-unit (enable sub-agents in session)                       ║
+ ║    ! whether claude-code can block sub-agents is checked at start          ║
+ ║                                                                            ║
+ ║   [ Save Unit ]                                                            ║
+ ║                                                                            ║
+ ║Responsibilities (Ctrl+J for newline)                                       ║
+ ║[Ctrl+S] Save Unit    [Tab] Field    [Esc] Cancel                           ║
+ ╚════════════════════════════════════════════════════════════════════════════╝

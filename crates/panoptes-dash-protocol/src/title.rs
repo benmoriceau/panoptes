@@ -25,7 +25,7 @@ pub const WORKER_REGISTRATION_PREFIX: &str = "[Group Control Plane]";
 pub const UNTITLED_SESSION: &str = "Untitled session";
 
 /// Maximum number of characters kept for titles and prompt-derived labels.
-pub const MAX_TITLE_CHARS: usize = 160;
+pub const MAX_TITLE_CHARS: usize = 128;
 
 /// Maximum number of words allowed in a functional session title (enforced by
 /// [`validate_session_title`] and [`clean_prompt_title`]).
@@ -485,6 +485,17 @@ mod tests {
         assert!(validate_session_title("   ").is_err());
         assert!(validate_session_title("Bad\ntitle").is_err());
         assert!(validate_session_title("one two three four five six").is_err());
+    }
+
+    #[test]
+    fn validate_session_title_enforces_char_limit_by_characters() {
+        let exact = "a".repeat(MAX_TITLE_CHARS);
+        assert_eq!(validate_session_title(&exact).unwrap(), exact);
+        assert!(validate_session_title(&"a".repeat(MAX_TITLE_CHARS + 1)).is_err());
+
+        let exact_utf8 = "é".repeat(MAX_TITLE_CHARS);
+        assert_eq!(validate_session_title(&exact_utf8).unwrap(), exact_utf8);
+        assert!(validate_session_title(&"é".repeat(MAX_TITLE_CHARS + 1)).is_err());
     }
 
     #[test]
