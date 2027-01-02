@@ -1,7 +1,7 @@
 //! Labels describing cross-session communication links.
 
 use panoptes_dash_protocol::{LinkDirection, SessionLink, SessionSnapshot};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Endpoint key borrowed from a session or link: `(agent_id, session_id)`.
 pub type EndpointKey<'a> = (&'a str, &'a str);
@@ -52,27 +52,6 @@ pub fn peer_labels(
     out
 }
 
-/// Endpoints directly linked to `session`.
-pub fn direct_peers<'a>(
-    session: &SessionSnapshot,
-    links: &'a [SessionLink],
-) -> HashSet<EndpointKey<'a>> {
-    links
-        .iter()
-        .filter_map(|l| {
-            if l.source.agent_id == session.agent_id && l.source.session_id == session.session_id {
-                Some((l.target.agent_id.as_str(), l.target.session_id.as_str()))
-            } else if l.target.agent_id == session.agent_id
-                && l.target.session_id == session.session_id
-            {
-                Some((l.source.agent_id.as_str(), l.source.session_id.as_str()))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,19 +82,5 @@ mod tests {
             peer_labels(&a, &sessions, &links, &numbers),
             vec!["→ #2 beta (2)", "← cccccccc (1)", "↔ zzzzzzzz (4)"]
         );
-    }
-
-    #[test]
-    fn direct_peers_collects_both_link_ends() {
-        let a = SessionBuilder::new("aaaa").build();
-        let links = vec![
-            link("aaaa", "bbbb", LinkDirection::SourceToTarget, 1),
-            link("cccc", "aaaa", LinkDirection::Bidirectional, 1),
-            link("bbbb", "cccc", LinkDirection::Bidirectional, 1),
-        ];
-        let peers = direct_peers(&a, &links);
-        assert_eq!(peers.len(), 2);
-        assert!(peers.contains(&("agent-alpha", "bbbb")));
-        assert!(peers.contains(&("agent-alpha", "cccc")));
     }
 }
