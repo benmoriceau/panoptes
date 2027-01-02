@@ -30,7 +30,11 @@ impl FactoryModalState {
         default_cwd: Option<&str>,
     ) -> Option<Action> {
         let transition = match &mut self.view {
-            FactoryModalView::List { selected_idx } => {
+            FactoryModalView::List {
+                selected_idx,
+                error,
+            } => {
+                *error = None;
                 let row = rows.get(*selected_idx);
                 match resolve(FACTORY_LIST, &key) {
                     Some(FactoryListCommand::Close) => Transition::Action(Action::CloseModal),
@@ -77,7 +81,7 @@ impl FactoryModalState {
             }
             FactoryModalView::BlueprintEditor(bp) => match resolve(FACTORY_BLUEPRINT, &key) {
                 Some(BlueprintEditorCommand::Cancel) => {
-                    Transition::ToView(FactoryModalView::List { selected_idx: 0 })
+                    Transition::ToView(FactoryModalState::list(0).view)
                 }
                 Some(BlueprintEditorCommand::NextField) => {
                     bp.next_field();

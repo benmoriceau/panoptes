@@ -2,7 +2,8 @@
 //!
 //! A **Factory** is a blueprint-driven session group managed by a non-customizable Factory
 //! Manager (a strictly restricted Control Plane). `factory_choice` decides which agent, model and
-//! effort each session runs on; [`DEFAULT_FACTORY_AGENT_ID`] is the agent of a new blueprint.
+//! effort each session runs on; [`DEFAULT_FACTORY_AGENT_ID`] is the Manager's agent in a new
+//! blueprint.
 
 mod instances;
 mod session_changes;
@@ -24,7 +25,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use thiserror::Error;
 
-/// Default agent provider used for factory managers and units.
+/// Agent of a new Factory Manager, and the one that a new unit is offered first.
 pub const DEFAULT_FACTORY_AGENT_ID: &str = "claude-code";
 
 /// Maximum length (in Unicode scalar values) allowed for a unit's title.
@@ -99,6 +100,15 @@ pub enum FactoryError {
     /// The factory working directory is invalid.
     #[error("Invalid working directory: {0}")]
     InvalidCwd(String),
+    /// Units of a blueprint, from an earlier version, have no agent or no model. Their names come
+    /// first, since the footer of the dashboard cuts long messages.
+    #[error("Units without a model: {}. Every unit of '{blueprint}' needs an agent and a model", .units.join(", "))]
+    UnitsWithoutModel {
+        /// Canonical blueprint name.
+        blueprint: String,
+        /// Titles of those units.
+        units: Vec<String>,
+    },
     /// A factory blueprint must define at least one unit before starting.
     #[error("Factory '{blueprint}' has no units; add at least one unit before starting")]
     NoUnits {
@@ -132,13 +142,15 @@ pub struct UnitSpec {
     /// Whether this unit enables sub-agents (`work in sub-unit`).
     #[serde(default)]
     pub work_in_sub_unit: bool,
-    /// The unit's own provider. Without one it runs on the factory's agent, model and effort.
+    /// The unit's own provider. Only units from an earlier version have none: their blueprint cannot
+    /// be started, and in a running factory they run on its agent, model and effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
-    /// Model of the unit's own provider (`None` = that provider's default).
+    /// Model of that provider. Units from an earlier version may have none: their blueprint cannot
+    /// be started, and in a running factory they run on the provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Effort level of that model (`None` = its default).
+    /// Effort level of that model (`None` = the agent's default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
@@ -152,13 +164,13 @@ pub struct FactoryBlueprint {
     /// Optional default working directory for the manager and units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Default provider `agent_id` for the manager and units.
+    /// Provider `agent_id` of the manager.
     #[serde(default = "default_agent_id")]
     pub agent_id: String,
-    /// Model for the manager and for units without a provider of their own.
+    /// Model of the manager (`None` = its provider's default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Effort level of that model (`None` = its default).
+    /// Effort level of that model (`None` = the agent's default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// Units defined in this blueprint, in creation order.
@@ -187,13 +199,13 @@ pub struct FactoryInstance {
     pub group: String,
     /// Blueprint name this instance was created from.
     pub blueprint_name: String,
-    /// Default provider `agent_id` for this factory.
+    /// Provider `agent_id` of the manager, and of units without one of their own.
     #[serde(default = "default_agent_id")]
     pub agent_id: String,
     /// Model for the manager and for units without a provider of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Effort level of that model (`None` = its default).
+    /// Effort level of that model (`None` = the agent's default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// Working directory used when launching sessions for this factory.
@@ -250,12 +262,15 @@ pub trait FactoryBackend {
     fn manager_launch(&self, factory: &FactoryBlueprint) -> FactoryLaunchSpec;
 
     /// Builds launch parameters for one unit session in `factory`.
+    ///
+    /// # Errors
+    /// The unit has no agent.
     fn unit_launch(
         &self,
         factory: &FactoryBlueprint,
         unit: &UnitSpec,
         manager: Option<&SessionEndpoint>,
-    ) -> FactoryLaunchSpec;
+    ) -> Result<FactoryLaunchSpec, FactoryError>;
 }
 
 /// The name a session of the factory `factory` is launched under, such as `Acme: Planner`.
@@ -293,9 +308,9 @@ impl FactoryBackend for DefaultFactoryBackend {
         factory: &FactoryBlueprint,
         unit: &UnitSpec,
         manager: Option<&SessionEndpoint>,
-    ) -> FactoryLaunchSpec {
-        let runs_on = factory.choice_for(unit);
-        FactoryLaunchSpec {
+    ) -> Result<FactoryLaunchSpec, FactoryError> {
+        let runs_on = unit.choice().ok_or(FactoryError::UnitWithoutModel)?;
+        Ok(FactoryLaunchSpec {
             agent_id: runs_on.agent_id,
             params: StartSessionParams {
                 cwd: factory.cwd.clone(),
@@ -307,7 +322,7 @@ impl FactoryBackend for DefaultFactoryBackend {
                 context_files: unit.attached_documents.clone(),
             },
             expected_title: unit.title.clone(),
-        }
+        })
     }
 }
 
@@ -1009,7 +1024,11 @@ mod tests {
             model: Some("m1".into()),
             effort: Some("high".into()),
             units: vec![
-                unit("Same", "r"),
+                UnitSpec {
+                    agent_id: Some(manager.into()),
+                    model: Some("m1".into()),
+                    ..unit("Same", "r")
+                },
                 UnitSpec {
                     agent_id: Some(other.into()),
                     model: Some("m2".into()),
@@ -1020,8 +1039,12 @@ mod tests {
         };
         let launches = [
             DefaultFactoryBackend.manager_launch(&bp),
-            DefaultFactoryBackend.unit_launch(&bp, &bp.units[0], None),
-            DefaultFactoryBackend.unit_launch(&bp, &bp.units[1], None),
+            DefaultFactoryBackend
+                .unit_launch(&bp, &bp.units[0], None)
+                .unwrap(),
+            DefaultFactoryBackend
+                .unit_launch(&bp, &bp.units[1], None)
+                .unwrap(),
         ];
         let got = launches.each_ref().map(|l| {
             let p = &l.params;
@@ -1031,7 +1054,7 @@ mod tests {
             got,
             [
                 (manager, Some("m1"), Some("high")),
-                (manager, Some("m1"), Some("high")),
+                (manager, Some("m1"), None),
                 (other, Some("m2"), None),
             ]
         );
@@ -1102,8 +1125,8 @@ mod tests {
             role: "Writes user guides".into(),
             attached_documents: vec!["/docs/style.md".into()],
             work_in_sub_unit: false,
-            agent_id: None,
-            model: None,
+            agent_id: Some(DEFAULT_FACTORY_AGENT_ID.into()),
+            model: Some("sonnet".into()),
             effort: None,
         };
         bp.units.push(u.clone());
@@ -1116,7 +1139,7 @@ mod tests {
         assert_eq!(mgr.expected_title, "Factory Manager");
         assert!(mgr.params.context_files.is_empty());
 
-        let unit_launch = backend.unit_launch(&bp, &u, None);
+        let unit_launch = backend.unit_launch(&bp, &u, None).unwrap();
         assert_eq!(unit_launch.agent_id, DEFAULT_FACTORY_AGENT_ID);
         assert_eq!(unit_launch.params.allow_subagents, Some(false));
         assert_eq!(

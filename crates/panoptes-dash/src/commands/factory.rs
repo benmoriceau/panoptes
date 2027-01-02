@@ -349,15 +349,17 @@ pub fn write_factory_detail<W: Write>(
     for unit in &bp.units {
         writeln!(w, "  • {}", unit.title)?;
         writeln!(w, "      role: {}", unit.role.replace('\n', " "))?;
-        writeln!(w, "      runs on: {}", bp.choice_for(unit).label(&[]))?;
+        writeln!(w, "      runs on: {}", unit.runs_on_label(&[]))?;
         writeln!(
             w,
             "      sub-units: {}",
             if unit.work_in_sub_unit {
                 "enabled".to_string()
             } else {
-                let agent_id = bp.choice_for(unit).agent_id;
-                format!("disabled{}", block_note(&agent_id, providers))
+                let note = unit
+                    .choice()
+                    .map_or("", |choice| block_note(&choice.agent_id, providers));
+                format!("disabled{note}")
             }
         )?;
         if !unit.attached_documents.is_empty() {

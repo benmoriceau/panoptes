@@ -1,4 +1,4 @@
-//! Dialog that chooses the agent, model and effort of a factory or a unit.
+//! Dialog that chooses the agent, model and effort of a Factory Manager or a unit.
 
 use crate::text::truncate_end;
 use crate::tui::keymap::{Placement, SELECT_MODEL, hints};
@@ -55,7 +55,7 @@ impl FactoryModelModal<'_> {
     fn title(&self) -> &'static str {
         match *self.state.back {
             FactoryModalView::UnitEditor { .. } => " ❖ What This Unit Runs On ",
-            _ => " ❖ What This Factory Runs On ",
+            _ => " ❖ What The Manager Runs On ",
         }
     }
 }

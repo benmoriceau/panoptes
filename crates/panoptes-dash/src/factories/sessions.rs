@@ -33,7 +33,7 @@ pub struct LaunchedModel {
     pub session_id: String,
     /// Model it was launched on.
     pub model: String,
-    /// Effort level it was launched at (`None` = the model's default).
+    /// Effort level it was launched at (`None` = the agent's default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }

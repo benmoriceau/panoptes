@@ -1,7 +1,7 @@
 //! Dialog that names another factory and chooses its folder.
 
-use super::factory::field_line;
-use crate::text::{truncate_end, wrap_text_lines};
+use super::factory::{error_lines, field_line};
+use crate::text::truncate_end;
 use crate::tui::keymap::{NEW_FACTORY, Placement, hints};
 use crate::tui::layout::centered::centered_fixed;
 use crate::tui::state::{NewFactoryField, NewFactoryState};
@@ -36,10 +36,6 @@ impl Widget for NewFactoryModal<'_> {
         }
         let width = usize::from(inner.width);
         let intro = format!("Another factory from the blueprint '{}'", state.blueprint);
-        let (note, style) = match &state.error {
-            Some(error) => (error.as_str(), t.bold(t.danger)),
-            None => (FOLDER_NOTE, t.muted()),
-        };
         let mut lines = vec![
             Line::from(Span::styled(truncate_end(&intro, width), t.dim())),
             Line::from(""),
@@ -61,12 +57,13 @@ impl Widget for NewFactoryModal<'_> {
             ),
             Line::from(""),
         ];
-        let note = wrap_text_lines(note, width);
-        lines.extend(
-            note.into_iter()
-                .take(2)
-                .map(|line| Line::from(Span::styled(line, style))),
-        );
+        match &state.error {
+            Some(error) => lines.extend(error_lines(t, error, width, 2)),
+            None => lines.push(Line::from(Span::styled(
+                truncate_end(FOLDER_NOTE, width),
+                t.muted(),
+            ))),
+        }
         lines.resize(8, Line::from(""));
         let entries = hints(NEW_FACTORY, Placement::Footer, |_| false);
         lines.push(Line::from(KeyHints::bracketed(&entries, t).spans(width)));

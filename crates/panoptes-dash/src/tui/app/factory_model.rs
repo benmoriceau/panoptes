@@ -1,4 +1,4 @@
-//! [`App`]: choosing what a factory or a unit runs on.
+//! [`App`]: choosing what a Factory Manager or a unit runs on.
 
 use super::App;
 use crate::tui::action::Effect;

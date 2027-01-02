@@ -36,7 +36,7 @@ impl App {
     /// The row highlighted in the list, if that is open: whether it is a factory, and its name.
     pub(super) fn highlighted_factory_row(&self) -> Option<(bool, String)> {
         let Modal::Factory(FactoryModalState {
-            view: FactoryModalView::List { selected_idx },
+            view: FactoryModalView::List { selected_idx, .. },
         }) = &self.modal
         else {
             return None;
@@ -62,7 +62,7 @@ impl App {
             }
         });
         if let Modal::Factory(modal) = &mut self.modal
-            && let FactoryModalView::List { selected_idx } = &mut modal.view
+            && let FactoryModalView::List { selected_idx, .. } = &mut modal.view
         {
             *selected_idx = found.unwrap_or(0);
         }
@@ -141,7 +141,7 @@ impl App {
                     .len()
                     .saturating_sub(1);
                 if let Modal::Factory(modal) = &mut self.modal
-                    && let FactoryModalView::List { selected_idx } = &mut modal.view
+                    && let FactoryModalView::List { selected_idx, .. } = &mut modal.view
                 {
                     *selected_idx = (*selected_idx).min(last);
                 }
@@ -175,7 +175,7 @@ impl App {
             let suggested = next_factory_name(&blueprint.name, taken);
             let back = match &self.modal {
                 Modal::Factory(modal) => modal.view.clone(),
-                _ => FactoryModalView::List { selected_idx: 0 },
+                _ => FactoryModalState::list(0).view,
             };
             let dialog = NewFactoryState::new(&blueprint, &suggested, back);
             self.modal = Modal::Factory(FactoryModalState {
@@ -243,7 +243,11 @@ impl App {
         let found = self.factories.blueprint(name).cloned();
         let checked = found
             .ok_or_else(|| format!("Factory blueprint '{name}' does not exist"))
-            .and_then(|blueprint| self.check_startable(&blueprint).map(|()| blueprint));
+            .and_then(|blueprint| {
+                blueprint.check_models().map_err(|err| err.to_string())?;
+                self.check_startable(&blueprint)?;
+                Ok(blueprint)
+            });
         checked.map_err(|err| self.refuse_start(err)).ok()
     }
 
@@ -267,6 +271,7 @@ impl App {
             match &mut modal.view {
                 FactoryModalView::BlueprintEditor(editor) => editor.error = Some(err.clone()),
                 FactoryModalView::NewFactory(dialog) => dialog.error = Some(err.clone()),
+                FactoryModalView::List { error, .. } => *error = Some(err.clone()),
                 _ => {}
             }
         }
@@ -288,8 +293,13 @@ impl App {
                 .factories
                 .open_unit_session(group, &unit.title, &self.state.sessions);
             if open.is_none() {
-                let launch = backend.unit_launch(factory, unit, manager.as_ref());
-                launches.push((Some(unit.title.clone()), launch));
+                match backend.unit_launch(factory, unit, manager.as_ref()) {
+                    Ok(launch) => launches.push((Some(unit.title.clone()), launch)),
+                    Err(err) => {
+                        self.refuse_start(err.to_string());
+                        return Vec::new();
+                    }
+                }
             }
         }
 

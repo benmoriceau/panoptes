@@ -834,6 +834,8 @@ fn write_factory_named_unlike_its_blueprint(rig: &SimRig) {
             "blueprint_name": "Panoptes",
             "cwd": rig.project_dir(),
             "agent_id": "claude-code",
+            "model": "opus",
+            "effort": "high",
             "units": [unit("Old role")],
             "started": true
         }]
@@ -863,7 +865,39 @@ fn cli_start_missing_uses_the_definition_the_factory_started_with() {
     let pids = wait_for_spawned_count(&rig, 2, Duration::from_secs(15));
     let args = wait_for_args_logs(&rig, &pids, Duration::from_secs(15));
     assert!(args.iter().flatten().any(|arg| arg.contains("Old role")));
+    // Its unit has no agent of its own, so it runs on what the factory runs on.
+    let api = args
+        .iter()
+        .find(|args| args.contains(&"--name=Panoptes 2: API".into()));
+    for given in ["--model=opus", "--effort=high"] {
+        assert!(api.unwrap().iter().any(|arg| arg == given), "{args:?}");
+    }
     assert!(!args.iter().flatten().any(|arg| arg.contains("QA")));
+}
+
+#[test]
+fn cli_start_refuses_a_blueprint_whose_units_have_no_model() {
+    let rig = SimRig::new();
+    write_factory_named_unlike_its_blueprint(&rig);
+    let files = ["groups.json", "factories.json"].map(|file| config_dir(&rig).join(file));
+    let before = files.each_ref().map(|file| fs::read(file).unwrap());
+    rig.panoptes_cmd()
+        .args(["factory", "start", "Panoptes", "--name", "Next"])
+        .assert()
+        .code(1)
+        .stderr(contains(
+            "Units without a model: API. Every unit of 'Panoptes' needs",
+        ))
+        .stderr(contains("remove-unit"));
+    assert_eq!(files.each_ref().map(|file| fs::read(file).unwrap()), before);
+    assert!(!rig.terminal().state_dir().join("spawned.pids").exists());
+
+    rig.panoptes_cmd()
+        .args(["factory", "show", "Panoptes"])
+        .assert()
+        .success()
+        .stdout(contains("runs on: (choose an agent and a model)\n"))
+        .stdout(contains("      sub-units: disabled\n"));
 }
 
 #[test]

@@ -494,11 +494,11 @@ pub struct FactoryCreateArgs {
     #[arg(long, value_name = "DIR")]
     pub cwd: Option<PathBuf>,
 
-    /// Agent for the manager and units (default: claude-code)
+    /// Agent for the Factory Manager (default: claude-code)
     #[arg(long, value_name = "AGENT")]
     pub agent: Option<String>,
 
-    /// Model for the manager and units (default: the agent's own)
+    /// Model for the Factory Manager (default: the agent's own)
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
 
@@ -536,7 +536,7 @@ pub struct FactoryAddUnitArgs {
     #[arg(long, value_name = "MODEL")]
     pub model: String,
 
-    /// Effort level for that model (default: the model's own)
+    /// Effort level for that model (default: the agent's own)
     #[arg(long, value_name = "LEVEL")]
     pub effort: Option<String>,
 

@@ -1,4 +1,4 @@
-//! State of the dialog that chooses what a factory, or one of its units, runs on.
+//! State of the dialog that chooses what a Factory Manager or a unit runs on.
 
 use super::{FactoryModalView, ModelPickerState};
 use crate::factories::{DEFAULT_FACTORY_AGENT_ID, FactoryError};

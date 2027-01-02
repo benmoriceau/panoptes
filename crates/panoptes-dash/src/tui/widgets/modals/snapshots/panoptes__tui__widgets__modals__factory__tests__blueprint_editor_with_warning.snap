@@ -5,14 +5,14 @@ expression: blueprint
  ╔ ❖ Edit Factory Blueprint ══════════════════════════════════════════════════╗
  ║▶ Name:     Acme                                                            ║
  ║  Folder:   /tmp/acme                                                       ║
- ║  Runs on:  Agent Alpha · big                                               ║
- ║  Manager: Fixed dispatch-only Control Plane (Agent Alpha)                  ║
+ ║  Manager:  Agent Alpha · big                                               ║
+ ║            Fixed dispatch-only Control Plane                               ║
  ║    ! Agent Alpha can't block sub-agents: "off" is only a rule in the prompt║
- ║      (Factory Manager, Backend API, Frontend UI)                           ║
+ ║      (Factory Manager, Frontend UI)                                        ║
  ║                                                                            ║
  ║  Units (2):                                                                ║
- ║    • Backend API                                                           ║
- ║    • Frontend UI · Agent Alpha · (its default)                             ║
+ ║    • Backend API · (choose an agent and a model)                           ║
+ ║    • Frontend UI · Agent Alpha · (no model)                                ║
  ║    + Add unit                                                              ║
  ║                                                                            ║
  ║   [ Save Blueprint ]     [ Save & Start Factory ]                          ║

@@ -1,4 +1,4 @@
-//! Keys of the dialog that chooses what a factory or a unit runs on.
+//! Keys of the dialog that chooses what a Factory Manager or a unit runs on.
 
 use crate::tui::action::Action;
 use crate::tui::keymap::{EditCommand, ModelActionCommand, SELECT_MODEL, resolve, typed_char};
