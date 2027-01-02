@@ -122,7 +122,13 @@ impl App {
                 folder,
             } => return self.create_factory(&blueprint, &name, &folder),
             Action::StartMissing(name) => return self.start_missing(&name),
-            Action::ExplainFactoryRow { delete } => self.explain_factory_row(delete),
+            Action::ExplainFactoryRow(action) => self.explain_factory_row(action),
+            Action::ExportBlueprint { blueprint, folder } => {
+                return self.export_blueprint(&blueprint, &folder);
+            }
+            Action::ImportBlueprint { file, name } => {
+                return self.import_blueprint_file(&file, name);
+            }
             Action::DeleteFactoryBlueprint(name) => return self.delete_factory_blueprint(&name),
             Action::BlurFactoryInput => self.factory_input.focused = false,
             Action::SubmitFactoryMessage => return self.submit_factory_message(),

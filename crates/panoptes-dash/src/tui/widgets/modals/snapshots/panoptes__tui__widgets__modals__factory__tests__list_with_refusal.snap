@@ -14,8 +14,8 @@ expression: list
    ║Git maintainer, Doc maintainer. Every unit of 'Acme' needs an agent and ║
    ║a model                                                                 ║
    ║                                                                        ║
-   ║[jk/↓↑] Select    [Enter] Start    [n] New    [e] Edit    [D] Del       ║
-   ║                                                                        ║
+   ║[jk/↓↑] Select    [Enter] Start    [n] New    [e] Edit    [E] Export    ║
+   ║[I] Import    [D] Del    [Esc] Close                                    ║
    ║                                                                        ║
    ║                                                                        ║
    ║                                                                        ║

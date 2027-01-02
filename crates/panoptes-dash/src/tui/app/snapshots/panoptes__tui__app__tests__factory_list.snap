@@ -13,8 +13,8 @@ expression: "crate::tui::test_support::render_screen(&mut app, 80, 24)"
 ┃◆ ║      Acme 2 · 0 of 2 sessions open · differs from blueprint · /srv/oth…║  ┃
 ┃Bu║      Website · 0 of 1 sessions open · blueprint deleted                ║  ┃
 ┃  ║                                                                        ║  ┃
-┃ID║[jk/↓↑] Select    [Enter] Start    [n] New    [e] Edit    [D] Del       ║  ┃
-┃Ct║                                                                        ║  ┃
+┃ID║[jk/↓↑] Select    [Enter] Start    [n] New    [e] Edit    [E] Export    ║  ┃
+┃Ct║[I] Import    [D] Del    [Esc] Close                                    ║  ┃
 ┃/t║                                                                        ║  ┃
 ┃  ║                                                                        ║  ┃
 ┗━━║                                                                        ║━━┛

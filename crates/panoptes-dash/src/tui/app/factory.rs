@@ -6,15 +6,16 @@ use crate::factories::{
     FactoryStore, UnitSpec, next_factory_name,
 };
 use crate::pending::PendingAttachment;
-use crate::tui::action::Effect;
+use crate::tui::action::{Effect, FactoryRowAction};
 use crate::tui::peers::short_peer_label;
 use crate::tui::state::{
-    ActiveTab, FactoryModalState, FactoryModalView, FactoryRow, Modal, NOTICE_LONG_MS, NOTICE_MS,
-    NewFactoryState, factory_rows, find_session,
+    ActiveTab, BlueprintFileMode, FactoryModalState, FactoryModalView, FactoryRow, Modal,
+    NOTICE_LONG_MS, NOTICE_MS, NewFactoryState, factory_rows, find_session,
 };
 use panoptes_dash_core::error::SendError;
 use panoptes_dash_core::terminal::{ensure_sendable, sanitize_message};
 use panoptes_dash_protocol::SessionEndpoint;
+use std::path::PathBuf;
 
 impl App {
     /// Opens the list of blueprints and factories, highlighting the factory whose tab is active.
@@ -361,14 +362,160 @@ impl App {
         }
     }
 
-    /// Says where a factory in the list is edited or deleted.
-    pub(super) fn explain_factory_row(&mut self, delete: bool) {
-        let text = if delete {
-            "This is a running factory. To delete it, delete its tab."
-        } else {
-            "A running factory cannot be edited. Edit its blueprint for later ones."
+    /// Says where a factory in the list is edited, deleted or exported.
+    pub(super) fn explain_factory_row(&mut self, action: FactoryRowAction) {
+        let text = match action {
+            FactoryRowAction::Delete => "This is a running factory. To delete it, delete its tab.",
+            FactoryRowAction::Edit => {
+                "A running factory cannot be edited. Edit its blueprint for later ones."
+            }
+            FactoryRowAction::Export => "This is a running factory. Export its blueprint instead.",
         };
         self.warn(text, NOTICE_LONG_MS);
+    }
+
+    /// Starts exporting `blueprint` to `folder` in the background.
+    pub(super) fn export_blueprint(&mut self, blueprint: &str, folder: &str) -> Vec<Effect> {
+        let trimmed = folder.trim();
+        if trimmed.is_empty() {
+            self.set_blueprint_file_error("Export folder cannot be empty".into());
+            return Vec::new();
+        }
+        let Some(bp) = self.factories.blueprint(blueprint).cloned() else {
+            self.set_blueprint_file_error(
+                FactoryError::UnknownBlueprint {
+                    name: blueprint.to_string(),
+                }
+                .to_string(),
+            );
+            return Vec::new();
+        };
+        let ticket = self.take_transfer_ticket();
+        self.set_blueprint_file_pending(Some(ticket));
+        vec![Effect::ExportBlueprint {
+            ticket,
+            blueprint: Box::new(bp),
+            folder: PathBuf::from(trimmed),
+        }]
+    }
+
+    /// Starts reading a blueprint JSON file in the background for import.
+    pub(super) fn import_blueprint_file(
+        &mut self,
+        file: &str,
+        name: Option<String>,
+    ) -> Vec<Effect> {
+        let trimmed = file.trim();
+        if trimmed.is_empty() {
+            self.set_blueprint_file_error("Blueprint file path cannot be empty".into());
+            return Vec::new();
+        }
+        let ticket = self.take_transfer_ticket();
+        self.set_blueprint_file_pending(Some(ticket));
+        vec![Effect::ReadBlueprint {
+            ticket,
+            file: PathBuf::from(trimmed),
+            name,
+        }]
+    }
+
+    /// Handles the completion of [`Effect::ExportBlueprint`]. Only closes or updates the export
+    /// dialog if its pending ticket still matches `ticket`.
+    pub(super) fn on_blueprint_exported(
+        &mut self,
+        ticket: u64,
+        blueprint: &str,
+        result: Result<PathBuf, String>,
+    ) {
+        let matches_open = matches!(
+            &self.modal,
+            Modal::Factory(FactoryModalState {
+                view: FactoryModalView::BlueprintFile(dialog),
+            }) if matches!(&dialog.mode, BlueprintFileMode::Export { .. })
+                && dialog.pending_ticket == Some(ticket)
+        );
+        match result {
+            Ok(path) => {
+                if matches_open
+                    && let Modal::Factory(modal) = &mut self.modal
+                    && let FactoryModalView::BlueprintFile(dialog) = &modal.view
+                {
+                    modal.view = (*dialog.back).clone();
+                }
+                self.inform(
+                    format!("Exported '{blueprint}' to {}", path.display()),
+                    NOTICE_LONG_MS,
+                );
+            }
+            Err(err) => {
+                if matches_open {
+                    self.set_blueprint_file_error(err.clone());
+                }
+                self.warn(err, NOTICE_LONG_MS);
+            }
+        }
+    }
+
+    /// Handles the completion of [`Effect::ReadBlueprint`]; drops the result if the user left
+    /// or replaced the import dialog while the file was being read.
+    pub(super) fn on_blueprint_read(
+        &mut self,
+        ticket: u64,
+        name: Option<String>,
+        result: Result<FactoryBlueprint, String>,
+    ) -> Vec<Effect> {
+        let still_waiting = matches!(
+            &self.modal,
+            Modal::Factory(FactoryModalState {
+                view: FactoryModalView::BlueprintFile(dialog),
+            }) if dialog.is_import() && dialog.pending_ticket == Some(ticket)
+        );
+        if !still_waiting {
+            return Vec::new();
+        }
+        let blueprint = match result {
+            Ok(bp) => bp,
+            Err(err) => {
+                self.set_blueprint_file_error(err);
+                return Vec::new();
+            }
+        };
+        let saved = match self.factories.import_blueprint(&blueprint, name.as_deref()) {
+            Ok(saved) => saved,
+            Err(err) => {
+                self.set_blueprint_file_error(err.to_string());
+                return Vec::new();
+            }
+        };
+        let idx = self
+            .list_row(|row| row.is_blueprint(&saved.name))
+            .unwrap_or(0);
+        self.modal = Modal::Factory(FactoryModalState::list(idx));
+        self.inform(
+            format!("Imported factory blueprint '{}'", saved.name),
+            NOTICE_MS,
+        );
+        vec![self.save_factories()]
+    }
+
+    fn set_blueprint_file_pending(&mut self, ticket: Option<u64>) {
+        if let Modal::Factory(modal) = &mut self.modal
+            && let FactoryModalView::BlueprintFile(dialog) = &mut modal.view
+        {
+            dialog.pending_ticket = ticket;
+            if ticket.is_some() {
+                dialog.error = None;
+            }
+        }
+    }
+
+    fn set_blueprint_file_error(&mut self, error: String) {
+        if let Modal::Factory(modal) = &mut self.modal
+            && let FactoryModalView::BlueprintFile(dialog) = &mut modal.view
+        {
+            dialog.pending_ticket = None;
+            dialog.error = Some(error);
+        }
     }
 
     /// Sends the message typed in the Factory Manager input bar directly to the active factory's

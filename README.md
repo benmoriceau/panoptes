@@ -190,6 +190,8 @@ panoptes factory remove-unit <blueprint> "<unit title>" [--json]
 panoptes factory list [--json]
 panoptes factory show <blueprint> [--json]
 panoptes factory delete <blueprint> [--json]
+panoptes factory export <blueprint> <folder> [--force] [--json]
+panoptes factory import <file> [--name <blueprint>] [--json]
 panoptes factory start <blueprint> [--name <factory>] [--cwd <dir>] [--json]
 panoptes factory start-missing <factory> [--json]
 panoptes factory ask <factory> "<request>" [--json]
@@ -235,8 +237,22 @@ factories change files, give each a folder of its own, such as a git worktree: f
 its files and its checkout. A status summary left by an earlier tab of the same name is deleted.
 
 `ask`, `whoami`, `start-missing`, `summary` and every `--group` take the factory's name; `create`,
-`add-unit`, `remove-unit`, `show`, `delete` and `start` take the blueprint's. `factory list` also shows
+`add-unit`, `remove-unit`, `show`, `delete`, `export` and `start` take the blueprint's. `factory list` also shows
 factories whose blueprint was deleted, but not with `--json`.
+
+`factory export <blueprint> <folder>` writes a blueprint to `<folder>/<name>.blueprint.json`, to keep it or
+to take it to another machine. The folder must exist, and an existing file is left as it is unless you give
+`--force`. In the file name, characters other than letters, digits, spaces, `-`, `_` and `.` become `-`.
+Only the blueprint is exported, not its factories or their sessions. `factory import <file>` saves it as a
+new blueprint and starts nothing. It never overwrites one: if the name is taken, give another with
+`--name`. Neither command takes a file larger than 1 MiB: `export` refuses a blueprint that would need
+one. `import` also refuses a file in another format or from a newer format version. In the
+dashboard, press `F`, then `E` on a blueprint or `I`; the export there never overwrites.
+
+An exported file holds the roles of the Units and local paths (the folder and the attached documents), so
+check it before you share it. Check an imported blueprint with `factory show` before you start it: its roles
+are instructions to your agents, and its folder and documents decide where they work and what they can
+read. The paths are kept as written, so on another machine you may have to change them.
 
 Each session is launched under the name `<factory>: <title>`, such as `Acme 2: Planner`. Links, the top edge
 of a tile and the output of `send` show that name for Claude Code; the title in the tile is just `Planner`.
@@ -358,7 +374,7 @@ On the dashboard:
 | `← ↑ ↓ →` / `h j k l` | Move between tiles |
 | `Tab` / `]`, `Shift+Tab` / `[`, `1`-`9` | Switch between the `All`, `Ungrouped` and group tabs |
 | `n` | Create a new group tab (optionally toggle **Start control plane session** with `Tab`/`Space` to launch a coordinator session for the group, choosing its agent and folder; new sessions started in that group automatically receive instructions to register with it) |
-| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort of the Manager on the blueprint's **Manager** row and those of each Unit on its **Runs on** row, where a Unit needs an agent and a model, write each Unit's **Role** in a box of several lines, and start a factory with its fixed dispatch-only **Factory Manager**). Below each blueprint are the factories started from it, with how many of their sessions are open. `Enter` on a blueprint starts a factory; if it has one already, or a tab has its name, a dialog asks for the **Name** and **Folder** of the new one. A blueprint with Units that lack an agent or a model, from an earlier version, is not started until you choose them. `differs from blueprint` means that the two no longer have the same Units, agent or models, because the blueprint was edited or a Unit was added with `+`. `Enter` on a factory starts the sessions it is missing, and on its tab `F` highlights it. A factory is deleted with its tab (`D`). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to that factory only (not to its blueprint), and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
+| `F` | Open the **Factories** modal (create/edit/delete saved factory blueprints, export the highlighted one to a folder with `E` or import one from a file with `I`, define Units with title, role, optional attached documents, and `Work in sub-unit`, choose the agent, model and effort of the Manager on the blueprint's **Manager** row and those of each Unit on its **Runs on** row, where a Unit needs an agent and a model, write each Unit's **Role** in a box of several lines, and start a factory with its fixed dispatch-only **Factory Manager**). Below each blueprint are the factories started from it, with how many of their sessions are open. `Enter` on a blueprint starts a factory; if it has one already, or a tab has its name, a dialog asks for the **Name** and **Folder** of the new one. A blueprint with Units that lack an agent or a model, from an earlier version, is not started until you choose them. `differs from blueprint` means that the two no longer have the same Units, agent or models, because the blueprint was edited or a Unit was added with `+`. `Enter` on a factory starts the sessions it is missing, and on its tab `F` highlights it. A factory is deleted with its tab (`D`). On a Factory tab, `m`/`i` focuses the inline **Manager Input** bar directly below the Summary section, `+` adds a new Unit to that factory only (not to its blueprint), and direct messaging to individual Units is blocked. If an agent asks whether to trust the folder, answer in each window it opened: the session joins its tile once it has started (up to 30 minutes later) |
 | `D` | Delete the active group tab and move its tiles back to `Ungrouped` (asks for confirmation) |
 | `g` | Assign the selected tile to a group (or unassign, create and assign, or delete a group) |
 | `Enter` / `Space` | Open the live conversation window (on the `+` tile: open the "Start New Session" dialog) |
@@ -384,7 +400,7 @@ In the dialogs, text longer than its one-line field scrolls with the cursor, wit
 A Unit's **Role** has a box of several lines with a `used/2000` counter: `Enter`, `Shift+Enter`, `Alt+Enter`
 or `Ctrl+J` starts a new line, `↑`/`↓` move between the lines as displayed, and `Ctrl+S` saves the Unit. A
 Unit title has at most 64 characters, and the name of a factory or tab at most 32. In the name, folder,
-title, role and document fields of the factory and new-tab dialogs, a paste that would exceed the limit
+file, title, role and document fields of the factory and new-tab dialogs, a paste that would exceed the limit
 is cut there, and the dialog says how many characters were not pasted.
 
 In the conversation window:

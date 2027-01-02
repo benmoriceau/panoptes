@@ -351,15 +351,29 @@ fn create_dir_of(path: &Path) -> Result<(), StateFileError> {
 }
 
 /// Writes `bytes` to a new temporary file next to `path`, flushed to disk so that a crash
-/// after the rename cannot leave a truncated state file.
+/// after the rename cannot leave a truncated state file. Never follows or removes an existing
+/// file or symlink at a candidate name.
 fn write_temp(path: &Path, bytes: &[u8]) -> Result<PathBuf, StateFileError> {
     create_dir_of(path)?;
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_file_name(format!(".panoptes-{}-{seq}.tmp", std::process::id()));
-    let written = fs::File::create(&temp).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
+    let (temp, mut file) = loop {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!(".panoptes-{}-{seq}.tmp", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => {
+                return Err(StateFileError::WriteTemp {
+                    path: candidate,
+                    source,
+                });
+            }
+        }
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     match written {
         Ok(()) => Ok(temp),
         Err(source) => {
@@ -665,6 +679,35 @@ mod tests {
         let err = file.save(&names(&["a"])).unwrap_err();
         assert!(matches!(err, StateFileError::Replace { .. }), "{err:?}");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_temp_skips_a_planted_symlink_without_touching_its_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new().unwrap();
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, "untouched").unwrap();
+
+        // Plant symlinks covering a window of upcoming temp names so even parallel tests
+        // advancing TEMP_SEQ hit at least one planted symlink.
+        let base = TEMP_SEQ.load(Ordering::Relaxed);
+        let pid = std::process::id();
+        let planted: Vec<_> = (base..base + 64)
+            .map(|seq| {
+                let link = dir.path().join(format!(".panoptes-{pid}-{seq}.tmp"));
+                symlink(&victim, &link).unwrap();
+                link
+            })
+            .collect();
+
+        let file = StateFile::new(dir.path().join("state.json"));
+        file.save(&names(&["saved"])).unwrap();
+
+        assert_eq!(load(&file).unwrap(), Some(names(&["saved"])));
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(planted.iter().all(|p| fs::symlink_metadata(p).is_ok()));
     }
 
     #[test]

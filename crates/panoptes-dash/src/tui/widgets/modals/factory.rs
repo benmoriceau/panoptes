@@ -13,7 +13,7 @@ use crate::tui::state::{
 };
 use crate::tui::theme::Theme;
 use crate::tui::widgets::key_hints::KeyHints;
-use crate::tui::widgets::modals::{FactoryModelModal, NewFactoryModal};
+use crate::tui::widgets::modals::{BlueprintFileModal, FactoryModelModal, NewFactoryModal};
 use crate::tui::widgets::popup::Popup;
 use crate::tui::widgets::text_box::TextBox;
 use crate::tui::widgets::text_input::TextInput;
@@ -73,7 +73,11 @@ impl FactoryModal<'_> {
         if !error.is_empty() {
             error.push(Line::from(""));
         }
-        let max_rows = height.saturating_sub(5 + error.len()).max(1);
+        let entries = hints(FACTORY_LIST, Placement::Footer, |_| false);
+        let hint_lines = KeyHints::bracketed(&entries, t).wrapped_lines(width, 2);
+        let max_rows = height
+            .saturating_sub(4 + hint_lines.len() + error.len())
+            .max(1);
         if rows.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  No saved factory blueprints yet. Press n to create one.",
@@ -95,8 +99,7 @@ impl FactoryModal<'_> {
 
         lines.push(Line::from(""));
         lines.extend(error);
-        let entries = hints(FACTORY_LIST, Placement::Footer, |_| false);
-        lines.push(Line::from(KeyHints::bracketed(&entries, t).spans(width)));
+        lines.extend(hint_lines);
         (" ❖ Factories ".to_string(), lines)
     }
 
@@ -590,6 +593,13 @@ impl Widget for FactoryModal<'_> {
                 }
                 .render(area, buf);
             }
+            FactoryModalView::BlueprintFile(dialog) => {
+                return BlueprintFileModal {
+                    state: dialog,
+                    theme: self.theme,
+                }
+                .render(area, buf);
+            }
             FactoryModalView::UnitEditor { unit, .. } => {
                 return self.render_unit_modal(unit, area, buf);
             }
@@ -609,7 +619,8 @@ impl Widget for FactoryModal<'_> {
             FactoryModalView::BlueprintEditor(bp) => self.render_blueprint(bp, width, height),
             FactoryModalView::UnitEditor { .. }
             | FactoryModalView::ModelPicker(_)
-            | FactoryModalView::NewFactory(_) => return,
+            | FactoryModalView::NewFactory(_)
+            | FactoryModalView::BlueprintFile(_) => return,
         };
         Popup::new(title, t.bold(t.accent_soft), t.fg(t.accent_soft)).render(popup, buf);
         if inner.width > 0 && inner.height > 0 {

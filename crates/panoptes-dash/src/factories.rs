@@ -9,9 +9,11 @@ mod instances;
 mod session_changes;
 mod sessions;
 mod storage;
+mod transfer;
 
 pub use instances::next_factory_name;
 pub use sessions::{LaunchedModel, UnitSessionBinding};
+pub use transfer::{TransferError, export_blueprint, read_blueprint};
 
 use self::storage::UnsavedFactories;
 use crate::factory_choice::checked_model;
@@ -472,6 +474,7 @@ impl FactoryStore {
         }
 
         let mut attached_documents = Vec::new();
+        let mut seen_docs: HashSet<&str> = HashSet::new();
         for raw in &unit.attached_documents {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -487,10 +490,7 @@ impl FactoryStore {
                     "must be {MAX_DOC_PATH_CHARS} characters or fewer"
                 )));
             }
-            if !attached_documents
-                .iter()
-                .any(|existing| existing == trimmed)
-            {
+            if seen_docs.insert(trimmed) {
                 attached_documents.push(trimmed.to_string());
             }
         }
@@ -588,6 +588,20 @@ impl FactoryStore {
             self.blueprints.push(saved.clone());
         }
         Ok(saved)
+    }
+
+    /// Validates and saves an imported blueprint without overwriting an existing one. When `name`
+    /// is given, it replaces the blueprint's name.
+    pub fn import_blueprint(
+        &mut self,
+        blueprint: &FactoryBlueprint,
+        name: Option<&str>,
+    ) -> Result<FactoryBlueprint, FactoryError> {
+        let mut imported = blueprint.clone();
+        if let Some(name) = name {
+            imported.name = name.to_string();
+        }
+        self.save_blueprint(&imported, None)
     }
 
     /// Adds a unit, with an agent and a model, to an existing blueprint, enforcing unique unit
@@ -1180,5 +1194,27 @@ mod tests {
             .find(|p| p.to_string_lossy().contains("factories.json.corrupt-"))
             .expect("backup file");
         assert_eq!(fs::read(&backup).unwrap(), original);
+    }
+
+    #[test]
+    fn clean_unit_deduplicates_many_attached_documents_preserving_order() {
+        let mut docs = Vec::with_capacity(50_000);
+        for i in 0..25_000 {
+            docs.push(format!("  /docs/file-{i}.md  "));
+            docs.push(format!("/docs/file-{i}.md"));
+        }
+        let unit = UnitSpec {
+            title: "Bulk".into(),
+            role: "Handles many docs".into(),
+            attached_documents: docs,
+            work_in_sub_unit: false,
+            agent_id: Some("claude-code".into()),
+            model: Some("opus".into()),
+            effort: None,
+        };
+        let cleaned = FactoryStore::validate_unit(&unit).unwrap();
+        assert_eq!(cleaned.attached_documents.len(), 25_000);
+        assert_eq!(cleaned.attached_documents[0], "/docs/file-0.md");
+        assert_eq!(cleaned.attached_documents[24_999], "/docs/file-24999.md");
     }
 }

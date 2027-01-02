@@ -3354,3 +3354,303 @@ fn unit_editor_role_moves_by_displayed_row_and_saves_multiline_unchanged() {
     assert_eq!(bp.units.len(), 1);
     assert_eq!(bp.units[0].role, expected_role);
 }
+
+#[test]
+fn blueprint_export_delete_and_import_round_trip_through_tui_dialogs() {
+    use crate::factories::{FactoryBlueprint, UnitSpec, export_blueprint, read_blueprint};
+    use crate::tui::state::{BlueprintFileMode, FactoryModalView};
+    use tempfile::TempDir;
+
+    let dir = TempDir::new().unwrap();
+    let export_dir = dir.path().join("exports");
+    std::fs::create_dir(&export_dir).unwrap();
+
+    let mut app = factory_ready_app();
+    let mut bp = FactoryBlueprint::new("Acme", Some("/tmp/acme".into()));
+    bp.model = Some("opus".into());
+    bp.effort = Some("high".into());
+    bp.units.push(UnitSpec {
+        title: "Implementor".into(),
+        role: "Build features.\n\tKeep tests passing.".into(),
+        attached_documents: vec!["/docs/spec.md".into()],
+        work_in_sub_unit: true,
+        agent_id: Some(AGENT_ID.into()),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+    });
+    let original = app.factories.save_blueprint(&bp, None).unwrap();
+
+    // Open Factories list, press E -> export dialog.
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Char('E')));
+    assert!(matches!(
+        &app.modal,
+        Modal::Factory(m) if matches!(
+            &m.view,
+            FactoryModalView::BlueprintFile(d)
+                if matches!(&d.mode, BlueprintFileMode::Export { blueprint } if blueprint == "Acme")
+        )
+    ));
+
+    // Replace default folder with temp export dir and submit.
+    press(&mut app, ctrl('u'));
+    type_text(&mut app, &export_dir.display().to_string());
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let (export_ticket, export_bp, target_folder) = match &effects[..] {
+        [
+            Effect::ExportBlueprint {
+                ticket,
+                blueprint,
+                folder,
+            },
+        ] => (*ticket, blueprint.clone(), folder.clone()),
+        other => panic!("expected ExportBlueprint effect, got {other:?}"),
+    };
+    // Second Enter while busy is ignored.
+    assert!(press(&mut app, key(KeyCode::Enter)).is_empty());
+
+    // Execute real export and feed result back.
+    let written = export_blueprint(&export_bp, &target_folder, false, None).unwrap();
+    handle(
+        &mut app,
+        AppEvent::BlueprintExported {
+            ticket: export_ticket,
+            blueprint: "Acme".into(),
+            result: Ok(written.clone()),
+        },
+    );
+    assert!(notice_text(&app).contains(&written.display().to_string()));
+    assert!(matches!(
+        &app.modal,
+        Modal::Factory(m) if matches!(&m.view, FactoryModalView::List { .. })
+    ));
+
+    // Delete blueprint from the list.
+    press(&mut app, key(KeyCode::Char('D')));
+    assert!(app.factories.blueprint("Acme").is_none());
+
+    // Press I -> import dialog, enter file path, submit.
+    press(&mut app, key(KeyCode::Char('I')));
+    type_text(&mut app, &written.display().to_string());
+    let effects = press(&mut app, key(KeyCode::Enter));
+    let (read_ticket, read_path, override_name) = match &effects[..] {
+        [Effect::ReadBlueprint { ticket, file, name }] => (*ticket, file.clone(), name.clone()),
+        other => panic!("expected ReadBlueprint effect, got {other:?}"),
+    };
+    assert_eq!(override_name, None);
+    assert!(press(&mut app, key(KeyCode::Enter)).is_empty());
+
+    // Execute real read and feed result back.
+    let decoded = read_blueprint(&read_path, None).unwrap();
+    let effects = handle(
+        &mut app,
+        AppEvent::BlueprintRead {
+            ticket: read_ticket,
+            name: None,
+            result: Ok(decoded),
+        },
+    );
+    assert!(matches!(&effects[..], [Effect::SaveFactories(_)]));
+    assert_eq!(app.factories.blueprint("Acme"), Some(&original));
+    assert_eq!(
+        app.highlighted_factory_row(),
+        Some((false, "Acme".to_string()))
+    );
+}
+
+#[test]
+fn blueprint_export_and_import_refusals_name_taken_and_stale_tickets() {
+    use crate::factories::FactoryBlueprint;
+    use crate::tui::state::FactoryModalView;
+
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, AGENT_ID, false);
+
+    // E on a running factory row explains that only its blueprint can be exported.
+    act(&mut app, Action::OpenFactories);
+    press(&mut app, key(KeyCode::Down));
+    assert_eq!(app.highlighted_factory_row(), Some((true, "Acme".into())));
+    assert!(press(&mut app, key(KeyCode::Char('E'))).is_empty());
+    assert!(notice_text(&app).contains("Export its blueprint instead"));
+
+    // Export failure stays in the dialog with error shown.
+    press(&mut app, key(KeyCode::Up));
+    press(&mut app, key(KeyCode::Char('E')));
+    press(&mut app, ctrl('u'));
+    type_text(&mut app, "/nope");
+    let export_t1 = match &press(&mut app, key(KeyCode::Enter))[..] {
+        [Effect::ExportBlueprint { ticket, .. }] => *ticket,
+        other => panic!("expected ExportBlueprint, got {other:?}"),
+    };
+    handle(
+        &mut app,
+        AppEvent::BlueprintExported {
+            ticket: export_t1,
+            blueprint: "Acme".into(),
+            result: Err("File already exists: /nope/Acme.blueprint.json".into()),
+        },
+    );
+    let Modal::Factory(modal) = &app.modal else {
+        panic!("modal closed");
+    };
+    let FactoryModalView::BlueprintFile(dialog) = &modal.view else {
+        panic!("expected export dialog");
+    };
+    assert!(!dialog.is_busy());
+    assert!(dialog.error.as_deref().unwrap().contains("already exists"));
+
+    // Cancel export #2, reopen export #3; stale results for #2 must not close or error #3.
+    let export_t2 = match &press(&mut app, key(KeyCode::Enter))[..] {
+        [Effect::ExportBlueprint { ticket, .. }] => *ticket,
+        other => panic!("expected ExportBlueprint, got {other:?}"),
+    };
+    press(&mut app, key(KeyCode::Esc));
+    press(&mut app, key(KeyCode::Char('E')));
+    handle(
+        &mut app,
+        AppEvent::BlueprintExported {
+            ticket: export_t2,
+            blueprint: "Acme".into(),
+            result: Ok(std::path::PathBuf::from("/nope/Acme.blueprint.json")),
+        },
+    );
+    handle(
+        &mut app,
+        AppEvent::BlueprintExported {
+            ticket: export_t2,
+            blueprint: "Acme".into(),
+            result: Err("stale export error".into()),
+        },
+    );
+    let Modal::Factory(modal) = &app.modal else {
+        panic!("stale export closed the reopened dialog");
+    };
+    let FactoryModalView::BlueprintFile(dialog) = &modal.view else {
+        panic!("stale export switched away from the reopened dialog");
+    };
+    assert_eq!(dialog.error, None);
+
+    // Esc back to list, open import dialog, check read error and name-taken refusal.
+    press(&mut app, key(KeyCode::Esc));
+    press(&mut app, key(KeyCode::Char('I')));
+    type_text(&mut app, "/tmp/acme.blueprint.json");
+    let read_t1 = match &press(&mut app, key(KeyCode::Enter))[..] {
+        [Effect::ReadBlueprint { ticket, .. }] => *ticket,
+        other => panic!("expected ReadBlueprint, got {other:?}"),
+    };
+    handle(
+        &mut app,
+        AppEvent::BlueprintRead {
+            ticket: read_t1,
+            name: None,
+            result: Err("Not a valid blueprint file".into()),
+        },
+    );
+    let Modal::Factory(modal) = &app.modal else {
+        panic!("modal closed");
+    };
+    let FactoryModalView::BlueprintFile(dialog) = &modal.view else {
+        panic!("expected import dialog");
+    };
+    assert!(!dialog.is_busy());
+    assert!(
+        dialog
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Not a valid blueprint file")
+    );
+
+    // Name taken keeps dialog open so user can provide a new name.
+    let read_t2 = match &press(&mut app, key(KeyCode::Enter))[..] {
+        [Effect::ReadBlueprint { ticket, .. }] => *ticket,
+        other => panic!("expected ReadBlueprint, got {other:?}"),
+    };
+    let effects = handle(
+        &mut app,
+        AppEvent::BlueprintRead {
+            ticket: read_t2,
+            name: None,
+            result: Ok(FactoryBlueprint::new("Acme", None)),
+        },
+    );
+    assert!(effects.is_empty());
+    let Modal::Factory(modal) = &app.modal else {
+        panic!("modal closed");
+    };
+    let FactoryModalView::BlueprintFile(dialog) = &modal.view else {
+        panic!("expected import dialog");
+    };
+    assert!(!dialog.is_busy());
+    assert!(dialog.error.as_deref().unwrap().contains("already exists"));
+
+    // Cancel import #3, reopen import #4 and submit it -> stale #3 result must be dropped.
+    press(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "Stale Copy");
+    let read_t3 = match &press(&mut app, key(KeyCode::Enter))[..] {
+        [Effect::ReadBlueprint { ticket, name, .. }] => {
+            assert_eq!(name.as_deref(), Some("Stale Copy"));
+            *ticket
+        }
+        other => panic!("expected ReadBlueprint, got {other:?}"),
+    };
+    press(&mut app, key(KeyCode::Esc));
+    press(&mut app, key(KeyCode::Char('I')));
+    type_text(&mut app, "/tmp/fresh.blueprint.json");
+    press(&mut app, key(KeyCode::Tab));
+    type_text(&mut app, "Fresh Copy");
+    let read_t4 = match &press(&mut app, key(KeyCode::Enter))[..] {
+        [Effect::ReadBlueprint { ticket, name, .. }] => {
+            assert_eq!(name.as_deref(), Some("Fresh Copy"));
+            *ticket
+        }
+        other => panic!("expected ReadBlueprint, got {other:?}"),
+    };
+    assert_ne!(read_t3, read_t4);
+
+    // Late result for cancelled #3 is ignored even though #4 is also busy.
+    let stale = handle(
+        &mut app,
+        AppEvent::BlueprintRead {
+            ticket: read_t3,
+            name: Some("Stale Copy".into()),
+            result: Ok(FactoryBlueprint::new("Acme", None)),
+        },
+    );
+    assert!(stale.is_empty());
+    assert!(app.factories.blueprint("Stale Copy").is_none());
+
+    // Result for #4 succeeds.
+    let applied = handle(
+        &mut app,
+        AppEvent::BlueprintRead {
+            ticket: read_t4,
+            name: Some("Fresh Copy".into()),
+            result: Ok(FactoryBlueprint::new("Acme", None)),
+        },
+    );
+    assert!(matches!(&applied[..], [Effect::SaveFactories(_)]));
+    assert!(app.factories.blueprint("Fresh Copy").is_some());
+}
+
+#[test]
+fn blueprint_export_and_import_dialog_snapshots_at_80x24() {
+    let mut app = factory_ready_app();
+    run_two_units(&mut app, AGENT_ID, false);
+    act(&mut app, Action::OpenFactories);
+
+    // Export dialog at 80x24.
+    press(&mut app, key(KeyCode::Char('E')));
+    insta::assert_snapshot!(
+        "blueprint_export_dialog_80x24",
+        crate::tui::test_support::render_screen(&mut app, 80, 24)
+    );
+
+    // Esc back to list, open Import dialog at 80x24.
+    press(&mut app, key(KeyCode::Esc));
+    press(&mut app, key(KeyCode::Char('I')));
+    insta::assert_snapshot!(
+        "blueprint_import_dialog_80x24",
+        crate::tui::test_support::render_screen(&mut app, 80, 24)
+    );
+}

@@ -9,7 +9,7 @@
 
 use super::layout::navigation::SpatialDir;
 use super::state::LoadTicket;
-use crate::factories::{FactoryStore, UnitSpec};
+use crate::factories::{FactoryBlueprint, FactoryStore, UnitSpec};
 use crate::group_summaries::GroupSummaryStore;
 use crate::session_titles::SessionTitleStore;
 use crate::tab_groups::TabGroupStore;
@@ -21,6 +21,17 @@ use panoptes_dash_protocol::{
 };
 use std::path::PathBuf;
 use std::time::Duration;
+
+/// Action attempted on a running factory row that only a blueprint supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactoryRowAction {
+    /// Edit the blueprint.
+    Edit,
+    /// Delete the blueprint.
+    Delete,
+    /// Export the blueprint.
+    Export,
+}
 
 /// A user intent, produced by a component's `handle_key`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,9 +139,20 @@ pub enum Action {
     /// Start the sessions that the named factory is missing.
     StartMissing(String),
     /// Say how to do to a factory in the list what only its blueprint allows.
-    ExplainFactoryRow {
-        /// Deleting was asked for, rather than editing.
-        delete: bool,
+    ExplainFactoryRow(FactoryRowAction),
+    /// Export the named blueprint to `folder`.
+    ExportBlueprint {
+        /// Blueprint name.
+        blueprint: String,
+        /// Target folder path (may start with `~`).
+        folder: String,
+    },
+    /// Import a blueprint from `file`, optionally under a new name.
+    ImportBlueprint {
+        /// Source JSON file path (may start with `~`).
+        file: String,
+        /// Optional new blueprint name.
+        name: Option<String>,
     },
     /// Delete the named factory blueprint.
     DeleteFactoryBlueprint(String),
@@ -236,6 +258,24 @@ pub enum Effect {
     SaveTabGroups(TabGroupStore),
     /// Write the factory store to disk; answers [`AppEvent::FactoriesSaved`].
     SaveFactories(FactoryStore),
+    /// Write `blueprint` to `<folder>/<name>.blueprint.json`; answers [`AppEvent::BlueprintExported`].
+    ExportBlueprint {
+        /// Identifies the dialog request so stale results are ignored.
+        ticket: u64,
+        /// Blueprint to write.
+        blueprint: Box<FactoryBlueprint>,
+        /// Target folder path.
+        folder: PathBuf,
+    },
+    /// Read a blueprint JSON file from disk; answers [`AppEvent::BlueprintRead`].
+    ReadBlueprint {
+        /// Identifies the dialog request so stale results are ignored.
+        ticket: u64,
+        /// Source JSON file path.
+        file: PathBuf,
+        /// Optional replacement name to apply on import.
+        name: Option<String>,
+    },
     /// Read the tab groups at a path again, in order with their saves; answers
     /// [`AppEvent::TabGroupsLoaded`] unless the file is missing or damaged.
     ReloadTabGroups(PathBuf),
@@ -360,6 +400,24 @@ pub enum AppEvent {
     FactoriesSaved(Result<FactoryStore, String>),
     /// [`Effect::ReloadFactories`] finished.
     FactoriesLoaded(FactoryStore),
+    /// [`Effect::ExportBlueprint`] finished with the written path or error text.
+    BlueprintExported {
+        /// Ticket from [`Effect::ExportBlueprint`].
+        ticket: u64,
+        /// Name of the exported blueprint.
+        blueprint: String,
+        /// Destination file path, or the error.
+        result: Result<PathBuf, String>,
+    },
+    /// [`Effect::ReadBlueprint`] finished with the decoded blueprint or error text.
+    BlueprintRead {
+        /// Ticket from [`Effect::ReadBlueprint`].
+        ticket: u64,
+        /// Optional replacement name entered by the user.
+        name: Option<String>,
+        /// Decoded blueprint, or the error.
+        result: Result<FactoryBlueprint, String>,
+    },
     /// [`Effect::ReloadGroupSummaries`] finished.
     GroupSummariesLoaded(GroupSummaryStore),
     /// [`Effect::ReloadSessionTitles`] finished.

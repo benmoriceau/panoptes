@@ -3,6 +3,7 @@
 //! owns them; the layout step writes only the view geometry ([`GridView`], detail scroll range,
 //! cached wraps).
 
+mod blueprint_file;
 mod detail;
 mod factory;
 mod factory_list;
@@ -16,6 +17,7 @@ mod selection;
 mod tabs;
 mod text_area;
 
+pub use blueprint_file::{BlueprintFileField, BlueprintFileMode, BlueprintFileState};
 pub use detail::{ComposerState, DetailState, LoadAnswer, LoadTicket};
 pub use factory::{
     BlueprintActionButton, BlueprintEditorState, BlueprintField, FactoryInputState,

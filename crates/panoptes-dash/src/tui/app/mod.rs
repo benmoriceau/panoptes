@@ -71,6 +71,8 @@ pub struct App {
     next_ticket: u64,
     /// Ticket of the next session launch.
     next_launch_ticket: u64,
+    /// Ticket of the next blueprint export or read.
+    next_transfer_ticket: u64,
 }
 
 impl App {
@@ -130,6 +132,7 @@ impl App {
             app_created_sessions: HashSet::new(),
             next_ticket: 0,
             next_launch_ticket: 0,
+            next_transfer_ticket: 0,
         };
         app.sync_selection();
         app
@@ -214,6 +217,19 @@ impl App {
                 self.take_over_saved(None, Some(&factories));
                 Vec::new()
             }
+            AppEvent::BlueprintExported {
+                ticket,
+                blueprint,
+                result,
+            } => {
+                self.on_blueprint_exported(ticket, &blueprint, result);
+                Vec::new()
+            }
+            AppEvent::BlueprintRead {
+                ticket,
+                name,
+                result,
+            } => self.on_blueprint_read(ticket, name, result),
             AppEvent::GroupSummariesLoaded(summaries) => {
                 self.group_summaries = summaries;
                 Vec::new()
@@ -360,6 +376,13 @@ impl App {
     fn take_launch_ticket(&mut self) -> u64 {
         let ticket = self.next_launch_ticket;
         self.next_launch_ticket += 1;
+        ticket
+    }
+
+    /// Allocates the ticket of a blueprint export or import read.
+    pub(super) fn take_transfer_ticket(&mut self) -> u64 {
+        let ticket = self.next_transfer_ticket;
+        self.next_transfer_ticket += 1;
         ticket
     }
 

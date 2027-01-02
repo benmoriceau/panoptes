@@ -1,6 +1,6 @@
 //! State for the Factory Manager input bar and the Factory blueprint/unit modal.
 
-use super::{FactoryModelState, NewFactoryState, TextArea};
+use super::{BlueprintFileState, FactoryModelState, NewFactoryState, TextArea};
 use crate::factories::{
     DEFAULT_FACTORY_AGENT_ID, FactoryBlueprint, MAX_DOC_PATH_CHARS, MAX_UNIT_ROLE_CHARS,
     MAX_UNIT_TITLE_CHARS, UnitSpec,
@@ -141,6 +141,8 @@ pub enum FactoryModalView {
     ModelPicker(Box<FactoryModelState>),
     /// Name another factory from a blueprint and choose its folder.
     NewFactory(Box<NewFactoryState>),
+    /// Export a blueprint to a folder, or import one from a JSON file.
+    BlueprintFile(Box<BlueprintFileState>),
 }
 
 /// Focused section inside [`BlueprintEditorState`].
